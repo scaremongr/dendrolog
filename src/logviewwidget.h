@@ -17,6 +17,7 @@
 #include "filechangedetector.h"
 #include "bookmarkstore.h"
 #include "documentstate.h"
+#include "filtersummary.h"
 
 class QuickSearch;
 class CommandSpooler;
@@ -26,6 +27,7 @@ class SourceUnpacker;
 class SpoolDir;
 class FullLogController;
 class FileLegend;
+class FilterEmptyNotice;
 class QFrame;
 class QLabel;
 class QPushButton;
@@ -400,6 +402,13 @@ public:
     // фильтры отбрасываются.
     void discardFullLogView();
 
+    // ---- Что скрывают фильтры (U-46, filtersummary.h) ----------------------------
+    // Числа и чипы фильтров вкладки: во время показа полного лога —
+    // приостановленные фильтры (summary.paused).
+    FilterSummary filterSummary() const;
+    // Надпись поверх лога, когда фильтры скрыли все строки.
+    FilterEmptyNotice* filterNotice() const { return m_filterNotice; }
+
     // ---- История переходов (R-7) ------------------------------------------------
     // Хранилище — у модели (NavHistory); пишет LogListView::goToRow.
     NavHistory& navHistory() const { return m_model->navHistory(); }
@@ -473,6 +482,15 @@ signals: // Сигналы, которые LogViewWidget будет пробра
     // Показ полного лога (R-3) начался или закончился — индикаторы фильтров
     // окна и пункт меню перечитывают состояние вкладки.
     void fullLogViewChanged(bool shown);
+    // Числа или фильтры вкладки могли смениться (U-46): строки пришли или
+    // ушли, фильтр начался или закончился, показ полного лога. Тулбар
+    // Filters окна перечитывает filterSummary().
+    void filterSummaryChanged();
+    // Надпись «все строки скрыты» (U-46): щелчок по чипу (открыть панель),
+    // по его крестику (снять фильтр) и Reset Filters — их выполняет окно.
+    void filterChipActivated(FilterSummary::Kind kind);
+    void filterChipCloseRequested(FilterSummary::Kind kind);
+    void resetFiltersRequested();
     // Восстановленная позиция поставлена (true) или не будет поставлена:
     // строка не найдена, пользователь успел выбрать строку или прокрутить.
     void positionRestoreFinished(bool applied);
@@ -902,6 +920,9 @@ private:
     QFrame* m_fullLogBar = nullptr;
     QLabel* m_fullLogText = nullptr;
     void updateFullLogBar();
+    // ---- U-46 ----
+    FilterEmptyNotice* m_filterNotice = nullptr;
+    void updateFilterNotice();
     // Закладка, к которой только что перешли, скрыта фильтром: следующий
     // показ полного лога выбирает её, если пользователь вид не трогал.
     struct HiddenTarget {

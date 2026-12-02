@@ -78,6 +78,8 @@ set(DENDROLOG_CORE_SOURCES
     src/archiveregistry.cpp
     src/logmodel.h
     src/logmodel.cpp
+    src/filtersummary.h
+    src/filtersummary.cpp
     src/logstore.h
     src/recordid.h
     src/shortcount.h
@@ -214,6 +216,12 @@ set(DENDROLOG_WIDGETS_SOURCES
     src/logviewwidget.cpp
     src/fulllogcontroller.h
     src/fulllogcontroller.cpp
+    src/filterchipstrip.h
+    src/filterchipstrip.cpp
+    src/filteremptynotice.h
+    src/filteremptynotice.cpp
+    src/panelflash.h
+    src/panelflash.cpp
     src/gotodialog.h
     src/gotodialog.cpp
     src/quicksearchfield.h

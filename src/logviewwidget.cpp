@@ -15,6 +15,7 @@
 #include "recordlocator.h"
 #include <QVBoxLayout>
 #include "filelegend.h"
+#include "filteremptynotice.h"
 #include <QHBoxLayout>
 #include <QFrame>
 #include <QLabel>
@@ -241,6 +242,25 @@ LogViewWidget::LogViewWidget(QWidget *parent)
 
     // Пробрасываем сигнал фильтрации модели
     connect(m_model, &LogModel::modelFiltered, this, &LogViewWidget::handleModelFilteredRelay);
+
+    // Что скрывают фильтры (U-46): числа тулбара Filters и надпись «все
+    // строки скрыты». На батч — O(1) проверка числа строк плюс O(правил +
+    // файлов) на сводку; проходов по строкам нет (инвариант 3).
+    m_filterNotice = new FilterEmptyNotice(m_view);
+    connect(m_filterNotice, &FilterEmptyNotice::chipClicked, this, &LogViewWidget::filterChipActivated);
+    connect(m_filterNotice, &FilterEmptyNotice::closeClicked, this, &LogViewWidget::filterChipCloseRequested);
+    connect(m_filterNotice, &FilterEmptyNotice::resetRequested, this, &LogViewWidget::resetFiltersRequested);
+    const auto summaryChanged = [this]() {
+        updateFilterNotice();
+        emit filterSummaryChanged();
+    };
+    connect(m_model, &LogModel::modelFiltered, this, summaryChanged);
+    connect(m_model, &LogModel::filterSettingsChanged, this, summaryChanged);
+    connect(m_model, &LogModel::fileSetChanged, this, summaryChanged);
+    connect(m_model, &QAbstractItemModel::rowsInserted, this, summaryChanged);
+    connect(m_model, &QAbstractItemModel::rowsRemoved, this, summaryChanged);
+    connect(m_model, &QAbstractItemModel::modelReset, this, summaryChanged);
+    connect(m_fullLog, &FullLogController::activeChanged, this, summaryChanged);
 
     // Живое применение бюджета кэша текста индексного бэкенда из настроек.
     connect(&AppSettings::instance(), &AppSettings::settingsChanged, this, [this]() {
@@ -2793,6 +2813,40 @@ void LogViewWidget::updateFullLogBar()
                 .arg(parts.join(QStringLiteral(", "))));
     }
     m_fullLogBar->setVisible(filters.has_value());
+}
+
+FilterSummary LogViewWidget::filterSummary() const
+{
+    const auto& suspended = m_fullLog->suspendedFilters();
+    if (!suspended)
+        return FilterSummary::of(m_model);
+    FilterSummary::Paused paused;
+    paused.levels = suspended->levels;
+    paused.from = suspended->from;
+    paused.to = suspended->to;
+    paused.rules = suspended->rules;
+    paused.hiddenFiles = suspended->hiddenFiles;
+    return FilterSummary::of(m_model, &paused);
+}
+
+void LogViewWidget::updateFilterNotice()
+{
+    // Строки есть (почти всегда) — O(1), сводка не строится.
+    const bool candidate = m_model->rowCount() == 0 && m_model->totalLineCount() > 0
+        && !m_model->isFiltering() && m_model->hasFilters();
+    if (!candidate) {
+        if (!m_filterNotice->isHidden())
+            m_filterNotice->hide();
+        return;
+    }
+    const FilterSummary summary = filterSummary();
+    if (!summary.allHidden()) {
+        m_filterNotice->hide();
+        return;
+    }
+    m_filterNotice->setSummary(summary);
+    m_filterNotice->show();
+    m_filterNotice->raise();
 }
 
 void LogViewWidget::handleQuickSearchFinished(int row)

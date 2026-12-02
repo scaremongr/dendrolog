@@ -7,6 +7,17 @@ All notable changes to DendroLog are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **The Filters toolbar says why the log is not shown in full.** It has its
+  own row above the log: **Shown 5,000 of 116,384** while filters hide lines
+  (a quiet line count when nothing is hidden), then a chip per filter with
+  its number — **Levels 2**, **Time 09:10:00 – 09:20:00**, **Text 3**,
+  **Files 1**, **Fields 3/7** (only the selected fields are shown, so part of
+  each line is hidden) and **Markers 2** — in the accent colour. Click a chip
+  to open the panel that does the filtering (it is shown and briefly
+  outlined; for levels — the level buttons, for files — the file legend);
+  **×** on a chip turns off just that filter. Lines hidden by the level
+  buttons are counted too. When the filters hide every line, the log itself
+  says so and offers the same chips and **Reset Filters**.
 - **Patterns panel** (`View → Patterns Panel`, `Ctrl+F12`): the log folded
   into message patterns. Lines that differ only in numbers, ids and addresses
   count as one pattern (`Connection to #.#.#.# lost`), so a log of a million

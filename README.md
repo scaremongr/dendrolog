@@ -77,7 +77,9 @@
   with AND/OR, regex, per-field binding. Select text in the log and right-click
   to show only, hide, highlight or find lines with it. **Show in Full Log**
   (`Ctrl+Shift+L`) pauses the filters around the selected line and returns to
-  the filtered view with one action.
+  the filtered view with one action. The Filters toolbar shows
+  **Shown 5,000 of 116,384** and a chip per active filter: a click opens the
+  panel that filters, × turns that filter off.
 - **Quick find** — whole word, regular expression and recent searches right
   in the toolbar box; **All** lists every match in the Search panel.
 - **Go to line or time** — `Ctrl+G` jumps to a line number of the file or to a

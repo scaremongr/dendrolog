@@ -43,6 +43,9 @@
 #include "welcomewidget.h"
 #include "compactstyle.h"
 #include "searchpanelwidget.h"
+#include "filterchipstrip.h"
+#include "panelflash.h"
+#include "filelegend.h"
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -2252,6 +2255,15 @@ LogViewWidget* MainWindow::createLogViewWidget()
         if (shown)
             m_statusLabel->setText(tr("Full log: the filters of this tab are paused"));
     });
+    // Числа и чипы тулбара Filters (U-46) — по активной вкладке; надпись
+    // «все строки скрыты» видна только на ней же.
+    connect(view, &LogViewWidget::filterSummaryChanged, this, [this, view]() {
+        if (view == m_activeLogView)
+            updateFilterChips();
+    });
+    connect(view, &LogViewWidget::filterChipActivated, this, &MainWindow::openFilterPanel);
+    connect(view, &LogViewWidget::filterChipCloseRequested, this, &MainWindow::clearFilter);
+    connect(view, &LogViewWidget::resetFiltersRequested, this, &MainWindow::resetAllFiltersOnActiveView);
     connect(view, &LogViewWidget::autoReloadChanged, this, [this, view]() {
         if (view == m_activeLogView)
             syncReloadButton();
@@ -2817,143 +2829,114 @@ void MainWindow::setupStatisticsDock()
 
 void MainWindow::setupFilterStatusToolbar()
 {
+    // Свой ряд над логом (U-46): «Shown N of M» и чипы видны целиком, а не
+    // делят ряд с File / Find / Log Levels, где на окне в 1200 px им
+    // оставалось ~290 px.
+    addToolBarBreak(Qt::TopToolBarArea);
     QToolBar* tb = addToolBar(tr("Filters"));
-    // Новое имя (было filterStatusToolBar): сохранённая раскладка прежних
-    // версий сжимала этот тулбар до одной кнопки и «»», восстанавливать её
-    // незачем — тулбар встаёт на место по умолчанию, доки не трогаются.
-    tb->setObjectName(QStringLiteral("filtersToolBar"));
+    // Новое имя (было filterStatusToolBar, затем filtersToolBar): сохранённая
+    // раскладка прежних версий держала этот тулбар в общем ряду и сжимала его
+    // до одной кнопки и «»», восстанавливать её незачем — тулбар встаёт на
+    // место по умолчанию, доки не трогаются.
+    tb->setObjectName(QStringLiteral("filterChipsToolBar"));
+    m_filtersToolBar = tb;
 
-    const auto makeAction = [&](const QString& text) {
-        QAction* a = tb->addAction(text);
-        a->setCheckable(true);
-        return a;
-    };
-    m_timeFilterStatusAction  = makeAction(tr("Time"));
-    m_textFilterStatusAction  = makeAction(tr("Text"));
-    m_fileFilterStatusAction  = makeAction(tr("Files"));
-    m_fieldFilterStatusAction = makeAction(tr("Fields"));
-    m_markerStatusAction      = makeAction(tr("Markers"));
-
-    // triggered приходит только от клика пользователя (не от setChecked при
-    // синхронизации). После Apply/Reset реальное состояние перечитывается из
-    // модели — если применять было нечего, кнопка сама вернётся в «отжато».
-    connect(m_timeFilterStatusAction, &QAction::triggered, this, [this](bool on) {
-        if (on)
-            onApplyTimeFilterClicked();
-        else
-            onResetTimeFilterClicked();
-        updateFilterStatusButtons();
-    });
-    connect(m_textFilterStatusAction, &QAction::triggered, this, [this](bool on) {
-        if (on)
-            onApplyAllTextFiltersClicked();
-        else
-            onResetTextFiltersClicked();
-        updateFilterStatusButtons();
-    });
-    connect(m_fileFilterStatusAction, &QAction::triggered, this, [this](bool) {
-        if (m_activeLogView && m_activeLogView->model())
-            m_activeLogView->model()->setHiddenFiles({});
-        updateFilterStatusButtons();
-    });
-    connect(m_fieldFilterStatusAction, &QAction::triggered, this, [this](bool on) {
-        // Дальше отрабатывает toggled-пайплайн переключателя Log Fields.
-        if (m_showSelectedFieldsRadio)
-            (on ? m_showSelectedFieldsRadio : m_showWholeLineRadio)->setChecked(true);
-        updateFilterStatusButtons();
-    });
-    connect(m_markerStatusAction, &QAction::triggered, this, [this](bool on) {
-        if (on)
-            onApplyRowMarkersClicked();
-        else
-            onResetRowMarkersClicked();
-        updateFilterStatusButtons();
-    });
-
+    // U-46: один виджет — «Shown N of M» и чипы. На узком окне он сжимается
+    // сам (ступени FilterChipStrip), а не уходит по кнопке в расширение.
+    m_filterChips = new FilterChipStrip(FilterChipStrip::Mode::Toolbar, tb);
+    tb->addWidget(m_filterChips);
+    connect(m_filterChips, &FilterChipStrip::chipClicked, this, &MainWindow::openFilterPanel);
+    connect(m_filterChips, &FilterChipStrip::closeClicked, this, &MainWindow::clearFilter);
 
     updateFilterStatusButtons();
 }
 
+void MainWindow::updateFilterChips()
+{
+    if (!m_filterChips)
+        return; // тулбар ещё не создан
+    m_filterChips->setSummary(m_activeLogView ? m_activeLogView->filterSummary()
+                                              : FilterSummary::of(nullptr));
+}
+
 void MainWindow::updateFilterStatusButtons()
 {
-    if (!m_timeFilterStatusAction)
+    if (!m_filterChips)
         return; // тулбар ещё не создан
-
-    LogModel* model = (m_activeLogView && m_activeLogView->model())
-                          ? m_activeLogView->model()
-                          : nullptr;
-
-    // Time (пер-вкладочный; граница может быть открытой)
-    {
-        const QDateTime from = model ? model->startTimeFilter() : QDateTime();
-        const QDateTime to = model ? model->endTimeFilter() : QDateTime();
-        const bool active = from.isValid() || to.isValid();
-        const QString fmt = QStringLiteral("yyyy-MM-dd HH:mm:ss");
-        QString range;
-        if (from.isValid() && to.isValid())
-            range = tr("%1 – %2").arg(from.toString(fmt), to.toString(fmt));
-        else if (from.isValid())
-            range = tr("from %1").arg(from.toString(fmt));
-        else if (to.isValid())
-            range = tr("until %1").arg(to.toString(fmt));
-        m_timeFilterStatusAction->setEnabled(model != nullptr);
-        m_timeFilterStatusAction->setChecked(active);
-        m_timeFilterStatusAction->setToolTip(active
-            ? tr("Time filter: %1\nClick to reset").arg(range)
-            : tr("Time filter is off\nClick to apply the range from the Time Filter panel"));
-        updateTimeFilterInfo();
-    }
-
-    // Text (пер-вкладочный)
-    {
-        int ruleCount = 0;
-        if (model) {
-            for (const FilterRule& r : model->filterRules().rules)
-                if (r.isActive())
-                    ++ruleCount;
-        }
-        m_textFilterStatusAction->setEnabled(model != nullptr);
-        m_textFilterStatusAction->setChecked(ruleCount > 0);
-        m_textFilterStatusAction->setToolTip(ruleCount > 0
-            ? tr("Text filters: %n active rule(s)\nClick to reset", nullptr, ruleCount)
-            : tr("Text filters are off\nClick to apply rules from the Text Filters panel"));
-    }
-
-    // Files (пер-вкладочный, U-23): скрытые щелчком по легенде файлы.
-    {
-        // Только файлы вкладки: путь пропавшего источника снимка не в счёт.
-        int hidden = 0;
-        if (model && !model->hiddenFiles().isEmpty())
-            for (const LogModel::LabeledFile& f : model->labeledFiles())
-                hidden += model->hiddenFiles().contains(f.file->filePath) ? 1 : 0;
-        m_fileFilterStatusAction->setEnabled(model != nullptr && hidden > 0);
-        m_fileFilterStatusAction->setChecked(hidden > 0);
-        m_fileFilterStatusAction->setToolTip(hidden > 0
-            ? tr("File filter: %n file(s) hidden\nClick to show all files", nullptr, hidden)
-            : tr("File filter is off\nClick a file in the legend above a merged tab to hide it"));
-    }
-
-    // Fields (пер-вкладочный с F-5 — у активной вкладки)
-    {
-        const bool active = m_schemas->showFields();
-        m_fieldFilterStatusAction->setChecked(active);
-        m_fieldFilterStatusAction->setToolTip(active
-            ? tr("Showing %1 of %2 fields (this tab)\nClick to show full lines")
-                  .arg(m_schemas->visibleFieldIndexes().size())
-                  .arg(m_schemas->fieldNames().size())
-            : tr("Full lines are shown\nClick to show only the fields selected in the Log Fields panel"));
-    }
-
-    // Row highlighters (пер-вкладочные; строки не скрывают, но индикатор полезен)
-    {
-        const int markerCount = model ? model->rowMarkers().size() : 0;
-        m_markerStatusAction->setEnabled(model != nullptr);
-        m_markerStatusAction->setChecked(markerCount > 0);
-        m_markerStatusAction->setToolTip(markerCount > 0
-            ? tr("Row highlighters: %n marker(s) applied\nClick to clear", nullptr, markerCount)
-            : tr("Row highlighters are off\nClick to apply markers from the Row Highlighters panel"));
-    }
+    updateFilterChips();
+    updateTimeFilterInfo();
     updateFullLogAction();
+}
+
+void MainWindow::openFilterPanel(FilterSummary::Kind kind)
+{
+    using Kind = FilterSummary::Kind;
+    const auto showDock = [](QDockWidget* dock) {
+        if (!dock)
+            return;
+        dock->show();
+        dock->raise();
+        PanelFlash::flash(dock);
+    };
+    switch (kind) {
+    case Kind::Levels:
+        // Панели у уровней нет: их кнопки — тулбар Log Levels.
+        ui->levelToolBar->show();
+        PanelFlash::flash(ui->levelToolBar);
+        break;
+    case Kind::Time:
+        showDock(ui->timeFilterDockWidget);
+        break;
+    case Kind::Text:
+        showDock(ui->textFilterDockWidget);
+        break;
+    case Kind::Files: {
+        FileLegend* legend = m_activeLogView ? m_activeLogView->fileLegend() : nullptr;
+        if (legend && legend->isVisible())
+            PanelFlash::flash(legend);
+        else
+            m_statusLabel->setText(tr("Files are hidden with the file legend above a merged tab "
+                                      "(View → File Labels: Name or Color Only)"));
+        break;
+    }
+    case Kind::Fields:
+        showDock(ui->fieldVisibilityDockWidget);
+        break;
+    case Kind::Markers:
+        showDock(m_markerDockWidget);
+        break;
+    }
+}
+
+void MainWindow::clearFilter(FilterSummary::Kind kind)
+{
+    using Kind = FilterSummary::Kind;
+    LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+    if (!model)
+        return;
+    switch (kind) {
+    case Kind::Levels:
+        showAllLevels();
+        break;
+    case Kind::Time:
+        onResetTimeFilterClicked();
+        break;
+    case Kind::Text:
+        onResetTextFiltersClicked();
+        break;
+    case Kind::Files:
+        model->setHiddenFiles({});
+        break;
+    case Kind::Fields:
+        // Дальше отрабатывает toggled-пайплайн переключателя Log Fields.
+        if (m_showWholeLineRadio)
+            m_showWholeLineRadio->setChecked(true);
+        break;
+    case Kind::Markers:
+        onResetRowMarkersClicked();
+        break;
+    }
+    updateFilterStatusButtons();
 }
 
 void MainWindow::setupDirectoryScanner()

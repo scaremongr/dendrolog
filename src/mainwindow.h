@@ -365,20 +365,15 @@ private:
     LogViewWidget* tabForOpening();
     QList<LogViewWidget*> logViews() const; // вкладки по порядку ряда
 
-    // Тулбар «Filters»: по кнопке-индикатору на каждый вид фильтра.
-    // Кнопка зажата = фильтр применён (Time/Text/Markers — к активной
-    // вкладке, Fields — глобально). Отжать = Reset этого фильтра,
-    // зажать = Apply текущих настроек его панели. Состояние синхронизирует
+    // Тулбар «Filters» (U-46): «Shown N of M» и чипы фильтров активной
+    // вкладки (FilterChipStrip по LogViewWidget::filterSummary). Щелчок по
+    // чипу открывает и подсвечивает панель-виновника (openFilterPanel),
+    // крестик снимает свой фильтр (clearFilter). Синхронизирует
     // updateFilterStatusButtons().
-    QAction* m_timeFilterStatusAction = nullptr;
-    QAction* m_textFilterStatusAction = nullptr;
-    QAction* m_fieldFilterStatusAction = nullptr;
+    QToolBar* m_filtersToolBar = nullptr;
+    class FilterChipStrip* m_filterChips = nullptr;
     // «Apply Schema to All Tabs» (F-5): схема дока Log Fields на все вкладки.
     QAction* m_applySchemaToAllAction = nullptr;
-    QAction* m_markerStatusAction = nullptr;
-    // Фильтр по файлу (U-23): зажата — у вкладки скрыт файл; отжать —
-    // показать все файлы. Зажать нечем: файлы скрывают чипы легенды.
-    QAction* m_fileFilterStatusAction = nullptr;
 
     // Directory Scanner related members
     QString m_lastOpenDir;
@@ -530,6 +525,11 @@ private:
     void updateStatusBarDefaultText();
     void updateLogLevelFilterButtons();
     void updateFilterStatusButtons();
+    // Только чипы тулбара Filters (U-46): на каждое изменение чисел вкладки.
+    void updateFilterChips();
+    // Чип фильтра: открыть и подсветить панель-виновника / снять фильтр.
+    void openFilterPanel(FilterSummary::Kind kind);
+    void clearFilter(FilterSummary::Kind kind);
     void setFilterLogLvl(LogLevel level, bool add);
 
     // Factory: creates a LogViewWidget with current global settings pre-applied

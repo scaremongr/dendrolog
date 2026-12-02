@@ -17,7 +17,8 @@
 //   • отметки на полосе прокрутки (R-6) нарисованы цветами AppTheme, а
 //     скроллбар с ними после смены темы выглядит как созданный в новой теме;
 //   • открытые панели (Text Filters, Search, Row Highlighters, Entry Details,
-//     Statistics, сканер каталога, стартовый экран) после смены темы выглядят так же, как
+//     Statistics, сканер каталога, стартовый экран, чипы тулбара Filters и
+//     надпись «все строки скрыты» — U-46) после смены темы выглядят так же, как
 //     созданные сразу в новой теме, — сравнением картинок.
 // ============================================================================
 
@@ -33,6 +34,9 @@
 #include "directoryscannerpanel.h"
 #include "entrydetailspanel.h"
 #include "filelegend.h"
+#include "filterchipstrip.h"
+#include "filteremptynotice.h"
+#include <QListView>
 #include "filterpanelwidget.h"
 #include "markerpanelwidget.h"
 #include "bookmarkpanelwidget.h"
@@ -920,6 +924,49 @@ static void checkOpenPanels(const QDir& dir)
         welcome->setRecentFiles({QStringLiteral("/var/log/app/server.log"),
                                  QStringLiteral("/var/log/app/worker.log")});
         return welcome;
+    });
+
+    // Тулбар Filters и надпись «все строки скрыты» (U-46): чипы с акцентом,
+    // нейтральный, приглушённые. Подсветку панели (PanelFlash, 1,2 с) не
+    // сравниваем: под санитайзером она могла бы погаснуть между снимками.
+    const auto busy = []() {
+        FilterSummary s = FilterSummary::of(nullptr);
+        s.shown = 5000;
+        s.total = 116384;
+        for (FilterSummary::Kind k : {FilterSummary::Kind::Levels, FilterSummary::Kind::Text,
+                                      FilterSummary::Kind::Fields, FilterSummary::Kind::Markers}) {
+            FilterSummary::Chip& c = s.chips[int(k)];
+            c.active = true;
+            c.value = QStringLiteral("2");
+            c.count = 2;
+        }
+        s.chips[int(FilterSummary::Kind::Levels)].hidesLines = true;
+        s.chips[int(FilterSummary::Kind::Text)].hidesLines = true;
+        s.chips[int(FilterSummary::Kind::Fields)].hidesText = true;
+        return s;
+    };
+    checkRepaintsOnThemeChange("Filters toolbar chips", [busy]() -> std::unique_ptr<QWidget> {
+        auto box = std::make_unique<QWidget>();
+        auto* layout = new QVBoxLayout(box.get());
+        auto* loud = new FilterChipStrip(FilterChipStrip::Mode::Toolbar, box.get());
+        loud->setSummary(busy());
+        layout->addWidget(loud);
+        auto* calm = new FilterChipStrip(FilterChipStrip::Mode::Toolbar, box.get());
+        FilterSummary quiet = FilterSummary::of(nullptr);
+        quiet.shown = quiet.total = 42;
+        calm->setSummary(quiet);
+        layout->addWidget(calm);
+        layout->addStretch(1);
+        return box;
+    });
+    checkRepaintsOnThemeChange("All lines hidden notice", [busy]() -> std::unique_ptr<QWidget> {
+        auto list = std::make_unique<QListView>();
+        auto* notice = new FilterEmptyNotice(list.get());
+        FilterSummary s = busy();
+        s.shown = 0;
+        notice->setSummary(s);
+        notice->show();
+        return list;
     });
 
     checkRepaintsOnThemeChange("Empty card list", []() -> std::unique_ptr<QWidget> {

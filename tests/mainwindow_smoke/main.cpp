@@ -34,6 +34,9 @@
 #include "entrydetailspanel.h"
 #include "filelegend.h"
 #include "filememorystore.h"
+#include "filterchipstrip.h"
+#include "filteremptynotice.h"
+#include "panelflash.h"
 #include "filterpanelwidget.h"
 #include "logfieldslist.h"
 #include "messagetemplates.h"
@@ -997,7 +1000,9 @@ void scenarioTabSwitch(MainWindow& win, const Fixtures& fx)
     check(testdocs::settle(*a->model()), QStringLiteral("show all settles"));
 }
 
-QAction* filtersToolBarAction(MainWindow& win, const QString& text);
+FilterChipStrip* filterChips(MainWindow& win);
+bool chipOn(MainWindow& win, const QString& label);
+bool clickChip(MainWindow& win, const QString& label, bool close);
 
 // Полный лог (R-3): команда сочетанием и из меню, плашка и её кнопка,
 // контекстное меню строки, кнопки уровней и пункт меню до / во время / после,
@@ -1049,7 +1054,7 @@ void scenarioFullLog(MainWindow& win, const Fixtures& fx)
     check(!levelError->isChecked(), QStringLiteral("during: Error level button shows the effective state"));
     check(fullLog->isChecked() && plainText(fullLog->text()) == QStringLiteral("Return to Filtered View"),
           QStringLiteral("during: menu item returns"));
-    check(!filtersToolBarAction(win, QStringLiteral("Text"))->isChecked(),
+    check(!chipOn(win, QStringLiteral("Text")),
           QStringLiteral("during: no text filter indicator"));
 
     // Смена вкладки: индикаторы — по вкладке.
@@ -1116,14 +1121,44 @@ void scenarioFullLog(MainWindow& win, const Fixtures& fx)
           QStringLiteral("Reset Filters during the full log drops the paused filters"));
 }
 
-QAction* filtersToolBarAction(MainWindow& win, const QString& text)
+// Тулбар Filters (U-46): «Shown N of M» и чипы фильтров активной вкладки.
+FilterChipStrip* filterChips(MainWindow& win)
 {
-    auto* tb = win.findChild<QToolBar*>(QStringLiteral("filtersToolBar"));
-    for (QAction* a : tb ? tb->actions() : QList<QAction*>())
-        if (a->text() == text)
-            return a;
-    check(false, QStringLiteral("Filters toolbar has %1").arg(text));
-    return nullptr;
+    auto* tb = win.findChild<QToolBar*>(QStringLiteral("filterChipsToolBar"));
+    auto* strip = tb ? tb->findChild<FilterChipStrip*>(QStringLiteral("filterChipStrip")) : nullptr;
+    check(strip, QStringLiteral("Filters toolbar has its chips"));
+    return strip;
+}
+
+FilterSummary::Kind chipKind(FilterChipStrip* strip, const QString& label)
+{
+    for (const FilterSummary::Chip& c : strip->summary().chips)
+        if (c.label == label)
+            return c.kind;
+    check(false, QStringLiteral("Filters toolbar has a %1 chip").arg(label));
+    return FilterSummary::Kind::Levels;
+}
+
+// Чип активен (фильтр задан у активной вкладки).
+bool chipOn(MainWindow& win, const QString& label)
+{
+    FilterChipStrip* strip = filterChips(win);
+    return strip && strip->summary().chip(chipKind(strip, label)).active;
+}
+
+// Щелчок мышью по чипу (close — по его крестику); false — чипа (крестика)
+// на тулбаре не видно.
+bool clickChip(MainWindow& win, const QString& label, bool close)
+{
+    FilterChipStrip* strip = filterChips(win);
+    if (!strip || !strip->isVisible())
+        return false;
+    const FilterSummary::Kind kind = chipKind(strip, label);
+    const QRect r = close ? strip->closeRect(kind) : strip->chipRect(kind);
+    if (r.isEmpty())
+        return false;
+    QTest::mouseClick(strip, Qt::LeftButton, {}, close ? r.center() : r.topLeft() + QPoint(4, r.height() / 2));
+    return true;
 }
 
 // Глубже в склейку: Save View As в фоне, OK в Settings, смена схемы полей
@@ -1415,7 +1450,7 @@ void scenarioGlue(MainWindow& win, const Fixtures& fx, const QDir& dir)
         QList<QCheckBox*> columns = columnBoxes();
         check(filterBlocks && !columns.isEmpty(),
               QStringLiteral("Log Fields shows Filter blocks and the columns (%1)").arg(columns.size()));
-        QAction* fieldsStatus = filtersToolBarAction(win, QStringLiteral("Fields"));
+        const bool fieldsStatus = filterChips(win) != nullptr;
         if (filterBlocks && !columns.isEmpty() && fieldsStatus) {
             const bool wasOn = filterBlocks.isChecked();
             if (!wasOn)
@@ -1425,7 +1460,7 @@ void scenarioGlue(MainWindow& win, const Fixtures& fx, const QDir& dir)
             const auto everyTab = [&](const std::function<bool(LogModel*)>& pred) {
                 return pred(model); // схема на вкладку: действует на активную
             };
-            check(fieldsStatus->isChecked()
+            check(chipOn(win, QStringLiteral("Fields"))
                       && everyTab([](LogModel* m) { return m->fieldDisplayFilterEnabled(); }),
                   QStringLiteral("Filter blocks reaches the active tab and the Fields button"));
             for (QCheckBox* cb : columns)
@@ -1441,10 +1476,10 @@ void scenarioGlue(MainWindow& win, const Fixtures& fx, const QDir& dir)
             columns.first()->click();
             check(everyTab([&](LogModel* m) { return m->visibleFieldIndexes().size() == all; }),
                   QStringLiteral("column choice comes back"));
-            fieldsStatus->trigger();
-            check(waitAllLoaded(win) && !filterBlocks.isChecked() && !fieldsStatus->isChecked()
+            check(clickChip(win, QStringLiteral("Fields"), /*close=*/true), QStringLiteral("the Fields chip has ×"));
+            check(waitAllLoaded(win) && !filterBlocks.isChecked() && !chipOn(win, QStringLiteral("Fields"))
                       && everyTab([](LogModel* m) { return !m->fieldDisplayFilterEnabled(); }),
-                  QStringLiteral("Fields button turns Filter blocks off on the active tab"));
+                  QStringLiteral("× of the Fields chip turns Filter blocks off on the active tab"));
             check(model->rowCount() == allRows, QStringLiteral("Filter blocks keeps the rows"));
             if (wasOn)
                 filterBlocks.click();
@@ -1454,23 +1489,23 @@ void scenarioGlue(MainWindow& win, const Fixtures& fx, const QDir& dir)
     section(QStringLiteral("timeline range"));
     auto* timeline = win.findChild<TimelineHistogramWidget*>();
     check(timeline, QStringLiteral("window has a timeline"));
-    QAction* timeStatus = filtersToolBarAction(win, QStringLiteral("Time"));
+    const bool timeStatus = filterChips(win) != nullptr;
     if (timeline && timeStatus) {
         const QDateTime base = testdocs::fixtureBaseTime();
         emit timeline->timeRangeSelected(base.addSecs(60), base.addSecs(300));
         check(testdocs::settle(*model), QStringLiteral("time filter settles"));
         check(model->startTimeFilter().isValid() && model->rowCount() < allRows && model->rowCount() > 0,
               QStringLiteral("timeline range filters the tab (%1 of %2)").arg(model->rowCount()).arg(allRows));
-        check(timeStatus->isChecked(), QStringLiteral("Filters → Time is checked"));
+        check(chipOn(win, QStringLiteral("Time")), QStringLiteral("Filters → Time is checked"));
         tabs(win)->setCurrentIndex(ib);
-        check(!timeStatus->isChecked(), QStringLiteral("Filters → Time follows the tab (beta has none)"));
+        check(!chipOn(win, QStringLiteral("Time")), QStringLiteral("Filters → Time follows the tab (beta has none)"));
         tabs(win)->setCurrentIndex(ia);
-        check(timeStatus->isChecked(), QStringLiteral("Filters → Time back on alpha"));
-        timeStatus->trigger(); // отжать = Reset
+        check(chipOn(win, QStringLiteral("Time")), QStringLiteral("Filters → Time back on alpha"));
+        check(clickChip(win, QStringLiteral("Time"), /*close=*/true), QStringLiteral("the Time chip has ×"));
         check(testdocs::settle(*model), QStringLiteral("time reset settles"));
         check(!model->startTimeFilter().isValid() && model->rowCount() == allRows,
               QStringLiteral("Filters → Time off resets the time filter"));
-        check(!timeStatus->isChecked(), QStringLiteral("Filters → Time unchecked after reset"));
+        check(!chipOn(win, QStringLiteral("Time")), QStringLiteral("Filters → Time unchecked after reset"));
     }
 
     section(QStringLiteral("entry details"));
@@ -2297,19 +2332,15 @@ void scenarioFileLabels(MainWindow& win)
             tabs(win)->setCurrentIndex(merged);
             LogViewWidget* tab = currentTab(win);
             check(waitLoaded(tab), QStringLiteral("merged tab loaded"));
-            QAction* files = nullptr;
-            if (auto* tb = win.findChild<QToolBar*>(QStringLiteral("filtersToolBar")))
-                for (QAction* a : tb->actions())
-                    if (plainText(a->text()) == QStringLiteral("Files"))
-                        files = a;
-            check(files && !files->isChecked(), QStringLiteral("Filters → Files is off"));
+            const auto filesOn = [&]() { return chipOn(win, QStringLiteral("Files")); };
+            check(!filesOn(), QStringLiteral("Filters → Files is off"));
             FileLegend* legend = tab->fileLegend();
             check(legend && legend->chipCount() >= 2 && legend->toggleFile(0, false),
                   QStringLiteral("a legend click hides a file"));
-            check(waitLoaded(tab, 0) && files && waitFor([&]() { return files->isChecked(); }, 5000),
+            check(waitLoaded(tab, 0) && waitFor([&]() { return filesOn(); }, 5000),
                   QStringLiteral("Filters → Files lights up when a file is hidden"));
             pressCommand(win, QStringLiteral("resetFilters"));
-            check(waitFor([&]() { return tab->model()->hiddenFiles().isEmpty() && !files->isChecked(); }, 5000),
+            check(waitFor([&]() { return tab->model()->hiddenFiles().isEmpty() && !filesOn(); }, 5000),
                   QStringLiteral("Reset Filters of This Tab shows the hidden file again"));
         }
     }
@@ -3604,7 +3635,7 @@ void scenarioTextActions(MainWindow& win, const Fixtures& fx)
         check(panelRules == model->filterRules() && !panelRules.rules.isEmpty()
                   && panelRules.rules.constLast().text == word,
               QStringLiteral("the rule is in Text Filters and applied to the tab"));
-        check(filtersToolBarAction(win, QStringLiteral("Text"))->isChecked(), QStringLiteral("Filters → Text is checked"));
+        check(chipOn(win, QStringLiteral("Text")), QStringLiteral("Filters → Text is checked"));
         pressCommand(win, QStringLiteral("resetFilters"));
         check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters shows every line"));
         if (panel)
@@ -3660,7 +3691,7 @@ void scenarioTextActions(MainWindow& win, const Fixtures& fx)
               QStringLiteral("a line with the text gets the marker colour"));
         check(miss >= 0 && !model->data(model->index(miss, 0), LogModel::RowMarkerColorRole).value<QColor>().isValid(),
               QStringLiteral("a line without the text has no marker colour"));
-        check(filtersToolBarAction(win, QStringLiteral("Markers"))->isChecked(), QStringLiteral("Filters → Markers is checked"));
+        check(chipOn(win, QStringLiteral("Markers")), QStringLiteral("Filters → Markers is checked"));
         if (auto* reset = markerDock ? buttonEndingWith(markerDock, QStringLiteral("Reset")) : nullptr)
             reset->click();
         check(waitFor([&]() { return model->rowMarkers().isEmpty(); }, 5000), QStringLiteral("Row Highlighters Reset clears the tab's markers"));
@@ -3668,6 +3699,183 @@ void scenarioTextActions(MainWindow& win, const Fixtures& fx)
             panel->setMarkers({});
         showDock(win, markerDock, false);
     }
+}
+
+// Тулбар Filters (U-46): «Shown N of M» против модели, чип открывает и
+// подсвечивает панель-виновника, крестик снимает ровно свой фильтр; надпись
+// «все строки скрыты» в логе с теми же чипами и Reset Filters.
+void scenarioFilterChips(MainWindow& win, const Fixtures& fx)
+{
+    section(QStringLiteral("filters toolbar chips"));
+    const int ia = tabIndexForFile(win, fx.a);
+    tabs(win)->setCurrentIndex(ia);
+    LogViewWidget* tab = currentTab(win);
+    LogModel* model = tab->model();
+    pressCommand(win, QStringLiteral("resetFilters"));
+    check(testdocs::settle(*model), QStringLiteral("chips: tab without filters"));
+    const int allRows = model->rowCount();
+    FilterChipStrip* strip = filterChips(win);
+    if (!strip)
+        return;
+    using Kind = FilterSummary::Kind;
+    const char* const dockNames[] = {"timeFilterDockWidget", "textFilterDockWidget",
+                                     "fieldVisibilityDockWidget", "rowMarkerDockWidget"};
+    QHash<QString, bool> wasVisible;
+    for (const char* name : dockNames)
+        wasVisible.insert(QLatin1String(name), dock(win, name)->isVisible());
+    const auto numbersMatch = [&](const QString& what) {
+        const FilterSummary& s = strip->summary();
+        const bool ok = s.shown == model->rowCount() && s.total == model->totalLineCount() && !s.filtering
+            && s.total == allRows;
+        const QString expected = s.shown < s.total
+            ? QStringLiteral("Shown %1 of %2").arg(FilterSummary::number(s.shown), FilterSummary::number(s.total))
+            : QStringLiteral("%1 lines").arg(FilterSummary::number(s.total));
+        check(ok && s.countText() == expected,
+              QStringLiteral("chips, %1: the toolbar says \"%2\", the model %3 of %4")
+                  .arg(what, s.countText()).arg(model->rowCount()).arg(model->totalLineCount()));
+    };
+    numbersMatch(QStringLiteral("no filter"));
+    bool calm = strip->isVisible() && !strip->summary().anyActive();
+    for (int k = 0; k < FilterSummary::kKindCount; ++k)
+        calm = calm && strip->closeRect(Kind(k)).isEmpty();
+    check(calm, QStringLiteral("chips: nothing active — a calm toolbar without ×"));
+
+    // Щелчок по чипу — панель-виновник показана и подсвечена (спокойный
+    // тулбар: видны все чипы).
+    const struct { const char* label; QWidget* panel; } panels[] = {
+        { "Levels",  win.findChild<QToolBar*>(QStringLiteral("levelToolBar")) },
+        { "Time",    dock(win, "timeFilterDockWidget") },
+        { "Text",    dock(win, "textFilterDockWidget") },
+        { "Fields",  dock(win, "fieldVisibilityDockWidget") },
+        { "Markers", dock(win, "rowMarkerDockWidget") },
+    };
+    for (const auto& p : panels) {
+        if (auto* d = qobject_cast<QDockWidget*>(p.panel))
+            showDock(win, d, false);
+        check(clickChip(win, QString::fromLatin1(p.label), /*close=*/false)
+                  && waitFor([&]() { return p.panel->isVisible(); }, 5000) && PanelFlash::isFlashing(p.panel),
+              QStringLiteral("chips: %1 opens and highlights its panel (strip %2 px, level %3)")
+                  .arg(QLatin1String(p.label)).arg(strip->width()).arg(strip->compactLevel()));
+    }
+
+    // Уровень, время, правило, маркер — у каждого свой чип с числом. Маркеры
+    // строк не фильтруют: чипы перечитывает следующий фильтр (окно — Apply
+    // панели Row Highlighters).
+    HighlightPattern marker;
+    marker.text = QStringLiteral("Disk");
+    marker.color = QColor(Qt::yellow);
+    model->setRowMarkers({marker});
+    auto* levelError = win.findChild<QAction*>(QStringLiteral("actionError"));
+    levelError->trigger();
+    const QDateTime base = testdocs::fixtureBaseTime();
+    model->setTimeRangeFilter(base.addSecs(30), base.addSecs(900));
+    FilterRuleSet rules;
+    FilterRule rule;
+    rule.text = QStringLiteral("o");   // почти каждая строка
+    rules.rules = {rule};
+    rules.bindFields(model->availableFields());
+    model->setFilterRules(rules);
+    check(testdocs::settle(*model) && waitFor([&]() { return !strip->summary().filtering; }, 5000),
+          QStringLiteral("chips: four filters settle"));
+    numbersMatch(QStringLiteral("four filters"));
+    const FilterSummary& s = strip->summary();
+    check(s.chip(Kind::Levels).value == QStringLiteral("1") && s.chip(Kind::Text).value == QStringLiteral("1")
+              && s.chip(Kind::Markers).value == QStringLiteral("1") && s.chip(Kind::Time).active
+              && !s.chip(Kind::Files).active && model->rowCount() < allRows,
+          QStringLiteral("chips: Levels 1, Time, Text 1, Markers 1 (%1 of %2 lines)").arg(model->rowCount()).arg(allRows));
+    {
+        auto* textDock = dock(win, "textFilterDockWidget");
+        showDock(win, textDock, false);
+        check(clickChip(win, QStringLiteral("Text"), false) && waitFor([&]() { return textDock->isVisible(); }, 5000)
+                  && PanelFlash::isFlashing(textDock),
+              QStringLiteral("chips: the active Text chip opens Text Filters (strip %1 px, level %2)")
+                  .arg(strip->width()).arg(strip->compactLevel()));
+    }
+
+    // Крестик снимает ровно свой фильтр.
+    const auto state = [&]() {
+        return QStringLiteral("levels %1, time %2, rules %3, markers %4")
+            .arg(model->logLevelFilter().size()).arg(model->startTimeFilter().isValid())
+            .arg(model->filterRules().rules.size()).arg(model->rowMarkers().size());
+    };
+    check(clickChip(win, QStringLiteral("Time"), true) && testdocs::settle(*model)
+              && !model->startTimeFilter().isValid() && model->logLevelFilter().size() == 1
+              && model->filterRules().isActive() && model->rowMarkers().size() == 1,
+          QStringLiteral("chips: × on Time resets only the time filter (%1)").arg(state()));
+    numbersMatch(QStringLiteral("after × on Time"));
+    check(clickChip(win, QStringLiteral("Levels"), true) && testdocs::settle(*model)
+              && model->logLevelFilter().isEmpty() && !levelError->isChecked() && model->filterRules().isActive()
+              && model->rowMarkers().size() == 1,
+          QStringLiteral("chips: × on Levels shows every level, the rest stays (%1)").arg(state()));
+    check(clickChip(win, QStringLiteral("Markers"), true) && waitFor([&]() { return model->rowMarkers().isEmpty(); }, 5000)
+              && model->filterRules().isActive(),
+          QStringLiteral("chips: × on Markers clears only the markers (%1)").arg(state()));
+    check(clickChip(win, QStringLiteral("Text"), true) && testdocs::settle(*model)
+              && !model->filterRules().isActive() && model->rowCount() == allRows,
+          QStringLiteral("chips: × on Text turns the text rules off (%1)").arg(state()));
+    numbersMatch(QStringLiteral("all chips closed"));
+    check(!strip->summary().anyActive(), QStringLiteral("chips: calm again"));
+
+    // Все строки скрыты: надпись в логе, её чипы и Reset Filters.
+    FilterEmptyNotice* notice = tab->filterNotice();
+    FilterRuleSet nothing;
+    FilterRule none;
+    none.text = QStringLiteral("no-such-text-in-any-line");
+    nothing.rules = {none};
+    nothing.bindFields(model->availableFields());
+    model->setFilterRules(nothing);
+    check(testdocs::settle(*model) && model->rowCount() == 0
+              && waitFor([&]() { return notice->isVisible(); }, 5000),
+          QStringLiteral("chips: the empty log says why"));
+    numbersMatch(QStringLiteral("all lines hidden"));
+    FilterChipStrip* noticeChips = notice->chips();
+    auto* textDock = dock(win, "textFilterDockWidget");
+    showDock(win, textDock, false);
+    QTest::mouseClick(noticeChips, Qt::LeftButton, {}, noticeChips->chipRect(Kind::Text).topLeft() + QPoint(4, 4));
+    check(waitFor([&]() { return textDock->isVisible(); }, 5000) && PanelFlash::isFlashing(textDock),
+          QStringLiteral("chips: the notice's Text chip opens Text Filters"));
+    QTest::mouseClick(noticeChips, Qt::LeftButton, {}, noticeChips->closeRect(Kind::Text).center());
+    check(testdocs::settle(*model) && model->rowCount() == allRows
+              && waitFor([&]() { return notice->isHidden(); }, 5000),
+          QStringLiteral("chips: × in the notice brings the lines back"));
+    levelError->trigger();
+    model->setFilterRules(nothing);
+    check(testdocs::settle(*model) && waitFor([&]() { return notice->isVisible(); }, 5000)
+              && notice->chips()->isChipShown(Kind::Levels),
+          QStringLiteral("chips: the notice names both filters"));
+    notice->resetButton()->click();
+    check(testdocs::settle(*model) && model->rowCount() == allRows && !model->hasFilters()
+              && waitFor([&]() { return notice->isHidden(); }, 5000) && !levelError->isChecked(),
+          QStringLiteral("chips: Reset Filters in the notice turns every filter off"));
+
+    // Фильтр по файлу на слитой вкладке: чип ведёт к легенде.
+    int merged = -1;
+    for (int i = 0; i < tabs(win)->count() && merged < 0; ++i)
+        if (tabAt(win, i)->fileCount() >= 2)
+            merged = i;
+    if (merged >= 0) {
+        tabs(win)->setCurrentIndex(merged);
+        LogViewWidget* mt = currentTab(win);
+        check(waitLoaded(mt), QStringLiteral("chips: merged tab loaded"));
+        FileLegend* legend = mt->fileLegend();
+        if (legend && legend->isVisible() && legend->toggleFile(0, false)) {
+            check(testdocs::settle(*mt->model()) && waitFor([&]() { return chipOn(win, QStringLiteral("Files")); }, 5000),
+                  QStringLiteral("chips: Files on for the hidden file"));
+            check(strip->summary().shown == mt->model()->rowCount() && strip->summary().chip(Kind::Files).value == QStringLiteral("1"),
+                  QStringLiteral("chips: Files 1, numbers of the merged tab"));
+            check(clickChip(win, QStringLiteral("Files"), false) && PanelFlash::isFlashing(legend),
+                  QStringLiteral("chips: Files highlights the file legend"));
+            check(clickChip(win, QStringLiteral("Files"), true)
+                      && waitFor([&]() { return mt->model()->hiddenFiles().isEmpty(); }, 5000),
+                  QStringLiteral("chips: × on Files shows every file"));
+            testdocs::settle(*mt->model());
+        } else {
+            check(false, QStringLiteral("chips: the merged tab has a legend"));
+        }
+        tabs(win)->setCurrentIndex(ia);
+    }
+    for (const char* name : dockNames)
+        showDock(win, dock(win, name), wasVisible.value(QLatin1String(name)));
 }
 
 // Доки Time Filter (поля, Whole Log, Apply / Reset, ошибка диапазона), Row
@@ -3713,7 +3921,7 @@ void scenarioPanels(MainWindow& win, const Fixtures& fx)
                 inRange = !t.isValid() || (t >= base.addSecs(60) && t <= base.addSecs(300));
             }
             check(inRange, QStringLiteral("every shown line is in the range"));
-            check(filtersToolBarAction(win, QStringLiteral("Time"))->isChecked(), QStringLiteral("Filters → Time is checked"));
+            check(chipOn(win, QStringLiteral("Time")), QStringLiteral("Filters → Time is checked"));
             check(!info->text().isEmpty() && error->isHidden(), QStringLiteral("the info line describes the filter: %1").arg(info->text()));
 
             // Другая вкладка — её поля; назад — поля фильтра alpha.
@@ -3740,7 +3948,7 @@ void scenarioPanels(MainWindow& win, const Fixtures& fx)
             reset->click();
             check(testdocs::settle(*model) && !model->startTimeFilter().isValid() && model->rowCount() == allRows,
                   QStringLiteral("Reset turns the time filter off"));
-            check(!filtersToolBarAction(win, QStringLiteral("Time"))->isChecked(), QStringLiteral("Filters → Time unchecked after Reset"));
+            check(!chipOn(win, QStringLiteral("Time")), QStringLiteral("Filters → Time unchecked after Reset"));
         }
         pressCommand(win, QStringLiteral("panelTimeFilter"));
         check(waitFor([&]() { return !timeDock->isVisible(); }), QStringLiteral("the shortcut hides Time Filter"));
@@ -3768,10 +3976,10 @@ void scenarioPanels(MainWindow& win, const Fixtures& fx)
                   QStringLiteral("a matching line gets the marker colour"));
             check(model->rowCount() == allRows, QStringLiteral("markers do not filter"));
             tabs(win)->setCurrentIndex(ib);
-            check(tabAt(win, ib)->model()->rowMarkers().isEmpty() && !filtersToolBarAction(win, QStringLiteral("Markers"))->isChecked(),
+            check(tabAt(win, ib)->model()->rowMarkers().isEmpty() && !chipOn(win, QStringLiteral("Markers")),
                   QStringLiteral("markers are per tab (beta has none)"));
             tabs(win)->setCurrentIndex(ia);
-            check(filtersToolBarAction(win, QStringLiteral("Markers"))->isChecked(), QStringLiteral("Filters → Markers on alpha"));
+            check(chipOn(win, QStringLiteral("Markers")), QStringLiteral("Filters → Markers on alpha"));
             if (auto* reset = buttonEndingWith(markerDock, QStringLiteral("Reset")))
                 reset->click();
             check(waitFor([&]() { return model->rowMarkers().isEmpty(); }, 5000), QStringLiteral("Reset takes the markers off the tab"));
@@ -5010,7 +5218,7 @@ DockLayout dockLayout(MainWindow& win)
     DockLayout l;
     for (QDockWidget* d : win.findChildren<QDockWidget*>())
         l.docks.insert(d->objectName(), qMakePair(d->isVisible(), int(win.dockWidgetArea(d))));
-    if (auto* tb = win.findChild<QToolBar*>(QStringLiteral("filtersToolBar")))
+    if (auto* tb = win.findChild<QToolBar*>(QStringLiteral("filterChipsToolBar")))
         l.filtersToolBar = tb->isVisible();
     return l;
 }
@@ -5033,7 +5241,7 @@ DockLayout arrangeDocks(MainWindow& win)
     showDock(win, bookmarks);
     win.addDockWidget(Qt::TopDockWidgetArea, stats);
     showDock(win, stats);
-    if (auto* tb = win.findChild<QToolBar*>(QStringLiteral("filtersToolBar")); tb && tb->isVisible())
+    if (auto* tb = win.findChild<QToolBar*>(QStringLiteral("filterChipsToolBar")); tb && tb->isVisible())
         tb->toggleViewAction()->trigger();
     const DockLayout l = dockLayout(win);
     check(l.docks.value(bookmarks->objectName()) == qMakePair(true, int(Qt::LeftDockWidgetArea))
@@ -5239,6 +5447,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         scenarioGlue(win, fx, dir);
         scenarioTextActions(win, fx);
         scenarioPanels(win, fx);
+        scenarioFilterChips(win, fx);
         scenarioScannerPanel(win, fx);
         scenarioFieldSchemasDialog(win, fx);
         scenarioFindSchema(win, fx);
