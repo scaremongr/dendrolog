@@ -356,6 +356,14 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
 
 void SchemaFieldCard::addPage(QWidget* page)
 {
+    // Высота страницы — по её содержимому при НЫНЕШНЕЙ ширине (высота по
+    // ширине). CardFrame сам по себе Fixed по вертикали, а такой виджет
+    // раскладка не делает выше sizeHint — тот посчитан для предпочтительной
+    // ширины, и в панели уже неё страница с подписью в несколько строк
+    // получала меньше, чем ей нужно (Windows: 144 px вместо 172).
+    QSizePolicy policy = page->sizePolicy();
+    policy.setVerticalPolicy(QSizePolicy::Minimum);
+    page->setSizePolicy(policy);
     page->hide();
     m_pages.append(page);
     static_cast<QVBoxLayout*>(layout())->addWidget(page);

@@ -486,13 +486,19 @@ static void checkRepaintsOnThemeChange(const char* name, const WidgetFactory& ma
         if (n > 0) {
             const qreal dpr = switched.devicePixelRatio() > 0 ? switched.devicePixelRatio() : 1.0;
             const QPoint at(int(firstAt.x() / dpr), int(firstAt.y() / dpr));
-            const auto describe = [](const QWidget* w) {
-                return w ? QStringLiteral("%1 '%2'").arg(QLatin1String(w->metaObject()->className()),
-                                                         w->objectName())
-                         : QStringLiteral("the widget itself");
+            // С геометрией в координатах окна: разная раскладка двух окон
+            // (ширина панели, высота страницы) видна из самого отказа.
+            const auto describe = [](const QWidget* top, const QWidget* w) {
+                if (!w)
+                    return QStringLiteral("the widget itself");
+                const QPoint origin = w->mapTo(top, QPoint(0, 0));
+                return QStringLiteral("%1 '%2' at %3,%4 %5x%6")
+                    .arg(QLatin1String(w->metaObject()->className()), w->objectName())
+                    .arg(origin.x()).arg(origin.y()).arg(w->width()).arg(w->height());
             };
             where += QStringLiteral("; under it: %1, in the fresh widget: %2")
-                         .arg(describe(survivor->childAt(at)), describe(fresh->childAt(at)));
+                         .arg(describe(survivor.get(), survivor->childAt(at)),
+                              describe(fresh.get(), fresh->childAt(at)));
         }
         CHECK(n == 0, QStringLiteral("%1, %2: %3 px keep the previous theme (%4)")
                           .arg(QLatin1String(name), QLatin1String(d.name)).arg(n).arg(where));

@@ -281,6 +281,8 @@ signals:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
@@ -486,6 +488,12 @@ private:
     SchemaLinePreview* m_preview = nullptr;
     SchemaFieldCard* m_card = nullptr;
     QScrollArea* m_cardScroll = nullptr;
+    QSplitter* m_workSplitter = nullptr;
+    /// Ширина панели карточки: по умолчанию или заданная пользователем
+    /// (ручка сплиттера). Действующая — не уже нужного карточке (fitCardPane).
+    int m_cardPaneWidth = 0;
+    bool m_fittingCardPane = false;
+    void fitCardPane();
     QTabWidget* m_sampleTabs = nullptr;
     QToolButton* m_missesToggle = nullptr;
     QWidget* m_missesBox = nullptr;

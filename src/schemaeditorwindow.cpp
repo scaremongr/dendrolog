@@ -20,6 +20,8 @@
 
 #include <QAction>
 #include <QCloseEvent>
+#include <QResizeEvent>
+#include <QShowEvent>
 #include <QStyledItemDelegate>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QDesktopServices>
@@ -56,6 +58,9 @@ namespace {
 
 constexpr int kSampleLines = 200;
 constexpr int kCardMinWidth = 270;
+// Ширина панели карточки по умолчанию: в неё помещаются обычные пункты «где
+// кончается» с итогом, так что панель не меняет ширину от поля к полю.
+constexpr int kCardDefaultWidth = 340;
 constexpr int kSplitTextMs = 200;   // пауза набора своего разделителя
 constexpr int kRecomputeMs = 300;
 
@@ -474,7 +479,16 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     cardScroll->setWidget(m_card);
     work->setStretchFactor(0, 1);
     work->setStretchFactor(1, 0);
-    work->setSizes({600, 300});
+    work->setSizes({600, kCardDefaultWidth});
+    m_workSplitter = work;
+    m_cardPaneWidth = kCardDefaultWidth;
+    // Ширину панели карточки меняет только пользователь (ручка сплиттера):
+    // setSizes этот сигнал не шлёт.
+    connect(work, &QSplitter::splitterMoved, this, [this]() {
+        const QList<int> sizes = m_workSplitter->sizes();
+        if (sizes.size() == 2 && sizes[1] > 0)
+            m_cardPaneWidth = sizes[1];
+    });
     rightLayout->addWidget(work, 1);
 
     // Правка на строке (шаг 10): кнопки и что получилось.
@@ -733,9 +747,7 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     connect(m_card, &SchemaFieldCard::removeRequested, this, &SchemaEditorWindow::removeField);
     connect(m_card, &SchemaFieldCard::showRequested, this, &SchemaEditorWindow::showHiddenField);
     connect(m_card, &SchemaFieldCard::neededWidthChanged, this, [this]() {
-        const int width = cardPaneWidth(m_cardScroll, m_card);
-        if (m_cardScroll->minimumWidth() != width)
-            m_cardScroll->setMinimumWidth(width);
+        fitCardPane();
     });
     // Создание и правка блоков: «+ Add field», разбиение, свой разделитель,
     // текст между полями.
@@ -1623,8 +1635,7 @@ void SchemaEditorWindow::updateCard()
         if (!splitOptionsReady())
             m_card->setSplitOptions({}, false);
         m_card->setBusy(m_opPending);
-        if (m_cardScroll)
-            m_cardScroll->setMinimumWidth(cardPaneWidth(m_cardScroll, m_card));
+        fitCardPane();
         return;
     }
     m_card->setField(field);
@@ -1647,8 +1658,27 @@ void SchemaEditorWindow::updateCard()
     m_card->setBusy(m_opPending);
     // Карточка не обрезается: панель не уже её содержимого (длинный пункт
     // «где кончается» с итогом).
-    if (m_cardScroll)
-        m_cardScroll->setMinimumWidth(cardPaneWidth(m_cardScroll, m_card));
+    fitCardPane();
+}
+
+// Ширина панели карточки — функция нынешнего состояния, а не истории: нужное
+// карточке сейчас (пункт с итогом не обрезается) либо ширина по умолчанию /
+// заданная пользователем, что больше. Сплиттер сам помнит прежний размер
+// панели: выросшая под длинный пункт, она осталась бы широкой навсегда, и два
+// окна с одной и той же схемой выглядели бы по-разному (theme_mode, Windows).
+void SchemaEditorWindow::fitCardPane()
+{
+    if (!m_cardScroll || !m_workSplitter || m_fittingCardPane)
+        return;
+    m_fittingCardPane = true;
+    const int needed = cardPaneWidth(m_cardScroll, m_card);
+    if (m_cardScroll->minimumWidth() != needed)
+        m_cardScroll->setMinimumWidth(needed);
+    const int target = qMax(needed, m_cardPaneWidth);
+    const QList<int> sizes = m_workSplitter->sizes();
+    if (sizes.size() == 2 && sizes[0] + sizes[1] > 0 && sizes[1] != target)
+        m_workSplitter->setSizes({qMax(0, sizes[0] + sizes[1] - target), target});
+    m_fittingCardPane = false;
 }
 
 void SchemaEditorWindow::updateGuide()
@@ -2958,8 +2988,7 @@ void SchemaEditorWindow::onSplitFinished()
         m_card->setSplitDelimiters(m_split.delimiters);
         m_card->setSplitOptions(m_split.options, true);
         startWholeSplit();   // итоги пунктов — по всему файлу, в фоне
-        if (m_cardScroll)
-            m_cardScroll->setMinimumWidth(cardPaneWidth(m_cardScroll, m_card));
+        fitCardPane();
     }
 }
 
@@ -3131,6 +3160,20 @@ bool SchemaEditorWindow::setLiteralText(int piece, const QString& text)
 // ---------------------------------------------------------------------------
 // События
 // ---------------------------------------------------------------------------
+
+void SchemaEditorWindow::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    // Тесное окно сжимает панель карточки; когда места снова хватает, она
+    // возвращается к своей ширине.
+    fitCardPane();
+}
+
+void SchemaEditorWindow::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    fitCardPane();
+}
 
 void SchemaEditorWindow::closeEvent(QCloseEvent* event)
 {

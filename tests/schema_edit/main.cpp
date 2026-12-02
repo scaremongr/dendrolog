@@ -1932,6 +1932,83 @@ void testGraphical(TimingApplication& app)
 } // namespace
 
 // ---------------------------------------------------------------------------
+// Карточка поля сама по себе: страница — ровно по содержимому при любой ширине
+// ---------------------------------------------------------------------------
+
+// Панель карточки бывает уже предпочтительной ширины страницы (другой шрифт,
+// узкое окно): подписи переносятся на большее число строк, и странице нужно
+// больше высоты, чем её sizeHint. Высота страницы обязана следовать за шириной.
+void testCardWidths()
+{
+    SchemaFieldCard card;
+    card.resize(400, 900);
+    card.show();
+    const auto layoutDone = []() {
+        for (int i = 0; i < 6; ++i)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    };
+    const auto ownHeight = [](const QWidget* page) {
+        return page->hasHeightForWidth() ? page->heightForWidth(page->width()) : page->sizeHint().height();
+    };
+    SchemaFieldCard::Field field;
+    field.column = 2;
+    field.piece = 4;
+    field.name = QStringLiteral("Component");
+    field.caption = QStringLiteral("up to “|”");
+    field.templatePart = QStringLiteral("{Component}");
+    field.canMerge = true;
+    const QVector<QPair<QString, int>> top = {
+        {QStringLiteral("Inventory Sync Worker with a long name"), 30}, {QStringLiteral("Payment Gateway"), 27},
+        {QStringLiteral("Order Service"), 20}, {QStringLiteral("Mail Sender"), 11}};
+    struct Page {
+        const char* name;
+        const char* object;
+        std::function<void()> show;
+    };
+    const QVector<Page> pages = {
+        {"field", "fieldCard", [&]() {
+             card.setField(field);
+             card.setValues(4, top, true);
+             card.setTextEndHint(QStringLiteral("“::” is in 120 of 300 values of this field in the lines of the log"));
+         }},
+        {"split", "splitCard", [&]() { card.showSplit(field, QStringLiteral("Field1")); }},
+        {"text between the fields", "literalCard", [&]() {
+             card.showLiteral(3, QStringLiteral("|"), QStringLiteral("between “Timestamp” and “Component”"));
+         }},
+    };
+    for (const Page& page : pages) {
+        page.show();
+        auto* widget = card.findChild<QWidget*>(QLatin1String(page.object));
+        check(widget && widget->isVisible(), QStringLiteral("card widths: the %1 page is shown").arg(QLatin1String(page.name)));
+        if (!widget)
+            continue;
+        int narrowHeight = 0, wideHeight = 0;
+        for (const int width : {170, 210, 250, 300, 380, 520}) {
+            card.resize(width, 900);
+            layoutDone();
+            const int own = ownHeight(widget);
+            check(widget->height() == own,
+                  QStringLiteral("card widths: the %1 page at %2 px is as high as its content needs: %3 against %4")
+                      .arg(QLatin1String(page.name)).arg(width).arg(widget->height()).arg(own));
+            // Ни одна подпись не обрезана по высоте.
+            for (const QLabel* label : widget->findChildren<QLabel*>()) {
+                if (!label->isVisible() || !label->wordWrap())
+                    continue;
+                const int need = label->heightForWidth(label->width());
+                check(label->height() >= need,
+                      QStringLiteral("card widths: the %1 page at %2 px — the label “%3…” is not cut: %4 against %5")
+                          .arg(QLatin1String(page.name)).arg(width).arg(label->text().left(24)).arg(label->height())
+                          .arg(need));
+            }
+            (width == 170 ? narrowHeight : wideHeight) = widget->height();
+        }
+        check(narrowHeight > wideHeight,
+              QStringLiteral("card widths: the %1 page is higher when it is narrow (%2 against %3)")
+                  .arg(QLatin1String(page.name)).arg(narrowHeight).arg(wideHeight));
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Весь файл (U-29): проценты — по выборке сразу, затем по всем строкам файла
 // ---------------------------------------------------------------------------
 
@@ -2140,6 +2217,7 @@ int main(int argc, char** argv)
     testWindow(app);
     std::printf("Graphical editing:\n");
     testGraphical(app);
+    testCardWidths();
     std::printf("Whole file:\n");
     testWholeFile();
 
