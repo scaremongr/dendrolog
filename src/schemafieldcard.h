@@ -15,7 +15,6 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QRadioButton;
-class QStackedWidget;
 class QToolButton;
 
 // ============================================================================
@@ -135,14 +134,15 @@ private:
     const SchemaEdit::SplitOption* selectedSplit() const;
     void updateSplitSelection();
     void requestTextEnd();
+    void addPage(QWidget* page);
     void showPage(QWidget* page);
 
     Field m_field;
     bool m_busy = false;
     bool m_optionsReady = false;
 
-    QStackedWidget* m_stack = nullptr;
-    QVector<QSizePolicy> m_pagePolicies;   ///< политики страниц: скрытые не задают высоту карточки
+    QVector<QWidget*> m_pages;   ///< страницы карточки; показана одна — m_page
+    QWidget* m_page = nullptr;
     QLabel* m_hint = nullptr;
     CardFrame* m_card = nullptr;
     QLineEdit* m_name = nullptr;

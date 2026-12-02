@@ -1793,6 +1793,54 @@ void testGraphical(TimingApplication& app)
         w.undoStack()->undo();
     check(waitFor(settled), QStringLiteral("blocks: settled after the text between the fields"));
 
+    // --- Карточка — ровно по своему содержимому -------------------------------------
+    // После поля с длинным списком пунктов короткая страница (текст между
+    // полями, разбиение) не наследует его высоту: иначе её содержимое
+    // расползается по вертикали.
+    {
+        auto* fieldPage = card->findChild<QWidget*>(QStringLiteral("fieldCard"));
+        auto* literalPage = card->findChild<QWidget*>(QStringLiteral("literalCard"));
+        const auto layoutDone = [&]() {
+            for (int i = 0; i < 5; ++i)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        };
+        const auto ownHeight = [](const QWidget* page) {
+            return page->hasHeightForWidth() ? page->heightForWidth(page->width()) : page->sizeHint().height();
+        };
+        const auto fits = [&](const QWidget* page) { return page && page->isVisible() && page->height() == ownHeight(page); };
+        const auto sizes = [&](const QWidget* page) {
+            return page ? QStringLiteral("%1 against %2").arg(page->height()).arg(ownHeight(page)) : QStringLiteral("no page");
+        };
+        w.selectColumn(1);
+        check(waitFor(settled), QStringLiteral("card: settled on a field"));
+        layoutDone();
+        const int fieldHeight = fieldPage ? fieldPage->height() : 0;
+        check(fits(fieldPage), QStringLiteral("card: the field page is as high as its content: ") + sizes(fieldPage));
+        w.selectLiteral(firstBar);
+        layoutDone();
+        check(fits(literalPage) && literalPage->height() < fieldHeight,
+              QStringLiteral("card: the page of the text between the fields does not keep the height of the field page: ")
+                  + sizes(literalPage));
+        check(w.beginSplit(2) && waitFor(splitSettled), QStringLiteral("card: split page"));
+        layoutDone();
+        const int splitHeight = splitCard->height();
+        check(fits(splitCard), QStringLiteral("card: the split page is as high as its content: ") + sizes(splitCard));
+        w.cancelSplit();
+        w.selectLiteral(firstBar);
+        layoutDone();
+        check(fits(literalPage) && literalPage->height() < splitHeight,
+              QStringLiteral("card: … nor the height of the split page: ") + sizes(literalPage));
+        // Пунктов стало меньше — страница поля поджимается.
+        w.selectColumn(1);
+        check(waitFor(settled), QStringLiteral("card: settled on the field again"));
+        layoutDone();
+        w.selectColumn(0);
+        check(waitFor(settled), QStringLiteral("card: settled on another field"));
+        layoutDone();
+        check(fits(fieldPage), QStringLiteral("card: the field page follows the number of its choices: ") + sizes(fieldPage));
+        check(waitFor(settled), QStringLiteral("card: settled"));
+    }
+
     // --- Detect Fields --------------------------------------------------------------
     check(w.newEmpty() && waitFor(settled), QStringLiteral("graphical: empty again"));
     const int undoBefore = w.undoStack()->count();

@@ -14,7 +14,6 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QStackedWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -56,20 +55,18 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
 {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
-    m_stack = new QStackedWidget(this);
-    root->addWidget(m_stack);
-    root->addStretch(1);
+    root->setSpacing(0);
 
     // ---- Поле не выбрано ------------------------------------------------------
-    m_hint = mutedLabel(m_stack);
+    m_hint = mutedLabel(this);
     m_hint->setObjectName(QStringLiteral("fieldCardHint"));
     m_hint->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     m_hint->setTextFormat(Qt::RichText);
     m_hint->setContentsMargins(4, 4, 4, 4);
-    m_stack->addWidget(m_hint);
+    addPage(m_hint);
 
     // ---- Поле -----------------------------------------------------------------
-    m_card = new CardFrame(m_stack);
+    m_card = new CardFrame(this);
     m_card->setObjectName(QStringLiteral("fieldCard"));
     m_card->setAccentBorder(true);
     QVBoxLayout* rows = m_card->rowsLayout();
@@ -163,10 +160,10 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
     actions->addWidget(m_remove, 1, 1);
     actions->addWidget(m_addValue, 2, 0);
     rows->addLayout(actions);
-    m_stack->addWidget(m_card);
+    addPage(m_card);
 
     // ---- Часть строки без колонки ---------------------------------------------
-    m_hiddenCard = new CardFrame(m_stack);
+    m_hiddenCard = new CardFrame(this);
     m_hiddenCard->setObjectName(QStringLiteral("hiddenFieldCard"));
     QVBoxLayout* hiddenRows = m_hiddenCard->rowsLayout();
     hiddenRows->setContentsMargins(6, 6, 4, 6);
@@ -177,7 +174,7 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
     m_show = new QPushButton(tr("Show as a Column"), m_hiddenCard);
     m_show->setObjectName(QStringLiteral("fieldShowBtn"));
     hiddenRows->addWidget(m_show, 0, Qt::AlignLeft);
-    m_stack->addWidget(m_hiddenCard);
+    addPage(m_hiddenCard);
 
     connect(m_name, &QLineEdit::editingFinished, this, &SchemaFieldCard::commitName);
     connect(m_hide, &QPushButton::clicked, this, [this]() {
@@ -216,7 +213,7 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
     m_textEndApply->setEnabled(false);
 
     // ---- Разбить поле на два ------------------------------------------------------
-    m_splitCard = new CardFrame(m_stack);
+    m_splitCard = new CardFrame(this);
     m_splitCard->setObjectName(QStringLiteral("splitCard"));
     m_splitCard->setAccentBorder(true);
     QVBoxLayout* splitRows = m_splitCard->rowsLayout();
@@ -288,7 +285,7 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
     splitButtons->addWidget(m_splitApply);
     splitButtons->addWidget(m_splitCancel);
     splitRows->addLayout(splitButtons);
-    m_stack->addWidget(m_splitCard);
+    addPage(m_splitCard);
 
     connect(m_splitGroup, &QButtonGroup::idClicked, this, [this](int) { updateSplitSelection(); });
     connect(m_splitText, &QComboBox::editTextChanged, this, [this](const QString& text) {
@@ -317,7 +314,7 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
     connect(m_splitCancel, &QPushButton::clicked, this, &SchemaFieldCard::splitCancelled);
 
     // ---- Текст между полями --------------------------------------------------------
-    m_literalCard = new CardFrame(m_stack);
+    m_literalCard = new CardFrame(this);
     m_literalCard->setObjectName(QStringLiteral("literalCard"));
     QVBoxLayout* literalRows = m_literalCard->rowsLayout();
     literalRows->setContentsMargins(6, 6, 4, 6);
@@ -339,7 +336,7 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
     literalButtons->addWidget(m_literalApply);
     literalButtons->addWidget(m_literalRemove);
     literalRows->addLayout(literalButtons);
-    m_stack->addWidget(m_literalCard);
+    addPage(m_literalCard);
     const auto applyLiteral = [this]() {
         if (m_literalPiece >= 0 && !m_literalEdit->text().trimmed().isEmpty()) {
             m_literalEdit->setModified(false);
@@ -353,21 +350,32 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
             emit literalChangeRequested(m_literalPiece, QString());
     });
 
-    for (int i = 0; i < m_stack->count(); ++i)
-        m_pagePolicies.append(m_stack->widget(i)->sizePolicy());
+    root->addStretch(1);
     setField(Field());
+}
+
+void SchemaFieldCard::addPage(QWidget* page)
+{
+    page->hide();
+    m_pages.append(page);
+    static_cast<QVBoxLayout*>(layout())->addWidget(page);
 }
 
 void SchemaFieldCard::showPage(QWidget* page)
 {
-    // Высоту стопки задаёт только показанная страница: иначе короткая карточка
-    // растягивалась бы до самой высокой.
-    for (int i = 0; i < m_stack->count() && i < m_pagePolicies.size(); ++i) {
-        QWidget* w = m_stack->widget(i);
-        w->setSizePolicy(w == page ? m_pagePolicies[i] : QSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored));
+    // Страницы — обычные виджеты одной раскладки, показана одна: скрытая не
+    // участвует ни в размере, ни в высоте по ширине, и карточка всегда ровно
+    // по своему содержимому. QStackedWidget здесь не годится: его раскладка
+    // считает высоту по ширине по ВСЕМ страницам, и короткая страница (текст
+    // между полями) после поля с длинным списком пунктов растягивалась до его
+    // высоты — содержимое расползалось по вертикали.
+    if (m_page != page) {
+        if (m_page)
+            m_page->hide();
+        m_page = page;
     }
-    m_stack->setCurrentWidget(page);
-    m_stack->updateGeometry();
+    for (QWidget* w : std::as_const(m_pages))
+        w->setVisible(w == page);
     updateGeometry();
 }
 
@@ -637,7 +645,7 @@ void SchemaFieldCard::requestTextEnd()
 
 bool SchemaFieldCard::isSplitShown() const
 {
-    return m_stack->currentWidget() == m_splitCard;
+    return m_page == m_splitCard;
 }
 
 void SchemaFieldCard::showSplit(const Field& field, const QString& newName)
@@ -816,7 +824,7 @@ void SchemaFieldCard::updateSplitSelection()
 
 bool SchemaFieldCard::isLiteralShown() const
 {
-    return m_stack->currentWidget() == m_literalCard;
+    return m_page == m_literalCard;
 }
 
 void SchemaFieldCard::showLiteral(int piece, const QString& text, const QString& between)
