@@ -1931,6 +1931,186 @@ void testGraphical(TimingApplication& app)
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// Весь файл (U-29): проценты — по выборке сразу, затем по всем строкам файла
+// ---------------------------------------------------------------------------
+
+void testWholeFile()
+{
+    QTemporaryDir tmp;
+    AppSettings::overrideConfigDirForTesting(QDir(tmp.path()).filePath(QStringLiteral("config-whole")));
+    Gen g(4242);
+    const QStringList comps = {"Auth", "DB", "Payment Gateway", "Order Service"};
+    QByteArray bytes;
+    QStringList fileLines;
+    const auto add = [&](const QString& line) {
+        fileLines << line;
+        bytes += line.toUtf8() + '\n';
+    };
+    // Строки, которые схема не читает, — по всему файлу, больше предела списка.
+    for (int i = 0; i < 6000; ++i) {
+        if (i % 13 == 5)
+            add(QStringLiteral("[%1] restart requested %2").arg(g.ts()).arg(i));
+        else
+            add(QStringLiteral("%1 | %2 | %3 | %4").arg(g.ts(), g.level().leftJustified(5), g.pick(comps),
+                                                      g.words(g.num(2, 6))));
+    }
+    const QString path = QDir(tmp.path()).filePath(QStringLiteral("whole-file.log"));
+    {
+        QFile f(path);
+        f.open(QIODevice::WriteOnly);
+        f.write(bytes);
+    }
+    FieldSchemaController c;
+    {
+        QSettings ini(AppSettings::iniFilePath(), QSettings::IniFormat);
+        ini.beginGroup(QStringLiteral("View"));
+        c.load(ini);
+    }
+    LogViewWidget tab;
+    c.configureView(&tab);
+    c.setCurrentView(&tab);
+    tab.addLogFile(path);
+    check(waitFor([&] { return !tab.isLoading() && tab.model()->rowCount() == fileLines.size() && !tab.model()->isFiltering(); }),
+          QStringLiteral("whole file: the tab loads"));
+    check(waitFor([&] { return !c.isPicking(&tab); }), QStringLiteral("whole file: the schema pick settles"));
+
+    SchemaEditorWindow w(&c);
+    w.setAsker([](const QString&, bool saveDiscard) {
+        return saveDiscard ? SchemaEditorWindow::Answer::Discard : SchemaEditorWindow::Answer::No;
+    });
+    SchemaFit::Budget noLimit;
+    noLimit.maxMs = 0;
+    w.setFitBudget(noLimit);
+    w.show();
+    const auto settled = [&]() { return !w.isComputing() && w.fileFitReady() && w.endOptionsReady(); };
+    w.setView(&tab);
+    const QString tpl = QStringLiteral("{Timestamp:time} | {Level:level} | {Component} | {Message}");
+    check(w.newFromTemplate(tpl, QStringLiteral("Whole")) && waitFor(settled), QStringLiteral("whole file: the schema"));
+
+    auto* label = w.findChild<QLabel*>(QStringLiteral("fileFitLabel"));
+    auto* button = w.findChild<QToolButton*>(QStringLiteral("wholeFileBtn"));
+    auto* missesToggle = w.findChild<QToolButton*>(QStringLiteral("missesToggle"));
+    auto* missesTable = w.findChild<QTableWidget*>(QStringLiteral("missesTable"));
+    auto* card = w.findChild<SchemaFieldCard*>(QStringLiteral("fieldCardPanel"));
+    check(label && button && missesToggle && missesTable && card, QStringLiteral("whole file: the controls exist"));
+    if (!label || !button || !missesToggle || !missesTable || !card)
+        return;
+
+    // Эталон: та же мера по всем строкам файла.
+    Samples all;
+    for (int i = 0; i < fileLines.size(); ++i)
+        all.append(SchemaFit::Sample{qint64(i + 1), fileLines[i]});
+    const auto evaluateAll = [&](const QString& text) {
+        return SchemaFit::evaluate(*FieldLayout::extractorFor(LineTemplateSchema::definition(text)), all, noLimit);
+    };
+    const SchemaFit::Result expected = evaluateAll(tpl);
+    const SchemaFit::Result& whole = w.wholeFileFit();
+    check(w.wholeFileFitReady() && whole.valid && whole.candidates == expected.candidates && whole.full == expected.full
+              && whole.missed == expected.missed && whole.partial == expected.partial
+              && whole.distinct == expected.distinct && w.wholeFileLines() == fileLines.size(),
+          QStringLiteral("whole file: the measure on every line of the file = evaluate on them (%1 of %2, missed %3 / %4)")
+              .arg(whole.full).arg(whole.candidates).arg(whole.missed).arg(expected.missed));
+    check(w.fileFit().candidates < whole.candidates && w.fileFit().candidates > 0,
+          QStringLiteral("whole file: the sample is smaller than the file (%1 against %2)")
+              .arg(w.fileFit().candidates).arg(whole.candidates));
+    check(label->text() == QStringLiteral("In the whole file: ") + SchemaFit::summary(expected) && !button->isVisible(),
+          QStringLiteral("whole file: the label says so: ") + label->text());
+    // Список не прочитанных строк — первые по всему файлу, число — все.
+    check(missesTable->rowCount() == SchemaFit::kMaxMisses && expected.missed > SchemaFit::kMaxMisses
+              && missesToggle->text().contains(QString::number(expected.missed))
+              && missesToggle->text().contains(QString::number(SchemaFit::kMaxMisses))
+              && missesTable->item(0, 0) && missesTable->item(0, 0)->text() == QLatin1String("6")
+              && missesTable->item(1, 0)->text() == QLatin1String("19"),
+          QStringLiteral("whole file: the unread lines are the first of the whole file, the number is all of them: ")
+              + missesToggle->text());
+    // Двойной щелчок по не прочитанной строке — она выбрана в логе вкладки.
+    check(w.showMissInLog(1) && tab.view()->currentIndex().isValid()
+              && tab.model()->keyAt(tab.view()->currentIndex().row()).line == 19
+              && w.editMessage().contains(QLatin1String("19")),
+          QStringLiteral("whole file: an unread line is shown in the log: ") + w.editMessage());
+    check(!w.showMissInLog(999), QStringLiteral("whole file: a row out of the list is refused"));
+
+    // Пункты «Where it ends» выбранного поля — итоги по всему файлу, на месте.
+    w.selectColumn(2);
+    check(waitFor(settled), QStringLiteral("whole file: settled on a field"));
+    const QVector<SchemaEdit::EndOption> options = w.endOptions(2);
+    const QVector<SchemaFit::Result> endFits = w.wholeFileEndFits(2);
+    auto* endsStatus = card->findChild<QLabel*>(QStringLiteral("fieldEndsStatus"));
+    int checkedOptions = 0;
+    bool optionsOk = endFits.size() == options.size() && !options.isEmpty();
+    for (int i = 0; optionsOk && i < options.size(); ++i) {
+        if (!options[i].available || options[i].templateText.isEmpty() || !options[i].fit.valid) {
+            optionsOk = !endFits[i].valid;
+            continue;
+        }
+        const SchemaFit::Result want = evaluateAll(options[i].templateText);
+        optionsOk = endFits[i].valid && endFits[i].candidates == want.candidates && endFits[i].full == want.full
+                    && endFits[i].missed == want.missed && endFits[i].distinct == want.distinct;
+        if (auto* result = card->findChild<QLabel*>(QStringLiteral("fieldEndResult%1").arg(i))) {
+            SchemaEdit::EndOption shown = options[i];
+            shown.fit = want;
+            optionsOk = optionsOk && result->text() == SchemaFieldCard::resultText(shown);
+            ++checkedOptions;
+        }
+    }
+    check(optionsOk && checkedOptions >= 2 && endsStatus && endsStatus->text().contains(QLatin1String("whole file")),
+          QStringLiteral("whole file: every choice of «Where it ends» is counted on the whole file (%1 shown): %2")
+              .arg(checkedOptions).arg(endsStatus ? endsStatus->text() : QString()));
+
+    // Страница разбиения — то же.
+    const auto splitSettled = [&]() { return settled() && w.splitOptionsReady(); };
+    check(w.beginSplit(3) && waitFor(splitSettled), QStringLiteral("whole file: the split page"));
+    const QVector<SchemaEdit::SplitOption> splits = w.splitOptions();
+    const QVector<SchemaFit::Result> splitFits = w.wholeFileSplitFits();
+    auto* splitStatus = card->findChild<QLabel*>(QStringLiteral("splitStatus"));
+    int checkedSplits = 0;
+    bool splitsOk = splitFits.size() == splits.size() && !splits.isEmpty();
+    for (int i = 0; splitsOk && i < splits.size(); ++i) {
+        if (!splits[i].available || splits[i].templateText.isEmpty() || !splits[i].fit.valid)
+            continue;
+        const SchemaFit::Result want = evaluateAll(splits[i].templateText);
+        splitsOk = splitFits[i].valid && splitFits[i].candidates == want.candidates && splitFits[i].full == want.full
+                   && splitFits[i].distinct == want.distinct;
+        if (auto* result = card->findChild<QLabel*>(QStringLiteral("splitResult%1").arg(i))) {
+            SchemaEdit::SplitOption shown = splits[i];
+            shown.fit = want;
+            splitsOk = splitsOk && result->text() == SchemaFieldCard::resultText(shown);
+            ++checkedSplits;
+        }
+    }
+    check(splitsOk && checkedSplits >= 1 && splitStatus && splitStatus->text().contains(QLatin1String("whole file")),
+          QStringLiteral("whole file: the choices of the split are counted on the whole file (%1 shown)").arg(checkedSplits));
+    w.cancelSplit();
+    check(waitFor(settled), QStringLiteral("whole file: settled after the split page"));
+
+    // Большой файл: сам проход не идёт — выборка и кнопка, проход по нажатию.
+    w.setWholeFileAutoWork(100);
+    const QString wider = QStringLiteral("{Timestamp:time} | {Level:level} | {Message}");
+    w.setTemplateText(wider);
+    check(waitFor(settled), QStringLiteral("whole file: settled on a big file"));
+    check(!w.wholeFileFitReady() && label->text().startsWith(QLatin1String("In the file: "))
+              && label->text().contains(QLatin1String("a sample of the file")) && button->isVisible()
+              && w.wholeFileEndFits(1).isEmpty(),
+          QStringLiteral("whole file: a big file is checked on a sample, with a button: ") + label->text());
+    button->click();
+    check(waitFor([&]() { return settled() && w.wholeFileFitReady(); }), QStringLiteral("whole file: the button checks it"));
+    const SchemaFit::Result widerExpected = evaluateAll(wider);
+    check(w.wholeFileFit().full == widerExpected.full && w.wholeFileFit().candidates == widerExpected.candidates
+              && label->text() == QStringLiteral("In the whole file: ") + SchemaFit::summary(widerExpected)
+              && !button->isVisible(),
+          QStringLiteral("whole file: … and the label shows the whole file: ") + label->text());
+    // Один проход на нажатие: после правки — снова выборка и кнопка.
+    w.undoStack()->undo();
+    check(waitFor(settled) && !w.wholeFileFitReady() && button->isVisible(),
+          QStringLiteral("whole file: after an edit the big file is on a sample again"));
+    // Закрытие посреди прохода не ждёт и не падает.
+    w.setWholeFileAutoWork(SchemaEditorWindow::kWholeFileAutoWork);
+    w.setTemplateText(wider);
+    w.close();
+    check(waitFor([&]() { return !w.isComputing(); }), QStringLiteral("whole file: closing stops the passes"));
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1960,6 +2140,8 @@ int main(int argc, char** argv)
     testWindow(app);
     std::printf("Graphical editing:\n");
     testGraphical(app);
+    std::printf("Whole file:\n");
+    testWholeFile();
 
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

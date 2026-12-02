@@ -1,5 +1,8 @@
 #include "schemaeditorwindow.h"
 
+#include "gotolocation.h"
+#include "navhistory.h"
+
 #include "fieldlayout.h"
 #include "fieldschemacontroller.h"
 #include "linetemplate.h"
@@ -310,6 +313,9 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     , m_samples(new SchemaSampleModel(this))
     , m_fileJob(new SchemaFitJob(this))
     , m_catalogueJob(new SchemaFitJob(this))
+    , m_wholeJob(new SchemaFitJob(this))
+    , m_wholeEndsJob(new SchemaFitJob(this))
+    , m_wholeSplitJob(new SchemaFitJob(this))
     , m_recompute(new QTimer(this))
     , m_opWatcher(new QFutureWatcher<OpOutcome>(this))
     , m_endsWatcher(new QFutureWatcher<EndsOutcome>(this))
@@ -494,6 +500,15 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     m_fileLabel = mutedLabel(right);
     m_fileLabel->setObjectName(QStringLiteral("fileFitLabel"));
     fitRow->addWidget(m_fileLabel, 1);
+    m_wholeButton = new QToolButton(right);
+    m_wholeButton->setObjectName(QStringLiteral("wholeFileBtn"));
+    m_wholeButton->setText(tr("Check the Whole File"));
+    m_wholeButton->setAutoRaise(true);
+    m_wholeButton->setToolTip(tr("The numbers are counted on a sample of the file: its first lines and lines "
+                                 "spread over it. Check every line of the file — in the background, the window "
+                                 "stays usable."));
+    m_wholeButton->hide();   // у небольшого файла проход идёт сам
+    fitRow->addWidget(m_wholeButton);
     m_missesToggle = new QToolButton(right);
     m_missesToggle->setObjectName(QStringLiteral("missesToggle"));
     m_missesToggle->setCheckable(true);
@@ -520,6 +535,7 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     m_misses->setHorizontalHeaderLabels({tr("Line"), tr("Why"), tr("Text")});
     m_misses->horizontalHeader()->setStretchLastSection(true);
     m_misses->setMaximumHeight(170);
+    m_misses->setToolTip(tr("Double-click a line to see it in the log"));
     missLayout->addWidget(m_misses, 1);
     m_missesBox->hide();
     rightLayout->addWidget(m_missesBox);
@@ -831,12 +847,55 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
         if (m_splitColumn >= 0)
             startSplitOptions();   // образцы оценки — теперь выборка файла
         m_samples->setMissLines(m_fileFit.misses);
+        startWholeFit();           // точные числа — по всему файлу, в фоне
         updateChrome();
     });
     connect(m_fileJob, &SchemaFitJob::invalidated, this, [this]() {
         m_fileFitReady = false;
         m_recompute->start();
     });
+    connect(m_wholeJob, &SchemaFitJob::finished, this, [this]() {
+        const auto& out = m_wholeJob->outcome();
+        m_wholeFit = out.results.value(0);
+        m_wholeLines = out.lines;
+        m_wholeFitReady = true;
+        // Список не прочитанных строк — по всему файлу (если он другой).
+        const auto same = [](const QVector<SchemaFit::Miss>& a, const QVector<SchemaFit::Miss>& b) {
+            if (a.size() != b.size())
+                return false;
+            for (int i = 0; i < a.size(); ++i) {
+                if (a[i].line != b[i].line || a[i].partial != b[i].partial || a[i].text != b[i].text)
+                    return false;
+            }
+            return true;
+        };
+        if (m_wholeFit.valid && !same(m_wholeFit.misses, m_fileFit.misses))
+            m_samples->setMissLines(m_wholeFit.misses);
+        else
+            showMisses();   // число в подписи — уже по всему файлу
+        updateChrome();
+    });
+    connect(m_wholeJob, &SchemaFitJob::progressChanged, this, &SchemaEditorWindow::updateFitLabel);
+    connect(m_wholeEndsJob, &SchemaFitJob::finished, this, [this]() {
+        const auto& out = m_wholeEndsJob->outcome();
+        for (int i = 0; i < out.results.size() && i < m_wholeEnds.index.size(); ++i)
+            m_wholeEnds.fits[m_wholeEnds.index[i]] = out.results[i];
+        m_wholeEnds.ready = true;
+        if (!m_card->isSplitShown() && !m_card->isLiteralShown() && m_wholeEnds.column == m_selectedColumn
+            && endOptionsReady() && m_wholeEnds.base == m_ends.base)
+            m_card->setEndResults(m_wholeEnds.fits);
+    });
+    connect(m_wholeSplitJob, &SchemaFitJob::finished, this, [this]() {
+        const auto& out = m_wholeSplitJob->outcome();
+        for (int i = 0; i < out.results.size() && i < m_wholeSplit.index.size(); ++i)
+            m_wholeSplit.fits[m_wholeSplit.index[i]] = out.results[i];
+        m_wholeSplit.ready = true;
+        if (m_card->isSplitShown() && splitOptionsReady() && m_wholeSplit.column == m_splitColumn
+            && m_wholeSplit.base == m_split.base)
+            m_card->setSplitResults(m_wholeSplit.fits);
+    });
+    connect(m_wholeButton, &QToolButton::clicked, this, &SchemaEditorWindow::checkWholeFile);
+    connect(m_misses, &QTableWidget::cellDoubleClicked, this, [this](int row, int) { showMissInLog(row); });
     connect(m_catalogueJob, &SchemaFitJob::finished, this, [this]() {
         m_catalogueFits = m_catalogueJob->outcome().results;
         rebuildList();
@@ -1020,7 +1079,8 @@ bool SchemaEditorWindow::isComputing() const
 {
     return m_recompute->isActive() || m_samples->isComputing() || m_fileJob->isRunning()
         || m_catalogueJob->isRunning() || m_opPending || m_endsPending || m_splitPending || m_splitTextPending
-        || m_splitTextTimer->isActive();
+        || m_splitTextTimer->isActive() || m_wholeJob->isRunning() || m_wholeEndsJob->isRunning()
+        || m_wholeSplitJob->isRunning();
 }
 
 SchemaEditorWindow::EditState SchemaEditorWindow::stateOf(const SchemaStore::SchemaEntry& entry)
@@ -1118,6 +1178,15 @@ void SchemaEditorWindow::setView(LogViewWidget* view)
     m_view = view;
     m_fileJob->setModel(view ? view->model() : nullptr);
     m_catalogueJob->setModel(view ? view->model() : nullptr);
+    m_wholeJob->setModel(view ? view->model() : nullptr);
+    m_wholeEndsJob->setModel(view ? view->model() : nullptr);
+    m_wholeSplitJob->setModel(view ? view->model() : nullptr);
+    m_wholeFitReady = false;
+    m_wholeRequested = false;
+    m_wholeFit = SchemaFit::Result();
+    m_wholeEnds = WholeOptions();
+    m_wholeSplit = WholeOptions();
+    m_fitFile.reset();
     m_fileFitReady = false;
     m_fileFit = SchemaFit::Result();
     m_fileSamples.clear();
@@ -1567,6 +1636,13 @@ void SchemaEditorWindow::updateCard()
                           valuesReady ? m_samples->topValues(field.column) : QVector<QPair<QString, int>>(),
                           valuesReady);
         m_card->setEndOptions(endOptions(field.column), endOptionsReady());
+        // Итоги пунктов по всему файлу: посчитаны — на место, нет — считать.
+        if (endOptionsReady() && field.column == m_selectedColumn) {
+            startWholeEnds();
+            const QVector<SchemaFit::Result> whole = wholeFileEndFits(field.column);
+            if (!whole.isEmpty())
+                m_card->setEndResults(whole);
+        }
     }
     m_card->setBusy(m_opPending);
     // Карточка не обрезается: панель не уже её содержимого (длинный пункт
@@ -1684,6 +1760,15 @@ void SchemaEditorWindow::recompute()
 void SchemaEditorWindow::startFileFit()
 {
     m_fileFitReady = false;
+    // Итоги по всему файлу — прежнего шаблона: проход идёт заново после выборки.
+    m_wholeJob->cancel();
+    m_wholeEndsJob->cancel();
+    m_wholeSplitJob->cancel();
+    m_wholeFitReady = false;
+    m_wholeFit = SchemaFit::Result();
+    m_wholeLines = 0;
+    m_wholeEnds = WholeOptions();
+    m_wholeSplit = WholeOptions();
     const QString def = definition();
     if (!m_view || !m_view->model() || def.isEmpty()) {
         m_fileJob->cancel();
@@ -1697,12 +1782,138 @@ void SchemaEditorWindow::startFileFit()
     const LogFile* file = nullptr;
     LogModel* model = m_view->model();
     const int row = m_view->view() ? m_view->view()->currentIndex().row() : -1;
+    m_fitFile.reset();
     if (row >= 0) {
-        if (const auto key = model->keyAt(row); key.file)
+        if (const auto key = model->keyAt(row); key.file) {
+            m_fitFile = key.file;
             file = key.file.get();
+        }
     }
     m_fileJob->start({FieldLayout::extractorFor(def)}, file, m_fitBudget);
     updateChrome();
+}
+
+// ---------------------------------------------------------------------------
+// Весь файл (U-29)
+// ---------------------------------------------------------------------------
+
+bool SchemaEditorWindow::wholeFileAllowed(int schemas) const
+{
+    if (!m_view || !m_view->model() || schemas <= 0)
+        return false;
+    const qint64 rows = m_wholeJob->modelRows();
+    return rows > 0 && rows * schemas <= m_wholeAutoWork;
+}
+
+void SchemaEditorWindow::startWholeFit()
+{
+    m_wholeJob->cancel();
+    m_wholeFitReady = false;
+    const bool requested = m_wholeRequested;
+    m_wholeRequested = false;   // один проход на нажатие
+    const QString def = definition();
+    // Схема, не уложившаяся в бюджет на выборке, по всему файлу не идёт.
+    if (def.isEmpty() || !m_fileFitReady || !m_fileFit.valid || m_fileFit.timedOut)
+        return;
+    if (!requested && !wholeFileAllowed(1))
+        return;
+    m_wholeJob->startWholeFile({FieldLayout::extractorFor(def)}, m_fitFile.get());
+}
+
+bool SchemaEditorWindow::checkWholeFile()
+{
+    if (!m_view || !m_view->model() || definition().isEmpty() || !m_fileFitReady)
+        return false;
+    m_wholeRequested = true;
+    startWholeFit();
+    updateChrome();
+    return m_wholeJob->isRunning();
+}
+
+void SchemaEditorWindow::startWholeOptions(SchemaFitJob* job, WholeOptions* whole, int column,
+                                           const QVector<const SchemaEdit::EndOption*>& options)
+{
+    const QString base = m_state.templateText.trimmed();
+    if (whole->base == base && whole->column == column && (whole->ready || whole->skipped || job->isRunning()))
+        return;   // уже посчитано, считается или считать не стали
+    job->cancel();
+    *whole = WholeOptions();
+    if (column < 0 || !m_fileFitReady || !m_fileFit.valid || m_fileFit.timedOut)
+        return;   // выборка ещё не проверена — придём снова
+    whole->base = base;
+    whole->column = column;
+    whole->fits.resize(options.size());
+    whole->skipped = true;
+    QVector<FieldExtractorPtr> schemas;
+    for (int i = 0; i < options.size(); ++i) {
+        const SchemaEdit::EndOption* o = options[i];
+        if (!o->available || o->templateText.isEmpty() || !o->fit.valid)
+            continue;
+        whole->index.append(i);
+        schemas.append(FieldLayout::extractorFor(LineTemplateSchema::definition(o->templateText)));
+    }
+    if (schemas.isEmpty() || !wholeFileAllowed(int(schemas.size())))
+        return;
+    whole->skipped = false;
+    job->startWholeFile(schemas, m_fitFile.get());
+}
+
+void SchemaEditorWindow::startWholeEnds()
+{
+    if (!endOptionsReady() || m_selectedColumn < 0)
+        return;
+    QVector<const SchemaEdit::EndOption*> options;
+    const QVector<SchemaEdit::EndOption>& all = m_ends.options[m_selectedColumn];
+    options.reserve(all.size());
+    for (const SchemaEdit::EndOption& o : all)
+        options.append(&o);
+    startWholeOptions(m_wholeEndsJob, &m_wholeEnds, m_selectedColumn, options);
+}
+
+void SchemaEditorWindow::startWholeSplit()
+{
+    if (!splitOptionsReady())
+        return;
+    QVector<const SchemaEdit::EndOption*> options;
+    options.reserve(m_split.options.size());
+    for (const SchemaEdit::SplitOption& o : m_split.options)
+        options.append(&o);
+    startWholeOptions(m_wholeSplitJob, &m_wholeSplit, m_splitColumn, options);
+}
+
+QVector<SchemaFit::Result> SchemaEditorWindow::wholeFileEndFits(int column) const
+{
+    return m_wholeEnds.ready && m_wholeEnds.column == column && endOptionsReady() && m_wholeEnds.base == m_ends.base
+               ? m_wholeEnds.fits
+               : QVector<SchemaFit::Result>();
+}
+
+QVector<SchemaFit::Result> SchemaEditorWindow::wholeFileSplitFits() const
+{
+    return m_wholeSplit.ready && splitOptionsReady() && m_wholeSplit.column == m_splitColumn
+                   && m_wholeSplit.base == m_split.base
+               ? m_wholeSplit.fits
+               : QVector<SchemaFit::Result>();
+}
+
+bool SchemaEditorWindow::showMissInLog(int row)
+{
+    const auto& misses = m_samples->misses();
+    if (!m_view || !m_view->model() || !m_view->view() || row < 0 || row >= misses.size() || misses[row].line <= 0)
+        return false;
+    GoToTarget target;
+    target.kind = GoToTarget::Kind::Line;
+    target.line = misses[row].line;
+    const GoToResult found = GoToLocation::resolve(*m_view->model(), target, m_fitFile.get());
+    if (found.row < 0) {
+        setEditMessage(tr("Line %1 is not in the log now.").arg(target.line));
+        return false;
+    }
+    m_view->view()->goToRow(found.row, NavKind::Other);
+    setEditMessage(found.exact ? tr("Line %1 is selected in the log.").arg(target.line)
+                               : tr("Line %1 is hidden by a filter — the nearest shown line is selected in the "
+                                    "log.").arg(target.line));
+    return true;
 }
 
 void SchemaEditorWindow::startCatalogueFit()
@@ -1783,23 +1994,51 @@ void SchemaEditorWindow::updateChrome()
     if (isModified())
         title.prepend(QLatin1Char('*'));
     setWindowTitle(title);
+    updateFitLabel();
+    updateGuide();
+}
+
+void SchemaEditorWindow::updateFitLabel()
+{
+    const bool valid = !definition().isEmpty();
+    bool offerWhole = false;
     if (!m_view) {
         m_fileLabel->setText(tr("Open a log to check the schema on its lines."));
     } else if (!valid) {
         m_fileLabel->setText(QString());
     } else if (!m_fileFitReady) {
         m_fileLabel->setText(tr("In the file: checking…"));
+    } else if (m_wholeFitReady && m_wholeFit.valid) {
+        m_fileLabel->setText(tr("In the whole file: %1").arg(SchemaFit::summary(m_wholeFit)));
+        m_fileLabel->setToolTip(tr("Every line of the file is checked (%1 lines).").arg(m_wholeLines));
     } else {
-        m_fileLabel->setText(tr("In the file: %1").arg(SchemaFit::summary(m_fileFit)));
+        QString text = tr("In the file: %1").arg(SchemaFit::summary(m_fileFit));
+        if (m_wholeJob->isRunning()) {
+            text += tr(" · checking the whole file… %1%").arg(int(m_wholeJob->progress() * 100.0));
+        } else if (m_wholeFitReady && m_wholeFit.timedOut) {
+            text += tr(" · the whole file takes too long to check");
+        } else if (m_fileFit.valid && !m_fileFit.timedOut) {
+            text += tr(" · a sample of the file");
+            offerWhole = true;
+        }
+        m_fileLabel->setText(text);
+        m_fileLabel->setToolTip(tr("Counted on a sample of the file: its first lines and lines spread over it."));
     }
-    updateGuide();
+    m_wholeButton->setVisible(offerWhole);
 }
 
 void SchemaEditorWindow::showMisses()
 {
     const auto& misses = m_samples->misses();
     m_missesLabel->setText(tr("Did not match (%1)").arg(misses.size()));
-    m_missesToggle->setText(tr("Lines the schema does not read: %1").arg(misses.size()));
+    // Список — не больше полусотни строк; число — сколько их на самом деле
+    // (по всему файлу, когда он проверен, иначе — в выборке).
+    const SchemaFit::Result& counted = m_wholeFitReady && m_wholeFit.valid ? m_wholeFit : m_fileFit;
+    const qint64 total = m_fileFitReady && counted.valid ? qint64(counted.missed) + counted.partial : misses.size();
+    m_missesToggle->setText(total > misses.size() && !misses.isEmpty()
+                                ? tr("Lines the schema does not read: %1 (the first %2 are listed)")
+                                      .arg(total).arg(misses.size())
+                                : tr("Lines the schema does not read: %1").arg(misses.size()));
     m_missesToggle->setVisible(!misses.isEmpty());
     if (misses.isEmpty())
         m_missesToggle->setChecked(false);
@@ -2718,6 +2957,7 @@ void SchemaEditorWindow::onSplitFinished()
     if (m_card->isSplitShown()) {
         m_card->setSplitDelimiters(m_split.delimiters);
         m_card->setSplitOptions(m_split.options, true);
+        startWholeSplit();   // итоги пунктов — по всему файлу, в фоне
         if (m_cardScroll)
             m_cardScroll->setMinimumWidth(cardPaneWidth(m_cardScroll, m_card));
     }
@@ -2900,6 +3140,9 @@ void SchemaEditorWindow::closeEvent(QCloseEvent* event)
     }
     m_fileJob->cancel();
     m_catalogueJob->cancel();
+    m_wholeJob->cancel();
+    m_wholeEndsJob->cancel();
+    m_wholeSplitJob->cancel();
     event->accept();
 }
 

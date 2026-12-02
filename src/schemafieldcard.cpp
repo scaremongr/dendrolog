@@ -463,6 +463,7 @@ void SchemaFieldCard::setEndOptions(const QVector<SchemaEdit::EndOption>& option
         return;
     }
     clearOptions();
+    m_endOptions = options;
     m_optionsReady = true;
     m_endsBox->setEnabled(true);
     int row = 0;
@@ -492,6 +493,55 @@ void SchemaFieldCard::setEndOptions(const QVector<SchemaEdit::EndOption>& option
     m_endsStatus->setToolTip(tr("For every choice: how many different values the field gets, and what share "
                                 "of the lines of the log the schema reads with it"));
     updateGeometry();
+}
+
+void SchemaFieldCard::setEndResults(const QVector<SchemaFit::Result>& fits)
+{
+    if (!m_optionsReady)
+        return;
+    bool any = false;
+    for (int i = 0; i < fits.size() && i < m_endOptions.size(); ++i) {
+        if (!fits[i].valid)
+            continue;
+        auto* result = m_endsBox->findChild<QLabel*>(QStringLiteral("fieldEndResult%1").arg(i));
+        if (!result)
+            continue;
+        SchemaEdit::EndOption o = m_endOptions[i];
+        o.fit = fits[i];
+        result->setText(resultText(o));
+        result->setToolTip(tr("With this choice the field has %1 in the whole file, and %2% of its lines are "
+                              "read by the schema.")
+                               .arg(valuesText(o.distinct(), true), SchemaFit::percent(o.fit.coverage())));
+        any = true;
+    }
+    if (any) {
+        m_endsStatus->setText(tr("values · lines read — whole file"));
+        m_endsStatus->setToolTip(tr("For every choice: how many different values the field gets, and what share "
+                                    "of the lines the schema reads with it — counted on every line of the file"));
+    }
+}
+
+void SchemaFieldCard::setSplitResults(const QVector<SchemaFit::Result>& fits)
+{
+    if (!m_splitReady)
+        return;
+    bool any = false;
+    for (int i = 0; i < fits.size() && i < m_splitOptions.size(); ++i) {
+        if (!fits[i].valid)
+            continue;
+        auto* result = m_splitBox->findChild<QLabel*>(QStringLiteral("splitResult%1").arg(i));
+        if (!result)
+            continue;
+        SchemaEdit::SplitOption o = m_splitOptions[i];
+        o.fit = fits[i];
+        result->setText(resultText(o));
+        result->setToolTip(tr("With this choice the first part has %1 in the whole file, and %2% of its lines "
+                              "are read by the schema.")
+                               .arg(valuesText(o.distinct(), true), SchemaFit::percent(o.fit.coverage())));
+        any = true;
+    }
+    if (any)
+        m_splitStatus->setText(tr("values · lines read — whole file"));
 }
 
 void SchemaFieldCard::setValues(int distinct, const QVector<QPair<QString, int>>& top, bool ready)

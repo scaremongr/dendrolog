@@ -647,12 +647,289 @@ void testJob(const QDir& tmp)
     }
 }
 
+// ---------------------------------------------------------------------------
+// 7. Мера потоком (весь файл) = evaluate на тех же строках
+// ---------------------------------------------------------------------------
+
+// Всё, что есть в Result: счётчики, колонки, промахи с местом остановки.
+bool sameResultFully(const SchemaFit::Result& a, const SchemaFit::Result& b)
+{
+    if (!sameResult(a, b) || a.distinct != b.distinct || a.keyedRoles != b.keyedRoles || a.keyed != b.keyed
+            || a.timedOut != b.timedOut || a.cancelled != b.cancelled)
+        return false;
+    for (int i = 0; i < a.misses.size(); ++i) {
+        if (a.misses[i].partial != b.misses[i].partial || a.misses[i].afterBlock != b.misses[i].afterBlock
+                || a.misses[i].stopOffset != b.misses[i].stopOffset)
+            return false;
+    }
+    return true;
+}
+
+SchemaFit::Result streamed(const FieldExtractorPtr& schema, const QVector<SchemaFit::Sample>& lines)
+{
+    SchemaFit::StreamCorpus corpus;
+    SchemaFit::Stream stream(schema);
+    for (const SchemaFit::Sample& s : lines)
+        stream.add(corpus.classify(s.text), s.line, s.text);
+    return stream.result(corpus);
+}
+
+void testStream()
+{
+    SchemaFit::Budget noLimit;
+    noLimit.maxMs = 0;
+    const QVector<Schema> schemaList = {
+        Schema(testdocs::buildSchema()),
+        Schema(messageOnlySchema()),
+        Schema(templateSchema(QStringLiteral("{Level:level}:{Logger}:{Message}"))),
+        Schema(templateSchema(QStringLiteral("{Timestamp:time} [{Thread}] {Level:level} - {Message}"))),
+        Schema(templateSchema(QStringLiteral("{A:word} {B:int} {Message}"))),
+        Schema(),   // невалидная
+    };
+    // Виды строк: записи с меткой, без метки со словом уровня, без того и
+    // другого, продолжения с отступом, пустые — из них собираются наборы с
+    // разными долями, так что срабатывает каждая ветка правила кандидата.
+    const QStringList timed = {
+        QStringLiteral("2026-03-05 10:00:00.000 [main] ERROR - fail %1"),
+        QStringLiteral("2026-03-05 10:00:01.250 [worker-%1] INFO - done in %1 ms"),
+        QStringLiteral("2026-03-05 10:00:02.000 odd line %1"),
+    };
+    const QStringList levelled = {
+        QStringLiteral("WARNING:root:disk is almost full %1"),
+        QStringLiteral("ERROR:app.db:connection refused %1"),
+        QStringLiteral("INFO:app.web:started"),
+    };
+    const QStringList bare = {
+        QStringLiteral("java.lang.IllegalStateException: boom %1"),
+        QStringLiteral("free text %1 without structure"),
+        QStringLiteral("word %1 tail"),
+    };
+    const QStringList indented = {
+        QStringLiteral("\tat a.B.c(B.java:%1)"),
+        QStringLiteral("  File \"app.py\", line %1, in <module>"),
+        QStringLiteral("    ERROR inside a continuation %1"),
+    };
+    quint32 seed = 20261202;
+    const auto next = [&seed](int bound) {
+        seed = seed * 1664525u + 1013904223u;
+        return int((seed >> 8) % quint32(bound));
+    };
+    int sets = 0, fallbackSets = 0, primarySets = 0, failures = 0;
+    for (int round = 0; round < 240; ++round) {
+        // Веса видов строк — случайные, включая нули: лог с метками, без
+        // меток, почти из одних трасс.
+        const int weights[5] = {next(4) == 0 ? 0 : next(10), next(3) == 0 ? 0 : next(10), next(10), next(12),
+                                next(3)};
+        const int total = weights[0] + weights[1] + weights[2] + weights[3] + weights[4];
+        if (total == 0)
+            continue;
+        const int count = 1 + next(round % 3 == 0 ? 400 : 40);
+        QVector<SchemaFit::Sample> lines;
+        for (int i = 0; i < count; ++i) {
+            int pick = next(total);
+            int kind = 0;
+            while (pick >= weights[kind]) {
+                pick -= weights[kind];
+                ++kind;
+            }
+            QString text;
+            const int variant = next(3);
+            const int number = next(round % 2 == 0 ? 5 : 2000);
+            switch (kind) {
+            case 0: text = timed[variant].arg(number); break;
+            case 1: text = levelled[variant].contains(QLatin1String("%1")) ? levelled[variant].arg(number)
+                                                                           : levelled[variant]; break;
+            case 2: text = bare[variant].arg(number); break;
+            case 3: text = indented[variant].arg(number); break;
+            default: text = variant == 0 ? QString() : QStringLiteral("   "); break;
+            }
+            lines.append(SchemaFit::Sample{qint64(i + 1), text});
+        }
+        const SchemaFit::Corpus corpus = SchemaFit::corpus(lines);
+        ++sets;
+        if (corpus.fallbackRule)
+            ++fallbackSets;
+        else if (corpus.candidateCount > 0)
+            ++primarySets;
+        for (int k = 0; k < schemaList.size(); ++k) {
+            const SchemaFit::Result expected = SchemaFit::evaluate(schemaList[k], corpus, noLimit);
+            const SchemaFit::Result got = streamed(schemaList[k].ptr(), lines);
+            if (!sameResultFully(got, expected)) {
+                if (++failures <= 3)
+                    std::fprintf(stderr, "  набор %d, схема %d: поток %s / набор %s\n", round, k,
+                                 qPrintable(describe(got)), qPrintable(describe(expected)));
+            }
+        }
+    }
+    check(failures == 0, QStringLiteral("поток = evaluate на тех же строках (%1 наборов, расхождений %2)")
+                             .arg(sets).arg(failures));
+    check(fallbackSets > 20 && primarySets > 20,
+          QStringLiteral("наборы покрывают обе ветки правила кандидата: запасное %1, основное %2")
+              .arg(fallbackSets).arg(primarySets));
+
+    // Промахов больше предела: первые kMaxMisses по порядку строк, счётчик — все.
+    QVector<SchemaFit::Sample> many;
+    for (int i = 0; i < 400; ++i)
+        many.append(SchemaFit::Sample{qint64(i + 1), i % 2 == 0 ? timed[2].arg(i) : timed[0].arg(i)});
+    const SchemaFit::Result manyStream = streamed(schemaList[3].ptr(), many);
+    const SchemaFit::Result manyEval = SchemaFit::evaluate(schemaList[3], many, noLimit);
+    check(sameResultFully(manyStream, manyEval) && manyStream.misses.size() == SchemaFit::kMaxMisses
+              && manyStream.missed + manyStream.partial == 200 && manyStream.misses.first().line == 1,
+          QStringLiteral("поток: промахов %1 (+%2 частичных), в списке первые %3")
+              .arg(manyStream.missed).arg(manyStream.partial).arg(manyStream.misses.size()));
+    // Пустой поток — как пустой набор.
+    check(sameResultFully(streamed(schemaList[0].ptr(), {}), SchemaFit::evaluate(schemaList[0], QStringList())),
+          QStringLiteral("поток без строк = пустой набор"));
+}
+
+// ---------------------------------------------------------------------------
+// 8. Проход по всему файлу (SchemaFitJob::startWholeFile)
+// ---------------------------------------------------------------------------
+
+void testWholeFile(const QDir& tmp)
+{
+    // Многострочные записи и строки, которые схема не читает, по всему файлу
+    // (вне выборки тоже): итог по всему файлу отличается от итога выборки.
+    QByteArray bytes = testdocs::makeLogBytes(9000, 23, "\n", testdocs::fixtureBaseTime(),
+                                              /*withPreamble=*/false, /*trailingNewline=*/true,
+                                              /*monotonic=*/true);
+    const QString path = testdocs::writeFile(tmp, QStringLiteral("whole.log"), bytes);
+    const QString otherPath = testdocs::writeFile(
+        tmp, QStringLiteral("other.log"),
+        testdocs::makeLogBytes(700, 5, "\n", testdocs::fixtureBaseTime().addSecs(7), false, true, true));
+    const QVector<Schema> schemaList = {
+        Schema(testdocs::buildSchema()), Schema(messageOnlySchema()),
+        Schema(templateSchema(QStringLiteral("{Timestamp:time} {Worker:word} {Message}"))), Schema()};
+    const QVector<FieldExtractorPtr> schemas = ptrs(schemaList);
+    SchemaFit::Budget noLimit;
+    noLimit.maxMs = 0;
+
+    for (int backend = 0; backend < 2; ++backend) {
+        const QString label = backend == 0 ? QStringLiteral("весь файл, резидентный")
+                                           : QStringLiteral("весь файл, индексный");
+        for (int merged = 0; merged < 2; ++merged) {
+            const QString name = label + (merged ? QStringLiteral(", слитая вкладка") : QString());
+            const QStringList paths = merged ? QStringList{path, otherPath} : QStringList{path};
+            testdocs::Document doc = backend == 0 ? testdocs::buildResident(paths, QString())
+                                                  : testdocs::buildIndexed(paths, QString());
+            check(doc.errors.isEmpty(), name + QStringLiteral(": загрузка ") + doc.errors.join(QLatin1Char(';')));
+            // Эталон: все строки файла в порядке снапшота, та же evaluate.
+            const LogScanSnapshot snapshot = doc.model->scanSnapshot(false);
+            const LogFile* target = nullptr;
+            for (qint64 row = 0; row < snapshot.rowCount() && !target; ++row) {
+                const LogFile* f = nullptr;
+                snapshot.lineAt(row, &f);
+                if (f && f->filePath == path)
+                    target = f;
+            }
+            QVector<SchemaFit::Sample> all;
+            for (qint64 row = 0; row < snapshot.rowCount(); ++row) {
+                const LogFile* f = nullptr;
+                const qint64 line = snapshot.lineAt(row, &f);
+                if (f == target)
+                    all.append(SchemaFit::Sample{line, snapshot.textAt(row)});
+            }
+            const SchemaFit::Corpus corpus = SchemaFit::corpus(all);
+            QVector<SchemaFit::Result> expected;
+            for (const Schema& schema : schemaList)
+                expected.append(SchemaFit::evaluate(schema, corpus, noLimit));
+
+            SchemaFitJob job;
+            job.setModel(doc.model.get());
+            Spy finished, progressed;
+            QObject::connect(&job, &SchemaFitJob::finished, [&finished]() { finished.hit(); });
+            QObject::connect(&job, &SchemaFitJob::progressChanged, [&progressed]() { progressed.hit(); });
+            check(job.modelRows() == snapshot.rowCount(), name + QStringLiteral(": modelRows"));
+            job.startWholeFile(schemas, target, /*maxMs=*/0);
+            check(job.isRunning(), name + QStringLiteral(": идёт"));
+            check(testdocs::waitFor([&]() { return finished.count() > 0; }), name + QStringLiteral(": закончился"));
+            const SchemaFitJob::Outcome& out = job.outcome();
+            check(job.hasOutcome() && out.wholeFile && out.lines == all.size() && out.samples.isEmpty()
+                      && out.results.size() == schemas.size() && !job.isRunning() && job.progress() == 1.0,
+                  name + QStringLiteral(": итог — все %1 строк файла (%2)").arg(all.size()).arg(out.lines));
+            for (int i = 0; i < out.results.size() && i < expected.size(); ++i)
+                check(sameResultFully(out.results[i], expected[i]),
+                      name + QStringLiteral(": схема %1 — проход = evaluate по всем строкам: %2 / %3")
+                                 .arg(i).arg(describe(out.results[i]), describe(expected[i])));
+            if (!merged) {
+                // Выборка видит меньше строк, чем весь файл.
+                const QVector<SchemaFit::Sample> samples = SchemaFitJob::sampleLines(snapshot, nullptr);
+                check(samples.size() < all.size() && out.results.value(0).candidates
+                                                         > SchemaFit::evaluate(schemaList[0], samples, noLimit).candidates,
+                      name + QStringLiteral(": во всём файле записей больше, чем в выборке"));
+            }
+
+            // Отмена: итог не доставлен.
+            finished.clear();
+            job.startWholeFile(schemas, target, 0);
+            job.cancel();
+            check(testdocs::waitFor([&]() { return !job.isRunning(); }), name + QStringLiteral(": отмена"));
+            QCoreApplication::processEvents();
+            check(finished.isEmpty(), name + QStringLiteral(": отменённый проход не доставлен"));
+            // Общий предел времени: проход остановлен, итог помечен.
+            job.startWholeFile(schemas, target, /*maxMs=*/1);
+            const bool done = testdocs::waitFor([&]() { return !job.isRunning(); });
+            // Быстрый проход мог уложиться в 1 мс — тогда итог обычный.
+            check(done && (!job.hasOutcome() || job.outcome().results.value(0).valid
+                           || job.outcome().results.value(0).timedOut),
+                  name + QStringLiteral(": предел времени — итог годный или помечен timedOut"));
+            // Reset модели посреди прохода.
+            Spy invalidated;
+            QObject::connect(&job, &SchemaFitJob::invalidated, [&invalidated]() { invalidated.hit(); });
+            finished.clear();
+            job.startWholeFile(schemas, target, 0);
+            doc.model->clear();
+            check(invalidated.count() == 1 && !job.hasOutcome(), name + QStringLiteral(": reset — invalidated"));
+            check(testdocs::waitFor([&]() { return !job.isRunning(); }), name + QStringLiteral(": reset — остановлен"));
+            QCoreApplication::processEvents();
+            check(finished.isEmpty(), name + QStringLiteral(": проход до reset не доставлен"));
+        }
+    }
+}
+
+// Режим замера: schema_fit --bench <file> [шаблон] — цена прохода по всему
+// файлу (SchemaFitJob::startWholeFile) на обоих бэкендах: одна схема и шесть
+// сразу (столько пунктов у «Where it ends»).
+int runBench(const QStringList& args)
+{
+    const QString path = args.value(2);
+    const QString tpl = args.value(3, QStringLiteral("{Timestamp:time} {Level:level} [{Logger}] {Message}"));
+    const FieldExtractorPtr schema = FieldLayout::extractorFor(templateSchema(tpl));
+    if (path.isEmpty() || !schema || !schema->isValid()) {
+        std::fprintf(stderr, "schema_fit --bench <file> [template]\n");
+        return 2;
+    }
+    for (int backend = 0; backend < 2; ++backend) {
+        testdocs::Document doc = backend == 0 ? testdocs::buildResident({path}, QString())
+                                              : testdocs::buildIndexed({path}, QString());
+        for (const int count : {1, 6}) {
+            SchemaFitJob job;
+            job.setModel(doc.model.get());
+            bool finished = false;
+            QObject::connect(&job, &SchemaFitJob::finished, [&finished]() { finished = true; });
+            QElapsedTimer timer;
+            timer.start();
+            job.startWholeFile(QVector<FieldExtractorPtr>(count, schema), nullptr, 0);
+            testdocs::waitFor([&]() { return finished; }, 600000);
+            const qint64 ms = timer.elapsed();
+            const SchemaFit::Result r = job.outcome().results.value(0);
+            std::printf("%-10s %d schema(s): %6lld ms, %lld lines (%.0f ns/line/schema) — %s\n",
+                        backend == 0 ? "resident" : "indexed", count, ms, job.outcome().lines,
+                        job.outcome().lines > 0 ? ms * 1e6 / double(job.outcome().lines) / count : 0.0,
+                        qPrintable(SchemaFit::summary(r)));
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+    if (app.arguments().value(1) == QLatin1String("--bench"))
+        return runBench(app.arguments());
     QTemporaryDir tmpDir;
 
     testTable();
@@ -661,6 +938,8 @@ int main(int argc, char** argv)
     testExplain();
     testBudget();
     testJob(QDir(tmpDir.path()));
+    testStream();
+    testWholeFile(QDir(tmpDir.path()));
 
     std::fprintf(stderr, "schema_fit: %d проверок, %d провалов\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

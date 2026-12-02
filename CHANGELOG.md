@@ -38,6 +38,15 @@ All notable changes to DendroLog are documented here. The format follows
     change or remove it.
   - Lines the schema does not read are red in place (half-read ones pale
     red); their list with the reasons opens with a button under the lines.
+    Double-click a line of the list to select it in the log.
+  - **The numbers are counted on the whole file.** The share of lines the
+    schema reads, the number of lines it does not read and the result of
+    every choice in the card of a field and on the split page are shown on a
+    sample of the file at once and then recounted on every line of the file
+    in the background ("In the whole file: Parsed 99.2% of 2944216 record
+    lines"). For a very big file the pass does not start by itself — the
+    label says the numbers are from a sample, and **Check the Whole File**
+    runs it once, with the progress in percent.
   - The template text moved to a collapsed **Advanced** section (it opens by
     itself when the template has an error) together with a reminder of the
     syntax. The table of sample lines is the second view, **Table**; all the

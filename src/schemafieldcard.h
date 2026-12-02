@@ -72,6 +72,10 @@ public:
     void setHint(const QString& text);
     /// Пункты «где кончается»; ready = false — считаются (прежние недоступны).
     void setEndOptions(const QVector<SchemaEdit::EndOption>& options, bool ready);
+    /// Итоги пунктов «где кончается» по ВСЕМУ файлу (U-29): по индексу
+    /// пункта, невалидный — итога нет. Подписи обновляются на месте, пункты
+    /// не перестраиваются.
+    void setEndResults(const QVector<SchemaFit::Result>& fits);
     /// Значения поля в образцах; ready = false — считаются.
     void setValues(int distinct, const QVector<QPair<QString, int>>& top, bool ready);
     /// Идёт операция — действия недоступны.
@@ -89,6 +93,8 @@ public:
     bool isSplitShown() const;
     /// Пункты «где кончается первая часть»; ready = false — считаются.
     void setSplitOptions(const QVector<SchemaEdit::SplitOption>& options, bool ready);
+    /// Итоги пунктов разбиения по всему файлу — как setEndResults.
+    void setSplitResults(const QVector<SchemaFit::Result>& fits);
     void setSplitDelimiters(const QStringList& delimiters);
     /// Итог своего разделителя (набран в поле страницы); ready = false — считается.
     void setSplitTextOption(const SchemaEdit::SplitOption& option, bool ready);
@@ -140,6 +146,7 @@ private:
     Field m_field;
     bool m_busy = false;
     bool m_optionsReady = false;
+    QVector<SchemaEdit::EndOption> m_endOptions;   ///< показанные пункты (итоги по всему файлу — по ним)
 
     QVector<QWidget*> m_pages;   ///< страницы карточки; показана одна — m_page
     QWidget* m_page = nullptr;

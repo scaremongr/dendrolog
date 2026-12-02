@@ -1,6 +1,7 @@
 #ifndef SCHEMAEDITORWINDOW_H
 #define SCHEMAEDITORWINDOW_H
 
+#include "logfile.h"
 #include "schemaedit.h"
 #include "schemafit.h"
 #include "schemastore.h"
@@ -149,6 +150,31 @@ public:
     QString lastWarning() const { return m_lastWarning; }
     const SchemaFit::Result& fileFit() const { return m_fileFit; }
     bool fileFitReady() const { return m_fileFitReady; }
+
+    // ---- Весь файл (U-29) --------------------------------------------------------
+    // Проценты сначала считаются по выборке файла (сразу), затем — по ВСЕМ его
+    // строкам в фоне (SchemaFitJob::startWholeFile): подпись покрытия, список
+    // не прочитанных строк, итоги пунктов «Where it ends» выбранного поля и
+    // страницы разбиения. Сам проход запускается, пока работа (строк × схем)
+    // не больше wholeFileAutoWork; для файла больше — по кнопке «Check the
+    // Whole File» (один проход на нажатие).
+    static constexpr qint64 kWholeFileAutoWork = 6'000'000;
+    void setWholeFileAutoWork(qint64 work) { m_wholeAutoWork = work; }
+    qint64 wholeFileAutoWork() const { return m_wholeAutoWork; }
+    /// Мера схемы по всем строкам файла (после wholeFileFitReady).
+    const SchemaFit::Result& wholeFileFit() const { return m_wholeFit; }
+    bool wholeFileFitReady() const { return m_wholeFitReady; }
+    /// Строк файла пройдено проходом по всему файлу.
+    qint64 wholeFileLines() const { return m_wholeLines; }
+    /// «Check the Whole File»: проход по всему файлу, каким бы большим он ни был.
+    bool checkWholeFile();
+    /// Итоги пунктов «Where it ends» поля column по всему файлу (по индексу
+    /// пункта; невалидный — итога нет). Пусто — не посчитаны.
+    QVector<SchemaFit::Result> wholeFileEndFits(int column) const;
+    /// То же для пунктов страницы разбиения.
+    QVector<SchemaFit::Result> wholeFileSplitFits() const;
+    /// Показать не прочитанную строку (строка списка) в логе вкладки.
+    bool showMissInLog(int row);
     SchemaSampleModel* sampleModel() const { return m_samples; }
     QUndoStack* undoStack() const { return m_undo; }
 
@@ -369,6 +395,35 @@ private:
     SchemaFit::Result m_fileFit;
     SchemaFit::Budget m_fitBudget;
     bool m_fileFitReady = false;
+
+    // Весь файл (U-29).
+    struct WholeOptions {
+        QString base;                       ///< шаблон, чьи пункты считались
+        int column = -1;
+        QVector<int> index;                 ///< пункт каждого итога задания
+        QVector<SchemaFit::Result> fits;    ///< по пункту
+        bool ready = false;
+        bool skipped = false;               ///< проход не запускался (файл велик, считать нечего)
+    };
+    bool wholeFileAllowed(int schemas) const;
+    void startWholeFit();
+    void startWholeEnds();
+    void startWholeSplit();
+    void startWholeOptions(SchemaFitJob* job, WholeOptions* whole, int column,
+                           const QVector<const SchemaEdit::EndOption*>& options);
+    void updateFitLabel();
+    SchemaFitJob* m_wholeJob = nullptr;
+    SchemaFitJob* m_wholeEndsJob = nullptr;
+    SchemaFitJob* m_wholeSplitJob = nullptr;
+    LogFilePtr m_fitFile;                   ///< файл, на котором проверяется схема
+    SchemaFit::Result m_wholeFit;
+    bool m_wholeFitReady = false;
+    bool m_wholeRequested = false;          ///< «Check the Whole File» нажата
+    qint64 m_wholeLines = 0;
+    qint64 m_wholeAutoWork = kWholeFileAutoWork;
+    WholeOptions m_wholeEnds;
+    WholeOptions m_wholeSplit;
+    QToolButton* m_wholeButton = nullptr;
     QVector<SchemaFit::Result> m_catalogueFits;
     QTimer* m_recompute = nullptr;
 

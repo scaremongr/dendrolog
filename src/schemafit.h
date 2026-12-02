@@ -17,6 +17,7 @@
 struct LogFile;
 class LogModel;
 class LogScanSnapshot;
+class QTimer;
 
 // ============================================================================
 // SchemaFit — мера «насколько схема полей подходит строкам» (F-17, шаг 1;
@@ -147,6 +148,59 @@ Result evaluate(const FieldExtractor& schema, const QVector<Sample>& lines, cons
 enum class Verdict { Fits, Doubtful, NoFit };
 Verdict verdict(const Result& result);
 
+// ---- Мера потоком: весь файл, строки не хранятся -------------------------------
+//
+// Та же мера, что evaluate(схема, corpus(строки)), — по строкам, приходящим
+// по одной в порядке файла (тест schema_fit сверяет счётчики с evaluate на
+// тех же строках). Правило кандидата зависит от долей ВСЕГО набора (запасное
+// правило лога без меток), поэтому строка получает КЛАСС (начинает запись
+// по основному правилу / без отступа / со словом уровня), счёт ведётся по
+// классам, а какие классы — кандидаты, решается в конце. Память — счётчики,
+// первые kMaxMisses промахов на класс и до kDistinctCap значений на колонку.
+
+/// Роли строк потоком — одни на все схемы прохода. corpus() считает ими же.
+class StreamCorpus {
+public:
+    static constexpr int kClasses = 8;
+    StreamCorpus();
+    ~StreamCorpus();
+    StreamCorpus(const StreamCorpus&) = delete;
+    StreamCorpus& operator=(const StreamCorpus&) = delete;
+
+    /// Класс строки (0…kClasses-1); -1 — пустая, в меру не идёт. Строки —
+    /// по порядку (время без даты несёт контекст).
+    int classify(const QString& text);
+    /// Какие классы — кандидаты (бит на класс); после всех строк.
+    quint32 candidateMask() const;
+    /// Кандидаты — по запасному правилу.
+    bool fallbackRule() const;
+    qint64 nonEmptyCount() const { return m_nonEmpty; }
+    qint64 candidateCount() const;
+
+private:
+    struct Rule;
+    Rule* m_rule;
+    qint64 m_counts[kClasses] = {};
+    qint64 m_nonEmpty = 0;
+};
+
+/// Счёт одной схемы потоком: add на каждую непустую строку, result в конце.
+class Stream {
+public:
+    explicit Stream(FieldExtractorPtr schema);
+    ~Stream();
+    Stream(Stream&&) noexcept;
+    Stream& operator=(Stream&&) noexcept;
+
+    /// cls — StreamCorpus::classify (>= 0); line — номер строки файла.
+    void add(int cls, qint64 line, const QString& text);
+    Result result(const StreamCorpus& corpus) const;
+
+private:
+    struct Impl;
+    Impl* m_impl;
+};
+
 /// a строго лучше b: досчитанная — раньше прерванной; схема со
 /// specificity ≥ 1 и ненулевым покрытием — раньше остальных; покрытие,
 /// округлённое до kCoverageStep; specificity; меньше partial. Равные —
@@ -193,12 +247,17 @@ public:
     static constexpr int kHeadLines = 300;
     static constexpr int kSpreadLines = 2000;
 
+    /// Проход по всему файлу без напоминания не дольше (потом — timedOut).
+    static constexpr qint64 kWholeFileBudgetMs = 120000;
+
     struct Outcome {
         int generation = 0;
         QVector<SchemaFit::Result> results;   ///< по схеме, в порядке start()
         int sampled = 0;                      ///< строк в наборе
         QVector<SchemaFit::Sample> samples;   ///< сам набор (правка на строке, F-17, шаг 10)
         bool cancelled = false;
+        bool wholeFile = false;               ///< startWholeFile: мера по всем строкам файла
+        qint64 lines = 0;                     ///< startWholeFile: строк файла пройдено
     };
 
     explicit SchemaFitJob(QObject* parent = nullptr);
@@ -212,6 +271,17 @@ public:
     /// чьи строки берутся (nullptr — файл первой строки). Номер поколения.
     int start(const QVector<FieldExtractorPtr>& schemas, const LogFile* file = nullptr,
               const SchemaFit::Budget& budget = {});
+    /// Мера по ВСЕМ строкам файла (U-29): один проход снапшота, все схемы
+    /// сразу (SchemaFit::Stream), строки не хранятся. Итог — тем же сигналом
+    /// finished (Outcome::wholeFile); ход — progress() и progressChanged.
+    /// Бюджет времени на строку не действует — только отмена и общий предел
+    /// maxMs (<= 0 — без предела; превышен — у итогов timedOut).
+    int startWholeFile(const QVector<FieldExtractorPtr>& schemas, const LogFile* file = nullptr,
+                       qint64 maxMs = kWholeFileBudgetMs);
+    /// Доля пройденного идущим проходом по всему файлу, 0…1.
+    double progress() const;
+    /// Строк во вкладке модели сейчас — решить, запускать ли проход самому.
+    qint64 modelRows() const;
     void cancel(bool wait = false);
     bool isRunning() const;
     int generation() const { return m_generation; }
@@ -230,6 +300,7 @@ public:
 signals:
     void finished();
     void invalidated();
+    void progressChanged();
 
 private:
     void onWatcherFinished();
@@ -239,6 +310,11 @@ private:
     QMetaObject::Connection m_destroyedConnection;
     QFutureWatcher<Outcome>* m_watcher = nullptr;
     std::shared_ptr<std::atomic_bool> m_cancel;
+    /// Ход прохода по всему файлу в тысячных: пишет воркер, читает таймер
+    /// GUI-потока (сигнала из воркера нет).
+    std::shared_ptr<std::atomic_int> m_progress;
+    QTimer* m_progressTimer = nullptr;
+    int m_progressShown = -1;
     int m_generation = 0;
     Outcome m_outcome;
     bool m_hasOutcome = false;
