@@ -106,17 +106,20 @@ class PatternsTableModel : public QAbstractTableModel {
 public:
     using QAbstractTableModel::QAbstractTableModel;
 
-    void setRows(const MessageTemplates::Result* result, const QVector<int>& order)
+    // Шаблоны — своей копией (общие данные с итогом панели, без копирования):
+    // view обращается к модели и при разрушении панели, когда её итог уже
+    // разрушен, — указатель на него был бы висячим (ASan, theme_mode).
+    void setRows(const QVector<MessageTemplates::Pattern>& patterns, const QVector<int>& order)
     {
         beginResetModel();
-        m_result = result;
+        m_patterns = patterns;
         m_order = order;
         endResetModel();
     }
 
     const MessageTemplates::Pattern* patternAt(int row) const
     {
-        return m_result && row >= 0 && row < m_order.size() ? &m_result->patterns[m_order[row]] : nullptr;
+        return row >= 0 && row < m_order.size() ? &m_patterns.at(m_order[row]) : nullptr;
     }
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override
@@ -189,7 +192,7 @@ public:
     }
 
 private:
-    const MessageTemplates::Result* m_result = nullptr;
+    QVector<MessageTemplates::Pattern> m_patterns;
     QVector<int> m_order;
 };
 
@@ -295,6 +298,8 @@ PatternsPanel::~PatternsPanel()
 {
     cancelCollection();
     m_watcher.waitForFinished();
+    // View разрушается позже членов панели и по пути спрашивает модель.
+    m_table->setRows({}, {});
 }
 
 void PatternsPanel::showPlaceholder(const QString& text)
@@ -314,7 +319,7 @@ void PatternsPanel::setModel(LogModel* model)
     cancelCollection();
     ++m_generation;
     m_hasResult = false;
-    m_table->setRows(nullptr, {});
+    m_table->setRows({}, {});
     m_result = MessageTemplates::Result();
     m_status->setText(QString());
     if (m_model) {
@@ -329,7 +334,7 @@ void PatternsPanel::setModel(LogModel* model)
             ++m_generation;
             m_refreshTimer->stop();
             m_hasResult = false;
-            m_table->setRows(nullptr, {});
+            m_table->setRows({}, {});
             m_result = MessageTemplates::Result();
             m_status->setText(QString());
             showPlaceholder(tr("Open a log file to see the patterns of its messages."));
@@ -428,8 +433,6 @@ void PatternsPanel::onFinished()
     if (future.resultCount() > 0) {
         Outcome out = future.result();
         if (out.generation == m_generation && !out.result.cancelled) {
-            // Таблица держит указатель на итог: сначала снять строки.
-            m_table->setRows(nullptr, {});
             m_result = std::move(out.result);
             m_collectMs = out.ms;
             m_hasResult = true;
@@ -449,7 +452,7 @@ void PatternsPanel::onFinished()
 void PatternsPanel::rebuildRows()
 {
     if (!m_hasResult) {
-        m_table->setRows(nullptr, {});
+        m_table->setRows({}, {});
         return;
     }
     const auto& patterns = m_result.patterns;
@@ -478,7 +481,7 @@ void PatternsPanel::rebuildRows()
     } else if (m_sort == Sort::FirstSeen) {
         std::stable_sort(order.begin(), order.end(), earlier);
     }
-    m_table->setRows(&m_result, order);
+    m_table->setRows(m_result.patterns, order);
     if (patterns.isEmpty())
         showPlaceholder(m_model && m_model->rowCount() == 0 ? tr("No lines are shown — there is nothing to collect.")
                                                             : tr("No patterns."));
