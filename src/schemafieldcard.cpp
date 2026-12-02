@@ -367,6 +367,17 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
     setField(Field());
 }
 
+SchemaFieldCard::~SchemaFieldCard()
+{
+    // Дети шлют сигналы и при разрушении: карточка-окно, закрываясь в
+    // ~QWidget, снимает фокус с поля имени, и его editingFinished позвал бы
+    // commitName уже разрушенной карточки (UBSan, тест testCardWidths). Наши
+    // слоты отключаются, пока карточка ещё цела.
+    const QList<QObject*> descendants = findChildren<QObject*>();
+    for (QObject* child : descendants)
+        child->disconnect(this);
+}
+
 void SchemaFieldCard::addPage(QWidget* page)
 {
     // Высота страницы — по её содержимому при НЫНЕШНЕЙ ширине (высота по

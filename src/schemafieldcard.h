@@ -70,6 +70,7 @@ public:
     };
 
     explicit SchemaFieldCard(QWidget* parent = nullptr);
+    ~SchemaFieldCard() override;
 
     void setField(const Field& field);
     const Field& field() const { return m_field; }
