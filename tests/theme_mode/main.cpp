@@ -37,6 +37,7 @@
 #include "markerpanelwidget.h"
 #include "bookmarkpanelwidget.h"
 #include "logfieldslist.h"
+#include "patternspanel.h"
 #include "logviewwidget.h"
 #include "statisticspanel.h"
 #include "welcomewidget.h"
@@ -795,6 +796,25 @@ static void checkOpenPanels(const QDir& dir)
             auto legend = std::make_unique<FileLegend>();
             legend->setModel(doc->model.get());
             return legend;
+        });
+        // Док Patterns (F-15): шаблоны посчитаны; столбики «Over time» и цвет
+        // уровня — из палитры и темы при отрисовке. Время сбора в подписи у
+        // двух панелей разное — подпись в сравнение не идёт.
+        checkRepaintsOnThemeChange("Patterns", [doc]() -> std::unique_ptr<QWidget> {
+            auto panel = std::make_unique<PatternsPanel>();
+            panel->setAttribute(Qt::WA_ShowWithoutActivating);
+            panel->resize(520, 360);
+            panel->move(300, 300);
+            panel->show();   // скрытая панель не считает
+            panel->setModel(doc->model.get());
+            PatternsPanel* p = panel.get();
+            testdocs::waitFor([p]() { return p->hasResult() && !p->isComputing(); }, 30000);
+            if (auto* status = panel->findChild<QLabel*>(QStringLiteral("patternsStatus")))
+                status->setText(QStringLiteral("patterns"));
+            return panel;
+        });
+        checkRepaintsOnThemeChange("Patterns, empty", []() -> std::unique_ptr<QWidget> {
+            return std::make_unique<PatternsPanel>();
         });
         // Окно «Find a Schema» (F-17, шаг 5): варианты посчитаны, таблица образцов.
         checkRepaintsOnThemeChange("Find a Schema", [doc]() -> std::unique_ptr<QWidget> {

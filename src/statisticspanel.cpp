@@ -1,4 +1,6 @@
 #include "statisticspanel.h"
+
+#include "messagetemplates.h"
 #include "appsettings.h"
 #include "apptheme.h"
 #include "logmodel.h"
@@ -30,7 +32,6 @@ constexpr int kTopMessages  = 10;
 constexpr int kTopErrors    = 5;
 constexpr int kMaxInsights  = 8;
 constexpr int kMaxFiles     = 12;      // строк в секции Files
-constexpr int kNormInputCap = 400;     // шаблон строится по префиксу строки
 constexpr int kExampleCap   = 240;     // сохраняемый пример сообщения
 constexpr int kCancelMask   = 0x0FFF;  // проверка cancel раз в 4096 строк
 
@@ -109,57 +110,8 @@ QString shortRangeText(qint64 fromMs, qint64 toMs)
                                                : QStringLiteral("dd.MM HH:mm:ss"));
 }
 
-// ---------------------------------------------------------------------------
-// Нормализация сообщения в шаблон: каждый алфавитно-цифровой токен, содержащий
-// хотя бы одну цифру, заменяется на «#». Это склеивает переменные части —
-// числа, таймстампы (#-#-# #:#:#.#), IP (#.#.#.#), hex-идентификаторы, GUID —
-// и оставляет неизменным словесный костяк сообщения.
-// ---------------------------------------------------------------------------
-QString normalizeMessage(QStringView msg)
-{
-    const int n = int(qMin<qsizetype>(msg.size(), kNormInputCap));
-    QString out;
-    out.reserve(n);
-    int runStart = -1;
-    bool runHasDigit = false;
-    const auto flushRun = [&](int end) {
-        if (runStart < 0)
-            return;
-        if (runHasDigit)
-            out += QLatin1Char('#');
-        else
-            out += msg.mid(runStart, end - runStart);
-        runStart = -1;
-        runHasDigit = false;
-    };
-    for (int i = 0; i < n; ++i) {
-        const QChar c = msg.at(i);
-        if (c.isLetterOrNumber() || c == QLatin1Char('_')) {
-            if (runStart < 0)
-                runStart = i;
-            if (c.isDigit())
-                runHasDigit = true;
-        } else {
-            flushRun(i);
-            out += c;
-        }
-    }
-    flushRun(n);
-    if (msg.size() > kNormInputCap)
-        out += QStringLiteral(" …");
-    return out;
-}
-
-// Начало «словесной» части шаблона для показа: первый двухбуквенный токен.
-// Отрезает шумовой префикс из нормализованного таймстампа («#-#-#T#:#:#.# »),
-// не трогая счётчики — это чисто отображение.
-int displayStart(const QString& tpl)
-{
-    for (int i = 0; i + 1 < tpl.size(); ++i)
-        if (tpl.at(i).isLetter() && tpl.at(i + 1).isLetter())
-            return i;
-    return 0;
-}
+// Нормализация сообщения в шаблон — MessageTemplates::normalize (одна на
+// приложение: док Patterns считает теми же шаблонами, F-15).
 
 double medianOf(QVector<double>& values)
 {
@@ -309,7 +261,7 @@ DocumentStats collectStats(const LogScanSnapshot& snapshot,
             gaps.add(tsMs);
         }
 
-        const QString key = normalizeMessage(text);
+        const QString key = MessageTemplates::normalize(text);
         const auto it = templates.find(key);
         if (it != templates.end()) {
             ++it->count;
@@ -506,7 +458,7 @@ DocumentStats collectStats(const LogScanSnapshot& snapshot,
             in.count = agg->count;
             in.share = double(agg->count) / s.records;
             const QString& tpl = *spam[i].key;
-            in.snippet = tpl.mid(displayStart(tpl));
+            in.snippet = tpl.mid(MessageTemplates::displayStart(tpl));
             in.entryId = agg->firstEntryId;
             in.file = snapshot.sourceFilePtrAt(agg->firstRow);
             in.magnitude = double(agg->count);
@@ -1135,7 +1087,7 @@ QString StatisticsPanel::buildHtml()
                                      ? 100.0 * tp.count / m_stats.records : 0.0;
             const QColor dot = tp.level == LogLevel::Unknown ? muted
                                                              : t.forLevel(tp.level);
-            QString display = tp.text.mid(displayStart(tp.text));
+            QString display = tp.text.mid(MessageTemplates::displayStart(tp.text));
             if (display.size() > 140)
                 display = display.left(140) + QStringLiteral("…");
             const QString link =

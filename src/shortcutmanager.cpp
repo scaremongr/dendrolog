@@ -82,6 +82,7 @@ ShortcutManager::ShortcutManager()
         { QStringLiteral("panelEntryDetails"),    tr("Show/Hide Entry Details panel"),    QKeySequence(Qt::CTRL | Qt::Key_F8) },
         { QStringLiteral("panelStatistics"),      tr("Show/Hide Statistics panel"),       QKeySequence(Qt::CTRL | Qt::Key_F9) },
         { QStringLiteral("panelBookmarks"),       tr("Show/Hide Bookmarks panel"),        QKeySequence(Qt::CTRL | Qt::Key_F11) },
+        { QStringLiteral("panelPatterns"),        tr("Show/Hide Patterns panel"),         QKeySequence(Qt::CTRL | Qt::Key_F12) },
         { QStringLiteral("quit"),        tr("Exit"),                      QKeySequence(Qt::CTRL | Qt::Key_Q) },
     };
 }

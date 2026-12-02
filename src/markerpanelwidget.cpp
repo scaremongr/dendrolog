@@ -207,10 +207,13 @@ void MarkerPanelWidget::onAddMarkerClicked()
     card->focusText();
 }
 
-void MarkerPanelWidget::addQuickMarker(const QString& text)
+void MarkerPanelWidget::addQuickMarker(const QString& text, bool regex)
 {
     HighlightPattern pattern;
     pattern.text = text;
+    pattern.isRegex = regex;
+    if (regex)
+        pattern.caseSensitivity = Qt::CaseSensitive;
     pattern.color = nextFreeColor();
     addMarker(pattern);
     m_cardsArea->revealLater(m_cards.last());

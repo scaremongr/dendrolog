@@ -107,6 +107,9 @@
 - **Row highlighters** — colour matching rows without hiding anything.
 - **Timeline histogram** — entry density over time; click to jump, drag to filter.
 - **Statistics panel** — level counts, top repeated messages, rate, anomalies.
+- **Patterns panel** — the log folded into message patterns (`Connection to #.#.#.# lost`): how
+  often each occurs and when, the rarest first if you want; hide a noisy pattern or keep only
+  one in a click.
 - **Live reload** — re-read appended lines manually (`F5`) or automatically;
   reading further up, a `↓ N new lines` badge counts what arrived below.
 - **Command output** — run `kubectl logs -f`, `journalctl -f` or `adb logcat`

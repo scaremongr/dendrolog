@@ -1,0 +1,1 @@
+dendrolog_add_test(message_templates LIBRARIES dendrolog_widgets TIMEOUT 300)

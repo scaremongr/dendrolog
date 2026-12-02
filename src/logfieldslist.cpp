@@ -211,6 +211,16 @@ void LogFieldsList::rebuild(const QStringList& wasChecked)
         m_rowsLayout->addWidget(row);
         m_rows.append(row);
     }
+    // Значения — в одну колонку: имена одной ширины (длинное имя не отнимает
+    // у значений больше трети обычной панели).
+    int nameWidth = 0;
+    for (const Row* row : std::as_const(m_rows))
+        nameWidth = qMax(nameWidth, row->check->sizeHint().width());
+    nameWidth = qMin(nameWidth, 170);
+    for (Row* row : std::as_const(m_rows))
+        row->check->setMinimumWidth(qMin(nameWidth, row->check->sizeHint().width() < nameWidth
+                                                         ? nameWidth
+                                                         : row->check->sizeHint().width()));
     m_placeholder->setVisible(m_names.isEmpty() && !m_placeholderText.isEmpty());
     setValues(m_values, m_hasLine, m_pending);
 }

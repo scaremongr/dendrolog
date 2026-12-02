@@ -26,6 +26,7 @@ struct TextQuery;
 class QProgressBar;
 class QLabel;
 class LogFieldsList;
+class PatternsPanel;
 class LogViewWidget;
 class QDateTimeEdit;
 class QLineEdit;
@@ -294,6 +295,9 @@ private:
     // топ повторяющихся сообщений, темп записей и эвристики-аномалии.
     StatisticsPanel* m_statsPanel = nullptr;
     QDockWidget* m_statsDockWidget = nullptr;
+    // Док Patterns (F-15): шаблоны сообщений показанных строк активной вкладки.
+    PatternsPanel* m_patternsPanel = nullptr;
+    QDockWidget* m_patternsDockWidget = nullptr;
     BookmarkPanelWidget* m_bookmarkPanel = nullptr;
     QDockWidget* m_bookmarkDockWidget = nullptr;
 
@@ -395,7 +399,10 @@ private:
     void onFieldValueAction(const QString& field, const QString& value, int action);
     // «Показать только / скрыть строки с текстом» одним правилом: общий путь
     // контекстного меню лога (вся строка) и списка полей (поле fieldName).
-    void addQuickFilter(const QString& text, bool exclude, const QString& fieldName = QString());
+    // regex — text это регулярное выражение (шаблон сообщения дока Patterns):
+    // правило с учётом регистра.
+    void addQuickFilter(const QString& text, bool exclude, const QString& fieldName = QString(),
+                        bool regex = false);
     // «Show in the log: Whole line / Selected fields» (F-17, шаг 8).
     QRadioButton* m_showWholeLineRadio = nullptr;
     QRadioButton* m_showSelectedFieldsRadio = nullptr;
@@ -509,6 +516,7 @@ private:
     void setupSearchDock();             // Док Search: запрос + результаты
     void setupEntryDetailsDock();       // Док Entry Details (текущая запись целиком)
     void setupStatisticsDock();         // Док Statistics (сводка по документу)
+    void setupPatternsDock();           // Док Patterns (шаблоны сообщений, F-15)
     void setupBookmarksDock();          // Док Bookmarks (закладки активной вкладки)
     // Строка статуса: итог перехода F8 / F2 (пустой текст — убрать своё).
     void showJumpStatus(const QString& text);

@@ -1,0 +1,205 @@
+#include "messagetemplates.h"
+
+#include "logscan.h"
+
+#include <QHash>
+#include <QRegularExpression>
+
+#include <algorithm>
+
+namespace MessageTemplates {
+
+namespace {
+
+constexpr int kCancelMask = 0x0FFF;   // проверка отмены раз в 4096 строк
+
+inline bool isTokenChar(QChar c)
+{
+    return c.isLetterOrNumber() || c == QLatin1Char('_');
+}
+
+// Обход строки по токенам: visit(начало, конец, токен ли, есть ли в нём цифра).
+template <typename Visit>
+void forEachPiece(QStringView text, Visit&& visit)
+{
+    const qsizetype n = text.size();
+    qsizetype i = 0;
+    while (i < n) {
+        qsizetype j = i;
+        if (isTokenChar(text[i])) {
+            bool digit = false;
+            while (j < n && isTokenChar(text[j])) {
+                digit = digit || text[j].isDigit();
+                ++j;
+            }
+            visit(i, j, true, digit);
+        } else {
+            while (j < n && !isTokenChar(text[j]))
+                ++j;
+            visit(i, j, false, false);
+        }
+        i = j;
+    }
+}
+
+struct Aggregate {
+    qint64 count = 0;
+    LogLevel level = LogLevel::Unknown;
+    qint64 firstMs = kNoTimestampMs;
+    qint64 lastMs = kNoTimestampMs;
+    qint64 firstRow = 0;
+    int firstEntryId = 0;
+    QString example;
+    QVector<quint32> bins;
+};
+
+} // namespace
+
+QString normalize(QStringView line)
+{
+    const QStringView head = line.left(kInputCap);
+    QString out;
+    out.reserve(head.size());
+    forEachPiece(head, [&](qsizetype from, qsizetype to, bool token, bool digit) {
+        if (token && digit)
+            out += QLatin1Char('#');
+        else
+            out += head.mid(from, to - from);
+    });
+    if (line.size() > kInputCap)
+        out += QStringLiteral(" …");
+    return out;
+}
+
+int displayStart(const QString& pattern)
+{
+    for (int i = 0; i + 1 < pattern.size(); ++i) {
+        if (pattern.at(i).isLetter() && pattern.at(i + 1).isLetter())
+            return i;
+    }
+    return 0;
+}
+
+QString regexFor(QStringView line)
+{
+    const QStringView head = line.left(kInputCap);
+    QString out = QStringLiteral("^");
+    out.reserve(head.size() * 2 + 8);
+    forEachPiece(head, [&](qsizetype from, qsizetype to, bool token, bool digit) {
+        if (token && digit) {
+            // Токен с цифрой: соседи — не буквы и не цифры (литералы или края
+            // строки), так что совпадение — токен целиком.
+            out += QStringLiteral("\\w*\\d\\w*");
+        } else {
+            out += QRegularExpression::escape(head.mid(from, to - from).toString());
+        }
+    });
+    // Строка длиннее предела: шаблон — её начало, дальше — что угодно.
+    if (line.size() <= kInputCap)
+        out += QLatin1Char('$');
+    return out;
+}
+
+Result collect(const LogScanSnapshot& snapshot, const std::atomic_bool* cancel)
+{
+    Result result;
+    const auto cancelled = [cancel]() { return cancel && cancel->load(std::memory_order_relaxed); };
+    const bool hasTime = snapshot.timeRange(&result.tMinMs, &result.tMaxMs, nullptr, cancel);
+    if (cancelled()) {
+        result.cancelled = true;
+        return result;
+    }
+    const qint64 span = hasTime ? qMax<qint64>(0, result.tMaxMs - result.tMinMs) : 0;
+    const double binMs = span > 0 ? double(span) / kBins : 0.0;
+
+    QHash<QString, Aggregate> patterns;
+    patterns.reserve(4096);
+    int prevId = 0;
+    const LogFile* prevFile = nullptr;
+    bool firstRow = true;
+    bool stopped = false;
+    snapshot.forEachLine(0, [&](qint64 row, const LogEntryMeta& meta, QStringView text) -> bool {
+        if ((row & kCancelMask) == 0 && cancelled()) {
+            stopped = true;
+            return false;
+        }
+        // Запись — её первая строка; свободный текст — каждая строка.
+        const bool newRecord = meta.isPlainText || firstRow || meta.logicalEntryId != prevId
+                               || meta.sourceFile != prevFile;
+        firstRow = false;
+        prevId = meta.logicalEntryId;
+        prevFile = meta.sourceFile;
+        if (!newRecord)
+            return true;
+        ++result.records;
+        const QString key = normalize(text);
+        auto it = patterns.find(key);
+        if (it == patterns.end()) {
+            if (patterns.size() >= kMaxPatterns) {
+                result.capped = true;
+                return true;
+            }
+            it = patterns.insert(key, Aggregate());
+            it->level = meta.level;
+            it->firstRow = row;
+            it->firstEntryId = meta.logicalEntryId;
+            it->example = text.left(kInputCap + 1).toString();
+            it->firstMs = it->lastMs = meta.timestampMs;
+        }
+        ++it->count;
+        const qint64 ms = meta.timestampMs;
+        if (!hasTimestampMs(ms))
+            return true;
+        // Самая ранняя по времени, а не по порядку строк: одно-файловая
+        // индексная вкладка идёт в порядке файла.
+        if (!hasTimestampMs(it->firstMs) || ms < it->firstMs) {
+            it->firstMs = ms;
+            it->level = meta.level;
+            it->firstRow = row;
+            it->firstEntryId = meta.logicalEntryId;
+            it->example = text.left(kInputCap + 1).toString();
+        }
+        it->lastMs = hasTimestampMs(it->lastMs) ? qMax(it->lastMs, ms) : ms;
+        if (binMs > 0) {
+            if (it->bins.isEmpty())
+                it->bins.fill(0, kBins);
+            const int bin = int(qBound(0.0, double(ms - result.tMinMs) / binMs, double(kBins - 1)));
+            ++it->bins[bin];
+        }
+        return true;
+    });
+    if (stopped || cancelled()) {
+        result.cancelled = true;
+        return result;
+    }
+
+    result.patterns.reserve(patterns.size());
+    for (auto it = patterns.begin(); it != patterns.end(); ++it) {
+        Pattern p;
+        p.text = it.key();
+        p.example = std::move(it->example);
+        p.count = it->count;
+        p.level = it->level;
+        p.firstMs = it->firstMs;
+        p.lastMs = it->lastMs;
+        p.firstRow = it->firstRow;
+        p.firstEntryId = it->firstEntryId;
+        p.firstFile = snapshot.sourceFilePtrAt(it->firstRow);
+        p.bins = std::move(it->bins);
+        result.patterns.append(std::move(p));
+    }
+    std::sort(result.patterns.begin(), result.patterns.end(), [](const Pattern& a, const Pattern& b) {
+        if (a.count != b.count)
+            return a.count > b.count;
+        const bool ta = hasTimestampMs(a.firstMs);
+        const bool tb = hasTimestampMs(b.firstMs);
+        if (ta != tb)
+            return ta;
+        if (ta && a.firstMs != b.firstMs)
+            return a.firstMs < b.firstMs;
+        return a.firstRow < b.firstRow;
+    });
+    return result;
+}
+
+} // namespace MessageTemplates

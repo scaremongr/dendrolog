@@ -7,6 +7,16 @@ All notable changes to DendroLog are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Patterns panel** (`View → Patterns Panel`, `Ctrl+F12`): the log folded
+  into message patterns. Lines that differ only in numbers, ids and addresses
+  count as one pattern (`Connection to #.#.#.# lost`), so a log of a million
+  lines becomes a table of a hundred rows — the number of records, their
+  spread over time and the pattern. Sort by the most frequent, by the
+  **rarest** (what happened once is usually the event) or by the first
+  occurrence; search the patterns; double-click to go to the next line of a
+  pattern. **Hide This Pattern** and **Show Only This Pattern** add a Text
+  Filters rule in one click, **Highlight This Pattern** a Row Highlighters
+  marker. The panel counts the shown lines, so it follows the filters.
 - **The Log Fields panel shows the fields of the selected line.** Instead of a
   bare list of check boxes there is a row per field: the colour of the field
   (the same as in the schema editor), its name and its value in the line

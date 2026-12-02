@@ -275,6 +275,17 @@ The answer is checked before it is shown: a template that does not compile, or p
 - The line becomes the selected one and Follow tail is switched off, as with Go to.
 - On a very large log the lookup runs in the background (the level is taken from the line index, the text is not read), so the window stays responsive; a long lookup shows its progress in the status bar, and pressing the key again starts over. If the shown lines change while it runs (a filter finishes, the file is reloaded), the status bar asks to press the key again.
 
+## Message patterns (the Patterns panel)
+
+The **Patterns** panel (`View → Patterns Panel`, `Ctrl+F12`) folds the log: lines that differ only in their changing parts — numbers, ids, addresses — count as one pattern. "Connection to 10.0.0.7 lost" and "Connection to 10.0.0.9 lost" are one pattern, `Connection to #.#.#.# lost`. A log of a million lines turns out to be a hundred patterns: you see what it is made of, what is noise in it and what happened once.
+
+- **What the table shows.** The patterns of the **shown** lines of the active tab (filters count: narrow the log down to errors and you get the patterns of the errors): the number of records, their spread over time as a small chart (when the pattern occurs — evenly, in a burst or once) and the pattern itself. A record is counted, not a line: for a multi-line record its first line is taken. Patterns of errors and warnings are in the colour of the level. The tooltip of a row has the time of the first and the last record and an example.
+- **The order.** **Most frequent** puts the main noise first, **Rarest** puts the rare ones first — what occurs once or twice among thousands of identical lines is usually the event — and **First seen** orders by the time of the first record. **Find in the patterns…** keeps the patterns with the typed text.
+- **Remove noise in one step.** Right-click a pattern: **Hide This Pattern** removes all its lines from the log, **Show Only This Pattern** keeps only them. It is an ordinary Text Filters rule — the regular expression of the pattern, case sensitive; it is visible in the Text Filters panel and is removed there or with `Reset Filters`. **Highlight This Pattern** adds a Row Highlighters marker.
+- **Go to a line.** Double-click a pattern or press `Enter` on it to go to its next line in the log from the selected one (the search runs in the background and wraps around, like `F3`).
+- **Copy the Pattern** and **Copy an Example Line** copy the pattern and an example line.
+- The patterns are collected in the background while the panel is open; for a growing log and after a filter change they are collected again after a short delay. **⟳** collects at once. A pattern is built from the first 400 characters of a line; for a log with a hundred thousand different patterns the counts are approximate, and the panel says so. The top messages of the Statistics panel use the same patterns.
+
 ## Bookmarks
 
 - `Ctrl+F2` (`View → Add / Remove Bookmark`) bookmarks the selected line or removes its bookmark; the context menu of a line does the same and can ask for a note. A bookmarked line has a ribbon in the left margin.
@@ -362,7 +373,7 @@ A session is a snapshot of the whole window in a `*.dlsession` file: open it lat
 
 ## Panels & layout
 
-- Toggle docks from the **View** menu or with `Ctrl+F1`, `Ctrl+F3…F11` (Text Filters `Ctrl+F1`, Time Filter `F3`, Log Fields `F4`, Row Highlighters `F5`, Timeline `F6`, Search `F7`, Entry Details `F8`, Statistics `F9`, Directory Scanner `F10`, Bookmarks `F11`; `Ctrl+F2` is the bookmark key). Dock positions are remembered between sessions; `View → Reset Panel Layout` restores the default arrangement.
+- Toggle docks from the **View** menu or with `Ctrl+F1`, `Ctrl+F3…F12` (Text Filters `Ctrl+F1`, Time Filter `F3`, Log Fields `F4`, Row Highlighters `F5`, Timeline `F6`, Search `F7`, Entry Details `F8`, Statistics `F9`, Directory Scanner `F10`, Bookmarks `F11`, Patterns `F12`; `Ctrl+F2` is the bookmark key). Dock positions are remembered between sessions; `View → Reset Panel Layout` restores the default arrangement.
 - Long lists in the Text Filters, Row Highlighters and Log Fields panels scroll instead of stretching the panel past the window.
 - The **Search** panel shows its rules and results side by side when docked at the bottom and stacked when docked at a side.
 
@@ -416,4 +427,4 @@ A session is a snapshot of the whole window in a `*.dlsession` file: open it lat
 | Set / clear time zero | `Ctrl+Shift+D` |
 | Extend selection by character | `Shift+←/→` |
 | Extend selection by token | `Ctrl+Shift+←/→` |
-| Show/Hide panels | `Ctrl+F1`, `Ctrl+F3…F11` |
+| Show/Hide panels | `Ctrl+F1`, `Ctrl+F3…F12` |

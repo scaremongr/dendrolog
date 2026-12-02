@@ -5,6 +5,7 @@
 #include "quicksearchfield.h"
 #include "ui_mainwindow.h"
 #include "logfieldslist.h"
+#include "patternspanel.h"
 #include "logviewwidget.h"
 #include "encodingindicator.h"
 #include "lineformatindicator.h"
@@ -256,6 +257,7 @@ MainWindow::MainWindow(QWidget *parent)
     setupSearchDock();
     setupEntryDetailsDock();
     setupStatisticsDock();
+    setupPatternsDock();
     setupBookmarksDock();
     setupDirectoryScanner();
     m_schemas = new FieldSchemaController(this);
@@ -1260,6 +1262,7 @@ void MainWindow::applyDefaultPanelLayout()
         m_markerDockWidget,
         m_bookmarkDockWidget,
         m_statsDockWidget,
+        m_patternsDockWidget,
         ui->directoryScannerDockWidget,
     };
     const QList<QDockWidget*> bottomDocks {
@@ -2707,6 +2710,65 @@ void MainWindow::setupBookmarksDock()
     }
 }
 
+void MainWindow::setupPatternsDock()
+{
+    m_patternsDockWidget = new QDockWidget(tr("Patterns"), this);
+    // objectName обязателен: saveState()/restoreState() узнают док по нему.
+    m_patternsDockWidget->setObjectName(QStringLiteral("patternsDockWidget"));
+    m_patternsPanel = new PatternsPanel(m_patternsDockWidget);
+    m_patternsDockWidget->setWidget(m_patternsPanel);
+    addDockWidget(Qt::RightDockWidgetArea, m_patternsDockWidget);
+    // По требованию (View → Patterns Panel, Ctrl+F12): пока док скрыт, шаблоны
+    // не считаются.
+    m_patternsDockWidget->hide();
+
+    // «Только этот шаблон» / «скрыть шаблон» — правило Text Filters с
+    // регексом шаблона; тот же путь, что у контекстного меню лога.
+    connect(m_patternsPanel, &PatternsPanel::filterRequested, this, [this](const QString& regex, bool exclude) {
+        addQuickFilter(regex, exclude, QString(), /*regex=*/true);
+    });
+    connect(m_patternsPanel, &PatternsPanel::highlightRequested, this, [this](const QString& regex) {
+        LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+        if (!m_markerPanel || !model)
+            return;
+        m_markerPanel->addQuickMarker(regex, /*regex=*/true);
+        QVector<HighlightPattern> markers = model->rowMarkers();
+        markers.append(m_markerPanel->markers().constLast());
+        model->setRowMarkers(markers);
+        updateFilterStatusButtons();
+        m_markerDockWidget->show();
+        m_markerDockWidget->raise();
+    });
+    // Следующая строка шаблона — быстрый поиск регексом от выбранной строки
+    // (в фоне, через край, как F3).
+    connect(m_patternsPanel, &PatternsPanel::goToNextRequested, this, [this](const QString& regex) {
+        if (!m_activeLogView)
+            return;
+        TextQuery query(regex, Qt::CaseSensitive);
+        query.regex = true;
+        m_activeLogView->searchTextNext(query);
+    });
+    connect(m_patternsPanel, &PatternsPanel::statusMessage, this,
+            [this](const QString& text) { statusBar()->showMessage(text, 4000); });
+
+    if (ui->menuView) {
+        QAction* toggle = m_patternsDockWidget->toggleViewAction();
+        toggle->setText(tr("Patterns Panel"));
+        QAction* beforeAction = nullptr;
+        for (QAction* a : ui->menuView->actions()) {
+            if (a->isSeparator()) {
+                beforeAction = a;
+                break;
+            }
+        }
+        if (beforeAction)
+            ui->menuView->insertAction(beforeAction, toggle);
+        else
+            ui->menuView->addAction(toggle);
+        m_shortcutActions.insert(QStringLiteral("panelPatterns"), toggle);
+    }
+}
+
 void MainWindow::setupStatisticsDock()
 {
     m_statsDockWidget = new QDockWidget(tr("Statistics"), this);
@@ -2999,7 +3061,14 @@ void MainWindow::connectToLogView(LogViewWidget *logView)
                                      this, [this](bool loading) {
             if (m_statsPanel)
                 m_statsPanel->setLoading(loading);
+            if (m_patternsPanel)
+                m_patternsPanel->setLoading(loading);
         });
+    }
+    // Док Patterns — так же: загрузка до модели.
+    if (m_patternsPanel) {
+        m_patternsPanel->setLoading(logView->isLoading());
+        m_patternsPanel->setModel(logView->model());
     }
 
     // Панель результатов следит за моделью активной вкладки: дописанные строки
@@ -3085,6 +3154,10 @@ void MainWindow::disconnectFromLogView(LogViewWidget *logView)
     if (m_statsPanel) {
         m_statsPanel->setModel(nullptr);
         m_statsPanel->setLoading(false); // состояние уходящей вкладки больше не наше
+    }
+    if (m_patternsPanel) {
+        m_patternsPanel->setModel(nullptr);
+        m_patternsPanel->setLoading(false);
     }
 
     // Выдача уходящей вкладки указывала бы на чужие записи.
@@ -3539,6 +3612,8 @@ void MainWindow::handleFileParsingFinished(const LogFilePtr &logFile, int totalE
     // модельные сигналы (rowsInserted/modelReset) не приходили.
     if (m_statsPanel)
         m_statsPanel->scheduleRefresh();
+    if (m_patternsPanel)
+        m_patternsPanel->scheduleRefresh();
 
     // Update tab text to reflect the loaded file (updateTabLabel сам оставит
     // вкладке спула stdin её имя — файл там технический).
@@ -4996,7 +5071,7 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
     }
 }
 
-void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString& fieldName)
+void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString& fieldName, bool regex)
 {
     LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
     if (!m_filterPanel || !model || text.isEmpty())
@@ -5012,13 +5087,13 @@ void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString
     const bool panelDescribesTab = panelRules == applied
         || (!panelRules.isActive() && !applied.isActive());
     if (panelDescribesTab) {
-        m_filterPanel->addQuickRule(text, exclude, fieldName);
+        m_filterPanel->addQuickRule(text, exclude, fieldName, regex);
         applyTextFiltersToActiveView();
         ui->textFilterDockWidget->show();
         ui->textFilterDockWidget->raise();
     } else {
         FilterRuleSet rules = applied;
-        rules.rules.append(m_filterPanel->quickRule(text, exclude, fieldName));
+        rules.rules.append(m_filterPanel->quickRule(text, exclude, fieldName, regex));
         FieldSchemaController::bindRules(m_activeLogView, rules);
         model->setFilterRules(rules);
         refreshMainViewHighlights(m_activeLogView);

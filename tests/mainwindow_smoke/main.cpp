@@ -36,6 +36,8 @@
 #include "filememorystore.h"
 #include "filterpanelwidget.h"
 #include "logfieldslist.h"
+#include "messagetemplates.h"
+#include "patternspanel.h"
 #include "logmodel.h"
 #include "logtabwidget.h"
 #include "logviewwidget.h"
@@ -2486,7 +2488,7 @@ void checkHelpShortcutTable()
          {QStringLiteral("panelTextFilters"), QStringLiteral("panelDirScanner"), QStringLiteral("panelTimeFilter"),
           QStringLiteral("panelFields"), QStringLiteral("panelRowHighlighters"), QStringLiteral("panelTimeline"),
           QStringLiteral("panelSearchResults"), QStringLiteral("panelEntryDetails"),
-          QStringLiteral("panelStatistics"), QStringLiteral("panelBookmarks")}},
+          QStringLiteral("panelStatistics"), QStringLiteral("panelBookmarks"), QStringLiteral("panelPatterns")}},
         // Клавиши самого view, не команды ShortcutManager.
         {QStringLiteral("Copy selection"), {}},
         {QStringLiteral("Wrap / unwrap current line"), {QStringLiteral("toggleLineWrap")}},
@@ -3824,6 +3826,103 @@ void scenarioPanels(MainWindow& win, const Fixtures& fx)
         check(moved > 0 && matched > 0, QStringLiteral("Statistics links: %1 jump, %2 to messages").arg(moved).arg(matched));
         pressCommand(win, QStringLiteral("panelStatistics"));
         check(waitFor([&]() { return !statsDock->isVisible(); }), QStringLiteral("the shortcut hides Statistics"));
+    }
+
+    // Док Patterns (F-15): шаблоны показанных строк, «только этот шаблон»,
+    // «скрыть», подсветка и переход к следующей строке шаблона.
+    section(QStringLiteral("patterns dock"));
+    {
+        auto* patternsDock = dock(win, "patternsDockWidget");
+        auto* panel = patternsDock ? patternsDock->findChild<PatternsPanel*>() : nullptr;
+        check(patternsDock && panel && !patternsDock->isVisible(), QStringLiteral("the Patterns dock exists and is hidden"));
+        if (patternsDock && panel) {
+            const int allRows = model->rowCount();
+            pressCommand(win, QStringLiteral("panelPatterns"));
+            check(waitFor([&]() { return patternsDock->isVisible(); }), QStringLiteral("the shortcut shows Patterns"));
+            check(waitFor([&]() { return panel->hasResult() && !panel->isComputing(); }, 30000) && panel->rowCount() > 1,
+                  QStringLiteral("Patterns lists the patterns of the tab (%1)").arg(panel->rowCount()));
+            // Строк первого шаблона — перебором нормализации записей.
+            const MessageTemplates::Pattern top = *panel->patternAt(0);
+            const auto recordsOf = [&](const QString& pattern) {
+                int n = 0, prevId = 0;
+                const LogFile* prevFile = nullptr;
+                for (int r = 0; r < model->rowCount(); ++r) {
+                    const auto entry = model->entryAt(r);
+                    const bool first = entry->isPlainText() || r == 0 || entry->logicalEntryId() != prevId
+                                       || entry->sourceFile().get() != prevFile;
+                    prevId = entry->logicalEntryId();
+                    prevFile = entry->sourceFile().get();
+                    n += first && MessageTemplates::normalize(entry->message()) == pattern ? 1 : 0;
+                }
+                return n;
+            };
+            check(top.count == recordsOf(top.text) && top.count > 0 && top.count < allRows,
+                  QStringLiteral("the count of the top pattern is its records (%1)").arg(top.count));
+            auto* textDock = dock(win, "textFilterDockWidget");
+            FilterPanelWidget* filters = textDock->findChild<FilterPanelWidget*>();
+            if (filters)
+                filters->setRuleSet(FilterRuleSet());
+            // Show Only This Pattern: правило-регекс в Text Filters, в логе — его записи.
+            panel->requestAction(0, PatternsPanel::Action::ShowOnly);
+            check(testdocs::settle(*model), QStringLiteral("the pattern filter settles"));
+            const FilterRuleSet applied = model->filterRules();
+            check(!applied.rules.isEmpty() && applied.rules.constLast().isRegex && applied.rules.constLast().caseSensitive
+                      && applied.rules.constLast().text == MessageTemplates::regexFor(top.example) && filters
+                      && filters->ruleSet() == applied && textDock->isVisible(),
+                  QStringLiteral("Show Only This Pattern adds a regex rule to Text Filters"));
+            check(model->rowCount() == top.count,
+                  QStringLiteral("Show Only This Pattern keeps the records of the pattern (%1 lines, %2 records)")
+                      .arg(model->rowCount()).arg(top.count));
+            check(waitFor([&]() { return !panel->isComputing() && panel->rowCount() == 1; }, 30000),
+                  QStringLiteral("Patterns follows the filter: one pattern is left (%1)").arg(panel->rowCount()));
+            pressCommand(win, QStringLiteral("resetFilters"));
+            check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after the pattern"));
+            if (filters)
+                filters->setRuleSet(FilterRuleSet());
+            check(waitFor([&]() { return !panel->isComputing() && panel->rowCount() > 1; }, 30000),
+                  QStringLiteral("Patterns lists every pattern again"));
+            // Hide This Pattern.
+            int topRow = -1;
+            for (int r = 0; r < panel->rowCount() && topRow < 0; ++r) {
+                if (panel->patternAt(r)->text == top.text)
+                    topRow = r;
+            }
+            panel->requestAction(topRow, PatternsPanel::Action::Hide);
+            check(testdocs::settle(*model) && recordsOf(top.text) == 0 && model->rowCount() < allRows && model->rowCount() > 0,
+                  QStringLiteral("Hide This Pattern removes its records (%1 of %2 lines left)").arg(model->rowCount()).arg(allRows));
+            pressCommand(win, QStringLiteral("resetFilters"));
+            check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after Hide This Pattern"));
+            if (filters)
+                filters->setRuleSet(FilterRuleSet());
+            showDock(win, textDock, false);
+            check(waitFor([&]() { return !panel->isComputing() && panel->rowCount() > 1; }, 30000),
+                  QStringLiteral("Patterns settles after the reset"));
+            // Переход к следующей строке шаблона — от выбранной, как F3.
+            for (int r = 0; r < panel->rowCount(); ++r) {
+                if (panel->patternAt(r)->text == top.text)
+                    topRow = r;
+            }
+            tab->view()->goToRow(0);
+            panel->requestAction(topRow, PatternsPanel::Action::GoToNext);
+            check(waitFor([&]() {
+                      const auto entry = selectedEntry(tab);
+                      return tab->view()->userSelectedRow() > 0 && entry
+                          && MessageTemplates::normalize(entry->message()) == top.text;
+                  }, 15000),
+                  QStringLiteral("double click goes to the next line of the pattern"));
+            // Подсветка — маркер Row Highlighters с регексом шаблона.
+            const int markersBefore = int(model->rowMarkers().size());
+            panel->requestAction(topRow, PatternsPanel::Action::Highlight);
+            check(int(model->rowMarkers().size()) == markersBefore + 1 && model->rowMarkers().constLast().isRegex
+                      && model->rowMarkers().constLast().text == MessageTemplates::regexFor(top.example),
+                  QStringLiteral("Highlight This Pattern adds a regex marker"));
+            model->setRowMarkers({});
+            if (auto* markers = win.findChild<MarkerPanelWidget*>())
+                markers->setMarkers({});
+            showDock(win, dock(win, "rowMarkerDockWidget"), false);
+            pressCommand(win, QStringLiteral("panelPatterns"));
+            check(waitFor([&]() { return !patternsDock->isVisible(); }), QStringLiteral("the shortcut hides Patterns"));
+        }
     }
 }
 

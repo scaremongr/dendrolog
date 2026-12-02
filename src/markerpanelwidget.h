@@ -73,7 +73,8 @@ public:
 
     // Маркер из контекстного меню лога («подсветить строки с текстом»):
     // включённый, следующего свободного цвета. Применяет его окно.
-    void addQuickMarker(const QString& text);
+    // regex — text это регулярное выражение (с учётом регистра).
+    void addQuickMarker(const QString& text, bool regex = false);
 
 signals:
     // Пользователь нажал Apply (или Enter в поле маркера).

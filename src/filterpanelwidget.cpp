@@ -661,11 +661,13 @@ void FilterPanelWidget::onAddRuleClicked()
     card->focusText();
 }
 
-FilterRule FilterPanelWidget::quickRule(const QString& text, bool exclude, const QString& fieldName) const
+FilterRule FilterPanelWidget::quickRule(const QString& text, bool exclude, const QString& fieldName, bool regex) const
 {
     FilterRule rule;
     rule.text = text;
     rule.fieldName = fieldName;
+    rule.isRegex = regex;
+    rule.caseSensitive = regex;
     rule.action = exclude ? FilterRule::Action::Exclude : FilterRule::Action::Include;
     // «Скрыть X» и «только X» в фильтре сужают текущий набор (AND); в поиске
     // новый запрос дополняет выдачу (OR), как и правило по «+ Add rule».
@@ -675,9 +677,9 @@ FilterRule FilterPanelWidget::quickRule(const QString& text, bool exclude, const
     return rule;
 }
 
-void FilterPanelWidget::addQuickRule(const QString& text, bool exclude, const QString& fieldName)
+void FilterPanelWidget::addQuickRule(const QString& text, bool exclude, const QString& fieldName, bool regex)
 {
-    const FilterRule rule = quickRule(text, exclude, fieldName);
+    const FilterRule rule = quickRule(text, exclude, fieldName, regex);
     // Одинокая пустая стартовая карточка — заменить, а не копить пустые правила.
     if (m_cards.size() == 1 && m_cards.first()->rule().text.isEmpty())
         removeCard(m_cards.first());

@@ -141,8 +141,10 @@ public:
     // для «показать» — OR), addQuickRule добавляет в панель (одинокая пустая
     // стартовая карточка заменяется). Применяет его окно — как по Apply.
     // fieldName — правило по полю (значение поля содержит text); пусто — вся строка.
-    FilterRule quickRule(const QString& text, bool exclude, const QString& fieldName = QString()) const;
-    void addQuickRule(const QString& text, bool exclude, const QString& fieldName = QString());
+    // regex — text это регулярное выражение; такое правило — с учётом регистра.
+    FilterRule quickRule(const QString& text, bool exclude, const QString& fieldName = QString(),
+                         bool regex = false) const;
+    void addQuickRule(const QString& text, bool exclude, const QString& fieldName = QString(), bool regex = false);
 
 signals:
     // Пользователь нажал Apply (или Enter в поле правила).

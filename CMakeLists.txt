@@ -116,6 +116,10 @@ set(DENDROLOG_CORE_SOURCES
     src/timehistogram.cpp
     src/timegaps.h
     src/timegaps.cpp
+    # Шаблоны сообщений (F-15): нормализация (одна с Statistics), регекс
+    # шаблона, сбор по снапшоту.
+    src/messagetemplates.h
+    src/messagetemplates.cpp
     src/lineclassifier.h
     src/lineclassifier.cpp
     src/lineformat.h
@@ -265,6 +269,9 @@ set(DENDROLOG_WIDGETS_SOURCES
     src/entrydetailspanel.cpp
     src/statisticspanel.h
     src/statisticspanel.cpp
+    # Док Patterns (F-15): шаблоны сообщений показанных строк.
+    src/patternspanel.h
+    src/patternspanel.cpp
 
     # Каталог схем и редактор схем: в библиотеке ради tests/schema_store
     # (схема с описанием проходит через редактор и сохранение).
