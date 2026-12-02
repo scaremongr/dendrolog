@@ -34,6 +34,13 @@ All notable changes to DendroLog are documented here. The format follows
     split. Spaces around the text count; the editor says at once in how many
     values the text occurs, and when the last field has the separator only
     in some lines, the lines without it stay whole.
+  - **Several fields in one step.** When the separator occurs several times
+    in the values (`Auth | req-4f2a | text`), the split offers **at every
+    “|” — 3 fields** first; when the value is made of `key=value` pairs
+    (`request done user=7 status=ok took=153ms`), it offers **key=value
+    pairs: user, status, took** — a field per key, named after the key. A
+    separator you type yourself gets an **at every occurrence** box when it
+    occurs several times.
   - The text between the blocks (`|`, `[`, `-`) is editable: click it to
     change or remove it.
   - Lines the schema does not read are red in place (half-read ones pale

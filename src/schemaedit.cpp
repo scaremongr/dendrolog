@@ -1,6 +1,7 @@
 #include "schemaedit.h"
 
 #include <QHash>
+#include <QMap>
 #include <QSet>
 
 #include <algorithm>
@@ -1677,6 +1678,282 @@ SplitOption textSplit(const SplitContext& cx, const QString& delimiter, const Op
     return cl > cf ? loose : fixed;
 }
 
+// ---- Несколько полей за одно разбиение (U-30) ------------------------------------
+
+// Имя, которого нет ни в шаблоне, ни среди уже выданных.
+QString freshName(const QVector<Piece>& pieces, const QVector<Piece>& made, const QString& base, bool numberFirst)
+{
+    QVector<Piece> all = pieces;
+    all += made;
+    return uniqueName(all, base, numberFirst);
+}
+
+// Шаблон, где поле F заменено частями replacement, с итогом на образцах.
+SplitOption makeMany(const SplitContext& cx, SplitOption::Many many, const QString& label,
+                     const QVector<Piece>& replacement, const Options& options)
+{
+    SplitOption o;
+    o.choice = EndOption::Choice::Literal;
+    o.many = many;
+    o.label = label;
+    o.column = cx.column;
+    QVector<Piece> np = cx.pieces.mid(0, cx.iF);
+    np += replacement;
+    np += cx.pieces.mid(cx.iF + 1);
+    QString text;
+    std::shared_ptr<const LineTemplate> compiled;
+    if (!build(np, &text, &compiled)) {
+        const LineTemplate failed(render(np));
+        o.reason = failed.error().message;
+        return o;
+    }
+    for (const Piece& p : replacement) {
+        if (p.isField() && !p.name.isEmpty())
+            o.partNames.append(p.name);
+    }
+    o.parts = int(o.partNames.size());
+    o.kind = QStringLiteral("%1 fields").arg(o.parts);
+    o.templateText = text;
+    o.available = true;
+    o.fit = evaluate(compiled, cx.corpus, options);
+    LogEntryFields f;
+    for (int k = 0; k < cx.pos.texts.size() && o.partExamples.size() < kSplitExamples; ++k) {
+        const QString line = cx.pos.texts[k].toString();
+        if (compiled->match(line, &f) == FieldExtractor::Outcome::Rejected)
+            continue;
+        QStringList values;
+        bool any = false;
+        for (int c = 0; c < o.parts; ++c) {
+            values.append(f.has(cx.column + c) ? f.value(cx.column + c, line) : QString());
+            any = any || !values.constLast().isEmpty();
+        }
+        if (any)
+            o.partExamples.append(values);
+    }
+    return o;
+}
+
+// Сколько раз разделитель встречается в значении (как набран; у края
+// значения — с учётом пробела за ним в строке, как valuesWith).
+int occurrencesIn(const Positions& pos, int k, const QString& delimiter)
+{
+    const qsizetype from = std::max<qsizetype>(0, pos.pos[k] - 1);
+    const QStringView wide = pos.texts[k].mid(from, std::min(pos.texts[k].size(), pos.end[k] + 1) - from);
+    int n = 0;
+    for (qsizetype at = wide.indexOf(delimiter); at >= 0; at = wide.indexOf(delimiter, at + delimiter.size()))
+        ++n;
+    return n;
+}
+
+SplitOption everySplit(const SplitContext& cx, const QString& delimiter, const Options& options)
+{
+    SplitOption none;
+    none.choice = EndOption::Choice::Literal;
+    none.many = SplitOption::Many::EveryDelimiter;
+    none.column = cx.column;
+    none.delimiter = delimiter;
+    none.label = QStringLiteral("at every “%1”").arg(delimiter.trimmed());
+    if (delimiter.trimmed().isEmpty()) {
+        none.reason = QStringLiteral("The separator is empty.");
+        return none;
+    }
+    // Самое частое число вхождений; при равенстве — меньшее (осторожнее).
+    QMap<int, int> histogram;
+    const int n = int(cx.pos.texts.size());
+    for (int k = 0; k < n; ++k) {
+        if (const int c = occurrencesIn(cx.pos, k, delimiter); c > 0)
+            ++histogram[c];
+    }
+    int times = 0, best = 0;
+    for (auto it = histogram.cbegin(); it != histogram.cend(); ++it) {
+        if (it.value() > best) {
+            best = it.value();
+            times = it.key();
+        }
+    }
+    int atLeast = 0;
+    for (auto it = histogram.cbegin(); it != histogram.cend(); ++it)
+        atLeast += it.key() >= times ? it.value() : 0;
+    if (times < 2 || atLeast < std::max<int>(kMinValueCount, int(n * kManyShare))) {
+        none.reason = QStringLiteral("“%1” does not occur twice or more in most values of “%2”.")
+                          .arg(delimiter.trimmed(), cx.F.name);
+        return none;
+    }
+    times = std::min(times, kMaxParts - 1);
+    QVector<Piece> parts;
+    for (int j = 0; j < times; ++j) {
+        Piece first = fieldPiece(QString(), Kind::Text, false, cx.F.opt);
+        first.name = freshName(cx.pieces, parts, QStringLiteral("Field"), true);
+        parts.append(first);
+        parts += tokens(delimiter, cx.F.opt);
+    }
+    parts.append(cx.F);
+    SplitOption o = makeMany(cx, SplitOption::Many::EveryDelimiter,
+                             QStringLiteral("at every “%1” — %2 fields").arg(delimiter.trimmed()).arg(times + 1),
+                             parts, options);
+    o.delimiter = delimiter;
+    return o;
+}
+
+// Пара «ключ=значение» в значении поля.
+struct KeyToken {
+    qsizetype start = 0;   ///< начало ключа
+    qsizetype lead = 0;    ///< начало разделителя перед ключом (пробелы, «,», «;»)
+    QString key;
+};
+
+inline bool isKeyChar(QChar c)
+{
+    return c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('.') || c == QLatin1Char('-');
+}
+
+// Ключ — слово (буквы, цифры, «_», «.», «-»; с буквы или «_») в начале
+// значения или после пробела, «,», «;»; за «=» — не пробел и не ещё одно «=».
+QVector<KeyToken> keyTokens(QStringView v)
+{
+    QVector<KeyToken> out;
+    qsizetype i = 0;
+    while (i < v.size()) {
+        const qsizetype lead = i;
+        while (i < v.size() && (isBlank(v[i]) || v[i] == QLatin1Char(',') || v[i] == QLatin1Char(';')))
+            ++i;
+        const bool boundary = i == 0 || i > lead;
+        const qsizetype start = i;
+        if (boundary && i < v.size() && (v[i].isLetter() || v[i] == QLatin1Char('_'))) {
+            while (i < v.size() && isKeyChar(v[i]))
+                ++i;
+            if (i < v.size() && v[i] == QLatin1Char('=') && i + 1 < v.size() && !isBlank(v[i + 1])
+                && v[i + 1] != QLatin1Char('=')) {
+                KeyToken t;
+                t.start = start;
+                t.lead = lead;
+                t.key = v.mid(start, i - start).toString();
+                out.append(t);
+                ++i;
+                continue;
+            }
+        }
+        // Значение или слово-не-ключ: до следующей границы (в кавычках
+        // границы не ищутся).
+        const qsizetype before = i;
+        while (i < v.size() && !isBlank(v[i]) && v[i] != QLatin1Char(',') && v[i] != QLatin1Char(';')) {
+            if (v[i] == QLatin1Char('"')) {
+                const qsizetype close = v.indexOf(QLatin1Char('"'), i + 1);
+                i = close < 0 ? v.size() : close + 1;
+            } else {
+                ++i;
+            }
+        }
+        if (i == before && i == lead && i < v.size())
+            ++i;   // на месте не стоим
+    }
+    return out;
+}
+
+SplitOption keyValueSplit(const SplitContext& cx, const Options& options)
+{
+    SplitOption none;
+    none.choice = EndOption::Choice::Literal;
+    none.many = SplitOption::Many::KeyValue;
+    none.column = cx.column;
+    none.label = QStringLiteral("key=value pairs");
+    const int n = int(cx.pos.texts.size());
+    // Самая частая последовательность ключей (порядок важен: шаблон читает
+    // строку слева направо).
+    QHash<QString, int> counts;
+    QVector<QVector<KeyToken>> tokensOf(n);
+    QVector<QString> signature(n);
+    for (int k = 0; k < n; ++k) {
+        if ((k & 63) == 0 && cancelled(options))
+            return none;
+        const QStringView v = cx.pos.texts[k].mid(cx.pos.pos[k], cx.pos.end[k] - cx.pos.pos[k]);
+        tokensOf[k] = keyTokens(v);
+        if (tokensOf[k].size() < 2)
+            continue;
+        QStringList keys;
+        for (const KeyToken& t : std::as_const(tokensOf[k]))
+            keys.append(t.key);
+        signature[k] = keys.join(QChar(0x1f));
+        ++counts[signature[k]];
+    }
+    QString top;
+    int best = 0;
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+        if (it.value() > best || (it.value() == best && it.key() < top)) {
+            best = it.value();
+            top = it.key();
+        }
+    }
+    if (best < std::max<int>(kMinValueCount, int(n * kManyShare))) {
+        none.reason = QStringLiteral("Most values of “%1” are not key=value pairs with the same keys.").arg(cx.F.name);
+        return none;
+    }
+    const QStringList keys = top.split(QChar(0x1f));
+    if (keys.size() + 1 > kMaxParts) {
+        none.reason = QStringLiteral("Too many keys for one split.");
+        return none;
+    }
+    // Текст перед первой парой и разделители перед ключами — самые частые.
+    int withPrefix = 0;
+    QVector<QHash<QString, int>> leads(keys.size());
+    for (int k = 0; k < n; ++k) {
+        if (signature[k] != top)
+            continue;
+        const QStringView v = cx.pos.texts[k].mid(cx.pos.pos[k], cx.pos.end[k] - cx.pos.pos[k]);
+        withPrefix += tokensOf[k][0].lead > 0 ? 1 : 0;
+        for (int j = 0; j < keys.size(); ++j) {
+            const KeyToken& t = tokensOf[k][j];
+            ++leads[j][v.mid(t.lead, t.start - t.lead).toString()];
+        }
+    }
+    const auto commonLead = [&leads](int j) {
+        QString lead;
+        int most = 0;
+        for (auto it = leads[j].cbegin(); it != leads[j].cend(); ++it) {
+            if (it.value() > most || (it.value() == most && it.key() < lead)) {
+                most = it.value();
+                lead = it.key();
+            }
+        }
+        return lead;
+    };
+    const bool prefix = withPrefix * 2 >= best;
+    QVector<Piece> parts;
+    if (prefix) {
+        // Текст перед парами остаётся прежним полем.
+        parts.append(fieldPiece(cx.F.name, Kind::Text, false, cx.F.opt));
+        QString lead = commonLead(0);
+        if (lead.isEmpty())
+            lead = QStringLiteral(" ");
+        parts += tokens(lead + keys[0] + QLatin1Char('='), cx.F.opt);
+    } else {
+        parts += tokens(keys[0] + QLatin1Char('='), cx.F.opt);
+    }
+    // Имена полей — ключи; занятое в шаблоне имя получает номер. Имя прежнего
+    // поля свободно, если текста перед парами нет.
+    QVector<Piece> taken = cx.pieces;
+    if (!prefix)
+        taken.removeAt(cx.iF);
+    for (int j = 0; j < keys.size(); ++j) {
+        const bool last = j + 1 == keys.size();
+        // Последнее значение сохраняет конец прежнего поля.
+        Piece value = last ? cx.F : fieldPiece(QString(), Kind::Text, false, cx.F.opt);
+        value.name = freshName(taken, parts, keys[j], false);
+        parts.append(value);
+        if (!last) {
+            QString lead = commonLead(j + 1);
+            if (lead.isEmpty())
+                lead = QStringLiteral(" ");
+            parts += tokens(lead + keys[j + 1] + QLatin1Char('='), cx.F.opt);
+        }
+    }
+    QStringList shown = keys.mid(0, 4);
+    if (keys.size() > shown.size())
+        shown.append(QString(QChar(0x2026)));
+    return makeMany(cx, SplitOption::Many::KeyValue,
+                    QStringLiteral("key=value pairs: %1").arg(shown.join(QStringLiteral(", "))), parts, options);
+}
+
 inline bool isSeparatorChar(QChar c)
 {
     if (c.isLetterOrNumber() || isBlank(c) || c == QLatin1Char('_'))
@@ -1773,10 +2050,23 @@ QVector<SplitOption> splitOptions(const QString& templateText, int column,
     const QVector<Piece> space = tokens(QStringLiteral(" "), -1);
     const auto kindPiece = [&cx](Kind k) { return fieldPiece(QString(), k, true, cx.F.opt); };
 
-    // Разделители, найденные в значениях поля.
+    // Пары «ключ=значение»: по полю на ключ.
+    bool pairsOffered = false;
+    if (SplitOption pairs = keyValueSplit(cx, options); pairs.available) {
+        out.append(pairs);
+        pairsOffered = true;
+    }
+    // Разделители, найденные в значениях поля: по каждому вхождению (если их
+    // в значении несколько) и по первому. «По каждому “=”» рядом с парами
+    // «ключ=значение» — тот же разбор, только хуже: не предлагается.
     for (const QString& d : delimitersOf(cx.pos, kSplitDelimiters)) {
         if (cancelled(options))
             return out;
+        const bool pairSign = pairsOffered && d.trimmed() == QLatin1String("=");
+        if (!pairSign) {
+            if (SplitOption every = everySplit(cx, d, options); every.available)
+                out.append(every);
+        }
         out.append(textSplit(cx, d, options));
     }
     out.append(makeSplit(cx, C::NextSpace, QStringLiteral("at the first space"), kindPiece(Kind::Word), space, false,
@@ -1836,6 +2126,9 @@ QVector<SplitOption> splitOptions(const QString& templateText, int column,
             best = i;
     }
     if (best >= 0) {
+        // Пункты стоят в порядке силы свидетельства: пары «ключ=значение»,
+        // затем у каждого разделителя — «по каждому вхождению» перед «по
+        // первому». Первый из них, что читает не меньше строк, чем лучший.
         const qint64 top = qRound64(out[best].fit.coverage() / SchemaFit::kCoverageStep);
         for (int i = 0; i < out.size(); ++i) {
             if (out[i].choice == C::Literal && out[i].available && usable(out[i].fit)
@@ -1864,6 +2157,39 @@ SplitOption splitAtText(const QString& templateText, int column, const QString& 
         return o;
     }
     return textSplit(cx, delimiter, options);
+}
+
+SplitOption splitAtEveryText(const QString& templateText, int column, const QString& delimiter,
+                             const QVector<SchemaFit::Sample>& samples, const Options& options)
+{
+    SplitContext cx;
+    if (!loadSplit(templateText, column, samples, options, &cx)) {
+        SplitOption o;
+        o.choice = EndOption::Choice::Literal;
+        o.many = SplitOption::Many::EveryDelimiter;
+        o.label = QStringLiteral("at every “%1”").arg(delimiter.trimmed());
+        o.column = column;
+        o.delimiter = delimiter;
+        o.reason = QStringLiteral("The template has an error — fix it first.");
+        return o;
+    }
+    return everySplit(cx, delimiter, options);
+}
+
+SplitOption splitKeyValues(const QString& templateText, int column, const QVector<SchemaFit::Sample>& samples,
+                           const Options& options)
+{
+    SplitContext cx;
+    if (!loadSplit(templateText, column, samples, options, &cx)) {
+        SplitOption o;
+        o.choice = EndOption::Choice::Literal;
+        o.many = SplitOption::Many::KeyValue;
+        o.label = QStringLiteral("key=value pairs");
+        o.column = column;
+        o.reason = QStringLiteral("The template has an error — fix it first.");
+        return o;
+    }
+    return keyValueSplit(cx, options);
 }
 
 QStringList suggestDelimiters(const QString& templateText, int column, const QVector<SchemaFit::Sample>& samples,

@@ -357,6 +357,7 @@ private:
         int column = -1;
         QString text;
         SchemaEdit::SplitOption option;
+        SchemaEdit::SplitOption every;   ///< по каждому вхождению того же текста (U-30)
     };
     void startSplitOptions();
     void onSplitFinished();

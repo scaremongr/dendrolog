@@ -46,6 +46,7 @@
 #include <QAbstractItemDelegate>
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -674,8 +675,9 @@ QStringList builtinTemplates()
 const SchemaEdit::SplitOption* splitOf(const QVector<SchemaEdit::SplitOption>& options,
                                        SchemaEdit::EndOption::Choice choice)
 {
+    // Обычное разбиение на два; «несколько полей сразу» — testSplitMany.
     for (const auto& o : options) {
-        if (o.choice == choice)
+        if (o.choice == choice && o.many == SchemaEdit::SplitOption::Many::None)
             return &o;
     }
     return nullptr;
@@ -790,14 +792,18 @@ void testSplit()
             if (!o.available)
                 continue;
             const QStringList columns = LineTemplate(o.templateText).columns();
-            check(compiles(o.templateText) && columns.size() == 4 && columns.value(2) == QStringLiteral("Field1")
-                      && columns.value(3) == QStringLiteral("Message") && !o.examples.isEmpty(),
+            const bool many = o.many != SchemaEdit::SplitOption::Many::None;
+            check(compiles(o.templateText) && columns.size() == 2 + o.parts && columns.value(2) == QStringLiteral("Field1")
+                      && columns.constLast() == QStringLiteral("Message")
+                      && (many ? !o.partExamples.isEmpty() : !o.examples.isEmpty()),
                   QStringLiteral("split options: «%1» → %2").arg(o.label, o.templateText));
             std::printf("  %-14s %-30s %s%s\n", "split", qPrintable(o.label), qPrintable(o.summary()),
                         o.recommended ? "  ← best" : "");
         }
-        check(recommended == 1 && text && text->recommended,
-              QStringLiteral("split options: one is recommended — the separator (fewest values at full coverage)"));
+        // В значениях два «|»: рекомендовано «по каждому», одиночное — следом.
+        check(recommended == 1 && text && !text->recommended && !options.isEmpty()
+                  && options.first().many == SchemaEdit::SplitOption::Many::EveryDelimiter && options.first().recommended,
+              QStringLiteral("split options: one is recommended — at every separator found in the values"));
         // Поле посреди шаблона: вторая часть сохраняет свой конец.
         const QString mid = QStringLiteral("{Timestamp:time} {Level:level} {Component} | {Request} | {Message}");
         const auto midOptions = SchemaEdit::splitOptions(mid, 2, s, opts());
@@ -856,21 +862,184 @@ void testSplit()
                 const QString line = all[int(rng.bounded(quint32(all.size())))];
                 if (!line.isEmpty()) {
                     const qsizetype at = rng.bounded(quint32(line.size()));
-                    options.append(SchemaEdit::splitAtText(tpl, c, line.mid(at, 1 + rng.bounded(3)), s, opts()));
+                    const QString piece = line.mid(at, 1 + rng.bounded(3));
+                    options.append(SchemaEdit::splitAtText(tpl, c, piece, s, opts()));
+                    options.append(SchemaEdit::splitAtEveryText(tpl, c, piece, s, opts()));
                 }
+                options.append(SchemaEdit::splitKeyValues(tpl, c, s, opts()));
                 for (const auto& o : options) {
                     if (!o.available) {
                         check(!o.reason.isEmpty(), QStringLiteral("split fuzz: a refusal without words (%1)").arg(o.label));
                         continue;
                     }
                     ++offered;
-                    check(compiles(o.templateText) && LineTemplate(o.templateText).columns().size() == columns + 1,
+                    // Обычное разбиение — на колонку больше, «несколько полей» — на parts - 1.
+                    check(compiles(o.templateText) && o.parts >= 2
+                              && LineTemplate(o.templateText).columns().size() == columns + o.parts - 1
+                              && (o.many == SchemaEdit::SplitOption::Many::None
+                                      ? o.parts == 2
+                                      : o.partNames.size() == o.parts),
                           QStringLiteral("split fuzz: %1 col %2 «%3» → %4").arg(tpl).arg(c).arg(o.label, o.templateText));
                 }
             }
         }
         check(offered > 30, QStringLiteral("split fuzz: options are offered (%1)").arg(offered));
         std::printf("  split fuzz: %d options compile\n", offered);
+    }
+}
+
+// Несколько полей за одно разбиение (U-30): по каждому вхождению разделителя
+// и по парам «ключ=значение».
+void testSplitMany()
+{
+    using Many = SchemaEdit::SplitOption::Many;
+    Gen g(61);
+    const auto optionOf = [](const QVector<SchemaEdit::SplitOption>& options, Many many) {
+        for (int i = 0; i < options.size(); ++i) {
+            if (options[i].many == many)
+                return i;
+        }
+        return -1;
+    };
+
+    // «a | b | c»: три поля одним действием, последняя часть — прежнее поле.
+    {
+        QStringList lines;
+        for (int i = 0; i < 300; ++i)
+            lines << QStringLiteral("%1 %2 %3 | req-%4 | %5")
+                         .arg(g.ts(), g.level(), g.pick({"Auth", "DB", "Order Service"}))
+                         .arg(g.num(1000, 9999))
+                         .arg(g.words(g.num(2, 5)));
+        const Samples s = samplesOf(lines);
+        const auto o = SchemaEdit::splitAtEveryText(kHead, 2, QStringLiteral(" | "), s, opts());
+        check(o.available && o.many == Many::EveryDelimiter && o.parts == 3
+                  && o.templateText == QStringLiteral("{Timestamp:time} {Level:level} {Field1} | {Field2} | {Message}")
+                  && o.partNames == QStringList({"Field1", "Field2", "Message"}) && o.column == 2,
+              QStringLiteral("every “|”: ") + o.templateText + o.reason);
+        check(o.fit.coverage() > 0.999 && o.distinct() == 3 && o.label == QStringLiteral("at every “|” — 3 fields"),
+              QStringLiteral("every “|”: reads every line (%1), %2 values of the first part, label «%3»")
+                  .arg(o.fit.coverage()).arg(o.distinct()).arg(o.label));
+        check(o.partExamples.size() == SchemaEdit::kSplitExamples && o.partExamples.first().size() == 3
+                  && o.partExamples.first()[1].startsWith(QStringLiteral("req-")) && !o.partExamples.first()[2].isEmpty(),
+              QStringLiteral("every “|”: examples by part: ") + o.partExamples.value(0).join(QStringLiteral(" ▏ ")));
+        std::printf("  %-14s %s\n", "every “|”", qPrintable(o.templateText));
+        // Среди пунктов он стоит перед «по первому “|”» и рекомендован.
+        const auto options = SchemaEdit::splitOptions(kHead, 2, s, opts());
+        const int every = optionOf(options, Many::EveryDelimiter);
+        check(every >= 0 && every + 1 < options.size() && options[every].recommended
+                  && options[every + 1].many == Many::None && options[every + 1].delimiter == options[every].delimiter
+                  && !options[every + 1].recommended,
+              QStringLiteral("every “|”: offered before the single split and recommended (at %1 of %2)")
+                  .arg(every).arg(options.size()));
+        // Без пробелов вокруг — тот же итог на «a|b|c».
+        QStringList tight;
+        for (const QString& line : std::as_const(lines))
+            tight << QString(line).replace(QStringLiteral(" | "), QStringLiteral("|"));
+        const auto t = SchemaEdit::splitAtEveryText(kHead, 2, QStringLiteral("|"), samplesOf(tight), opts());
+        check(t.available && t.parts == 3 && t.templateText == QStringLiteral("{Timestamp:time} {Level:level} {Field1}|{Field2}|{Message}")
+                  && t.fit.coverage() > 0.999,
+              QStringLiteral("every “|” without spaces: ") + t.templateText + t.reason);
+    }
+    // Число вхождений разное: частей — по самому частому, лишнее — в последней.
+    {
+        QStringList lines;
+        for (int i = 0; i < 300; ++i) {
+            QString line = QStringLiteral("%1 %2 %3 ~~ %4 ~~ %5").arg(g.ts(), g.level(), g.pick({"a", "b"}), g.pick({"x", "y", "z"}),
+                                                                       g.words(3));
+            if (i % 5 == 0)
+                line += QStringLiteral(" ~~ extra %1").arg(i);
+            lines << line;
+        }
+        const auto o = SchemaEdit::splitAtEveryText(kHead, 2, QStringLiteral("~~"), samplesOf(lines), opts());
+        check(o.available && o.parts == 3 && o.fit.coverage() > 0.999
+                  && o.templateText == QStringLiteral("{Timestamp:time} {Level:level} {Field1}~~{Field2}~~{Message}"),
+              QStringLiteral("every “~~”, some lines with one more: ") + o.templateText + o.reason);
+    }
+    // Разделитель встречается по разу — «по каждому» не предлагается.
+    {
+        QStringList lines;
+        for (int i = 0; i < 200; ++i)
+            lines << QStringLiteral("%1 %2 %3 | %4").arg(g.ts(), g.level(), g.pick({"Auth", "DB"}), g.words(3));
+        const Samples s = samplesOf(lines);
+        const auto o = SchemaEdit::splitAtEveryText(kHead, 2, QStringLiteral(" | "), s, opts());
+        check(!o.available && !o.reason.isEmpty(), QStringLiteral("every “|” with one “|” per line is refused in words: ") + o.reason);
+        check(optionOf(SchemaEdit::splitOptions(kHead, 2, s, opts()), Many::EveryDelimiter) < 0,
+              QStringLiteral("… and is not among the choices"));
+        check(!SchemaEdit::splitAtEveryText(kHead, 2, QStringLiteral("  "), s, opts()).available,
+              QStringLiteral("every: an empty separator is refused"));
+    }
+
+    // Пары «ключ=значение» после текста: текст остаётся прежним полем.
+    {
+        QStringList lines;
+        for (int i = 0; i < 300; ++i)
+            lines << QStringLiteral("%1 %2 %3 user=%4 status=%5 took=%6ms")
+                         .arg(g.ts(), g.level(), g.pick({"request done", "order created", "payment accepted"}))
+                         .arg(g.num(1, 400))
+                         .arg(g.pick({"ok", "failed", "retry"}))
+                         .arg(g.num(1, 900));
+        const Samples s = samplesOf(lines);
+        const auto o = SchemaEdit::splitKeyValues(kHead, 2, s, opts());
+        check(o.available && o.many == Many::KeyValue && o.parts == 4
+                  && o.templateText == QStringLiteral("{Timestamp:time} {Level:level} {Message} user={user} status={status} took={took}")
+                  && o.partNames == QStringList({"Message", "user", "status", "took"}),
+              QStringLiteral("key=value after a text: ") + o.templateText + o.reason);
+        check(o.fit.coverage() > 0.999 && o.label == QStringLiteral("key=value pairs: user, status, took")
+                  && o.partExamples.size() == SchemaEdit::kSplitExamples && o.partExamples.first().size() == 4
+                  && o.partExamples.first()[3].endsWith(QStringLiteral("ms")),
+              QStringLiteral("key=value: reads every line (%1), label «%2», example «%3»")
+                  .arg(o.fit.coverage()).arg(o.label, o.partExamples.value(0).join(QStringLiteral(" ▏ "))));
+        // Значения — у своих ключей.
+        const LineTemplate tpl(o.templateText);
+        LogEntryFields f;
+        const QString line = QStringLiteral("2026-11-18 09:00:01 INFO request done user=17 status=ok took=5ms");
+        check(tpl.match(line, &f) == FieldExtractor::Outcome::Full && f.value(2, line) == QStringLiteral("request done")
+                  && f.value(3, line) == QStringLiteral("17") && f.value(4, line) == QStringLiteral("ok")
+                  && f.value(5, line) == QStringLiteral("5ms"),
+              QStringLiteral("key=value: the values are in their fields"));
+        std::printf("  %-14s %s\n", "key=value", qPrintable(o.templateText));
+        // Первый среди пунктов и рекомендован (сильнее, чем «at “=”»).
+        const auto options = SchemaEdit::splitOptions(kHead, 2, s, opts());
+        check(!options.isEmpty() && options.first().many == Many::KeyValue && options.first().recommended,
+              QStringLiteral("key=value: the first choice and the recommended one"));
+    }
+    // Пары с начала значения, через запятую: прежнего поля не остаётся.
+    {
+        QStringList lines;
+        for (int i = 0; i < 200; ++i)
+            lines << QStringLiteral("%1 %2 id=%3, level=%4, msg=\"%5\"")
+                         .arg(g.ts(), g.level())
+                         .arg(g.num(1, 9999))
+                         .arg(g.num(1, 5))
+                         .arg(g.words(g.num(2, 4)));
+        const auto o = SchemaEdit::splitKeyValues(kHead, 2, samplesOf(lines), opts());
+        // «level» занято колонкой Level (имена колонок сравниваются без регистра).
+        check(o.available && o.parts == 3
+                  && o.templateText == QStringLiteral("{Timestamp:time} {Level:level} id={id}, level={level2}, msg={msg}")
+                  && o.partNames == QStringList({"id", "level2", "msg"}) && o.fit.coverage() > 0.999,
+              QStringLiteral("key=value from the start, with commas: ") + o.templateText + o.reason);
+        const LineTemplate tpl(o.templateText);
+        LogEntryFields f;
+        const QString line = QStringLiteral("2026-11-18 09:00:01 INFO id=7, level=3, msg=\"disk is full, retry\"");
+        check(tpl.match(line, &f) == FieldExtractor::Outcome::Full && f.value(2, line) == QStringLiteral("7")
+                  && f.value(4, line) == QStringLiteral("\"disk is full, retry\""),
+              QStringLiteral("key=value: a quoted value with a comma stays whole: ") + f.value(4, line));
+    }
+    // Не пары: свободный текст, один ключ, ключи в разном порядке у меньшинства.
+    {
+        QStringList free, single;
+        for (int i = 0; i < 200; ++i) {
+            free << QStringLiteral("%1 %2 %3").arg(g.ts(), g.level(), g.words(g.num(3, 7)));
+            single << QStringLiteral("%1 %2 %3 id=%4").arg(g.ts(), g.level(), g.words(2)).arg(i);
+        }
+        const auto a = SchemaEdit::splitKeyValues(kHead, 2, samplesOf(free), opts());
+        const auto b = SchemaEdit::splitKeyValues(kHead, 2, samplesOf(single), opts());
+        check(!a.available && !a.reason.isEmpty() && !b.available,
+              QStringLiteral("key=value: free text and a single key are refused in words: ") + a.reason);
+        check(optionOf(SchemaEdit::splitOptions(kHead, 2, samplesOf(free), opts()), Many::KeyValue) < 0,
+              QStringLiteral("key=value: not among the choices of a free text"));
+        check(!SchemaEdit::splitKeyValues(QStringLiteral("{A:text} {B}"), 0, samplesOf(free), opts()).available,
+              QStringLiteral("key=value: a template with an error is refused"));
     }
 }
 
@@ -1628,17 +1797,54 @@ void testGraphical(TimingApplication& app)
     check(w.splitColumn() == 2 && splitCard->isVisible() && w.selectedColumn() == 2 && strip->currentColumn() == 2,
           QStringLiteral("blocks: «+ Add field» opens the split of the last field (%1)").arg(w.splitColumn()));
     check(waitFor(splitSettled), QStringLiteral("blocks: the split options are computed"));
-    const QVector<SchemaEdit::SplitOption> splits = w.splitOptions();
-    int barOption = -1;
-    for (int i = 0; i < splits.size(); ++i) {
-        if (splits[i].delimiter == QLatin1String(" | ") && splits[i].available)
-            barOption = i;
+    QVector<SchemaEdit::SplitOption> splits = w.splitOptions();
+    const auto optionWith = [&splits](SchemaEdit::SplitOption::Many many) {
+        for (int i = 0; i < splits.size(); ++i) {
+            if (splits[i].delimiter == QLatin1String(" | ") && splits[i].available && splits[i].many == many)
+                return i;
+        }
+        return -1;
+    };
+    // В значениях Message два «|»: первым стоит и выбран пункт «по каждому» —
+    // три поля одним действием (U-30).
+    {
+        const int everyOption = optionWith(SchemaEdit::SplitOption::Many::EveryDelimiter);
+        auto* everyRadio = card->findChild<QRadioButton*>(QStringLiteral("splitOption%1").arg(everyOption));
+        auto* everyResult = card->findChild<QLabel*>(QStringLiteral("splitResult%1").arg(everyOption));
+        check(everyOption == 0 && everyRadio && everyRadio->isChecked() && everyResult
+                  && everyRadio->text() == QStringLiteral("at every “|” — 3 fields")
+                  && everyResult->text().contains(QStringLiteral("6 values")),
+              QStringLiteral("blocks: «at every “|”» is offered first and chosen: option %1, %2 «%3» checked %4")
+                  .arg(everyOption)
+                  .arg(everyRadio ? everyRadio->text() : QString(), everyResult ? everyResult->text() : QString())
+                  .arg(everyRadio && everyRadio->isChecked()));
+        check(splitApply->isEnabled() && !splitFirst->isEnabled() && !splitSecond->isEnabled() && !splitSwap->isEnabled()
+                  && splitPreview->text().contains(QLatin1String("3 fields: Field1, Field2, Message"))
+                  && splitPreview->text().count(QChar(0x258F)) >= 2,
+              QStringLiteral("blocks: several fields at once — the names are the parts', the example shows every part: ")
+                  + splitPreview->text());
+        const int undoBeforeEvery = w.undoStack()->count();
+        splitApply->click();
+        check(waitFor(settled)
+                  && w.templateText() == QLatin1String("{Timestamp:time} | {Level:level} | {Field1} | {Field2} | {Message}")
+                  && w.undoStack()->count() == undoBeforeEvery + 1 && w.splitColumn() == -1 && w.selectedColumn() == 2
+                  && w.editMessage().contains(QLatin1String("3 fields")),
+              QStringLiteral("blocks: Split at every “|” makes three fields in one undo step: ") + w.templateText()
+                  + QLatin1Char(' ') + w.editMessage());
+        w.undoStack()->undo();
+        check(w.templateText() == coarse && waitFor(settled), QStringLiteral("blocks: undo of the split into three"));
+        QTest::mouseClick(strip, Qt::LeftButton, Qt::NoModifier, strip->addRect().center());
+        check(waitFor(splitSettled), QStringLiteral("blocks: the split page again"));
+        splits = w.splitOptions();
     }
+    const int barOption = optionWith(SchemaEdit::SplitOption::Many::None);
     auto* barRadio = card->findChild<QRadioButton*>(QStringLiteral("splitOption%1").arg(barOption));
     auto* barResult = card->findChild<QLabel*>(QStringLiteral("splitResult%1").arg(barOption));
+    if (barRadio)
+        barRadio->click();
     check(barOption >= 0 && barRadio && barRadio->isChecked() && barResult
               && barResult->text().contains(QStringLiteral("6 values")) && barResult->text().endsWith(QLatin1Char('%')),
-          QStringLiteral("blocks: the separator found in the values is offered first and chosen: ")
+          QStringLiteral("blocks: the separator found in the values is offered and can be chosen: ")
               + (barResult ? barResult->text() : QString()));
     check(splitApply->isEnabled() && splitPreview->text().contains(QChar(0x258F))
               && splitFirst->text() == QLatin1String("Message") && splitSecond->text() == QLatin1String("Field1"),
@@ -1665,10 +1871,11 @@ void testGraphical(TimingApplication& app)
     splitFirst->setFocus();
     splitFirst->selectAll();
     QTest::keyClicks(splitFirst, QStringLiteral("Component"));
-    const int undoBeforeSplit = w.undoStack()->count();
+    // index, не count: в стеке лежит отменённое разбиение на три поля.
+    const int undoBeforeSplit = w.undoStack()->index();
     splitApply->click();
     check(w.templateText() == QLatin1String("{Timestamp:time} | {Level:level} | {Component} | {Message}")
-              && w.undoStack()->count() == undoBeforeSplit + 1 && w.splitColumn() == -1 && !splitCard->isVisible()
+              && w.undoStack()->index() == undoBeforeSplit + 1 && w.splitColumn() == -1 && !splitCard->isVisible()
               && w.selectedColumn() == 2,
           QStringLiteral("blocks: Split adds the field (an undo step): ") + w.templateText());
     check(w.editMessage().contains(QLatin1String("Component")) && !w.editMessage().contains(QLatin1Char('{')),
@@ -1930,6 +2137,113 @@ void testGraphical(TimingApplication& app)
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// Несколько полей за одно разбиение в окне (U-30)
+// ---------------------------------------------------------------------------
+
+void testSplitManyWindow()
+{
+    QTemporaryDir tmp;
+    AppSettings::overrideConfigDirForTesting(QDir(tmp.path()).filePath(QStringLiteral("config-many")));
+    Gen g(808);
+    QByteArray bytes;
+    for (int i = 0; i < 1200; ++i)
+        bytes += QStringLiteral("%1 %2 %3 ~~ %4 ~~ user=%5 status=%6 took=%7ms\n")
+                     .arg(g.ts(), g.level(), g.pick({"request done", "order created", "payment accepted"}),
+                          g.pick({"north", "south", "west"}))
+                     .arg(g.num(1, 300))
+                     .arg(g.pick({"ok", "failed", "retry"}))
+                     .arg(g.num(1, 900))
+                     .toUtf8();
+    const QString path = QDir(tmp.path()).filePath(QStringLiteral("pairs.log"));
+    {
+        QFile f(path);
+        f.open(QIODevice::WriteOnly);
+        f.write(bytes);
+    }
+    FieldSchemaController c;
+    {
+        QSettings ini(AppSettings::iniFilePath(), QSettings::IniFormat);
+        ini.beginGroup(QStringLiteral("View"));
+        c.load(ini);
+    }
+    LogViewWidget tab;
+    c.configureView(&tab);
+    c.setCurrentView(&tab);
+    tab.addLogFile(path);
+    check(waitFor([&] { return !tab.isLoading() && tab.model()->rowCount() == 1200 && !tab.model()->isFiltering(); }),
+          QStringLiteral("many: the tab loads"));
+    check(waitFor([&] { return !c.isPicking(&tab); }), QStringLiteral("many: the schema pick settles"));
+
+    SchemaEditorWindow w(&c);
+    w.setAsker([](const QString&, bool saveDiscard) {
+        return saveDiscard ? SchemaEditorWindow::Answer::Discard : SchemaEditorWindow::Answer::No;
+    });
+    SchemaFit::Budget noLimit;
+    noLimit.maxMs = 0;
+    w.setFitBudget(noLimit);
+    w.show();
+    const auto settled = [&]() { return !w.isComputing() && w.fileFitReady() && w.endOptionsReady(); };
+    const auto splitSettled = [&]() { return settled() && w.splitOptionsReady(); };
+    w.setView(&tab);
+    const QString coarse = QStringLiteral("{Timestamp:time} {Level:level} {Message}");
+    check(w.newFromTemplate(coarse, QStringLiteral("Pairs")) && waitFor(settled), QStringLiteral("many: the schema"));
+    auto* card = w.findChild<SchemaFieldCard*>(QStringLiteral("fieldCardPanel"));
+    auto* splitApply = w.findChild<QPushButton*>(QStringLiteral("splitApplyBtn"));
+    auto* splitText = w.findChild<QComboBox*>(QStringLiteral("splitTextEdit"));
+    auto* splitEvery = w.findChild<QCheckBox*>(QStringLiteral("splitEveryCheck"));
+    auto* splitTextResult = w.findChild<QLabel*>(QStringLiteral("splitResultText"));
+    auto* splitPreview = w.findChild<QLabel*>(QStringLiteral("splitPreview"));
+    check(card && splitApply && splitText && splitEvery && splitTextResult && splitPreview,
+          QStringLiteral("many: the controls exist"));
+    if (!card || !splitApply || !splitText || !splitEvery || !splitTextResult || !splitPreview)
+        return;
+
+    // Пары «ключ=значение»: первый пункт, выбран; Split — по полю на ключ.
+    check(w.beginSplit(2) && waitFor(splitSettled), QStringLiteral("many: the split page"));
+    const QVector<SchemaEdit::SplitOption> splits = w.splitOptions();
+    auto* pairsRadio = card->findChild<QRadioButton*>(QStringLiteral("splitOption0"));
+    check(!splits.isEmpty() && splits.first().many == SchemaEdit::SplitOption::Many::KeyValue && pairsRadio
+              && pairsRadio->isChecked() && pairsRadio->text() == QStringLiteral("key=value pairs: user, status, took")
+              && splitPreview->text().contains(QStringLiteral("4 fields: Message, user, status, took")),
+          QStringLiteral("many: key=value pairs are the first choice and chosen: ")
+              + (pairsRadio ? pairsRadio->text() : QString()) + QLatin1Char(' ') + splitPreview->text());
+    check(!splitEvery->isVisible(), QStringLiteral("many: no «every occurrence» box without a typed text"));
+    splitApply->click();
+    check(waitFor(settled)
+              && w.templateText() == QStringLiteral("{Timestamp:time} {Level:level} {Message} user={user} status={status} took={took}")
+              && w.editMessage().contains(QStringLiteral("4 fields")) && w.fileFit().coverage() > 0.999
+              && w.wholeFileFitReady() && w.wholeFileFit().coverage() > 0.999,
+          QStringLiteral("many: Split makes a field per key, the whole file is read: ") + w.templateText());
+    w.undoStack()->undo();
+    check(w.templateText() == coarse && waitFor(settled), QStringLiteral("many: one undo step"));
+
+    // Свой разделитель «~~» встречается дважды: галочка «по каждому».
+    check(w.beginSplit(2) && waitFor(splitSettled), QStringLiteral("many: the split page again"));
+    splitText->setEditText(QStringLiteral("~~"));
+    check(waitFor(splitSettled) && splitEvery->isVisible() && !splitEvery->isChecked()
+              && splitEvery->text() == QStringLiteral("at every occurrence — 3 fields")
+              && splitTextResult->text().startsWith(QStringLiteral("at “~~”")),
+          QStringLiteral("many: a typed separator that occurs twice offers «every occurrence»: ") + splitEvery->text()
+              + QLatin1Char(' ') + splitTextResult->text());
+    splitEvery->click();
+    check(splitEvery->isChecked() && splitTextResult->text().startsWith(QStringLiteral("at every “~~” — 3 fields"))
+              && splitPreview->text().contains(QStringLiteral("3 fields: Field1, Field2, Message")) && splitApply->isEnabled(),
+          QStringLiteral("many: the box switches the result and the example: ") + splitTextResult->text());
+    splitApply->click();
+    check(waitFor(settled) && w.templateText() == QStringLiteral("{Timestamp:time} {Level:level} {Field1}~~{Field2}~~{Message}"),
+          QStringLiteral("many: Split at every “~~”: ") + w.templateText());
+    w.undoStack()->undo();
+    // Текст, который встречается один раз, галочку не даёт.
+    check(w.beginSplit(2) && waitFor(splitSettled), QStringLiteral("many: the split page once more"));
+    splitText->setEditText(QStringLiteral("user="));
+    check(waitFor(splitSettled) && !splitEvery->isVisible() && splitTextResult->text().startsWith(QStringLiteral("at “user=”")),
+          QStringLiteral("many: a text that occurs once has no «every occurrence»: ") + splitTextResult->text());
+    w.cancelSplit();
+    w.close();
+    check(waitFor([&]() { return !w.isComputing(); }), QStringLiteral("many: settled"));
+}
 
 // ---------------------------------------------------------------------------
 // Карточка поля сама по себе: страница — ровно по содержимому при любой ширине
@@ -2210,6 +2524,7 @@ int main(int argc, char** argv)
     testOperations();
     std::printf("Split:\n");
     testSplit();
+    testSplitMany();
     testRoundTrip();
     testFuzz();
     testCost();
@@ -2218,6 +2533,7 @@ int main(int argc, char** argv)
     std::printf("Graphical editing:\n");
     testGraphical(app);
     testCardWidths();
+    testSplitManyWindow();
     std::printf("Whole file:\n");
     testWholeFile();
 

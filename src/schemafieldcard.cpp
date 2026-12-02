@@ -5,6 +5,7 @@
 #include "schemafit.h"
 
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QEvent>
 #include <QGridLayout>
@@ -268,6 +269,12 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
                                "around it count."));
     splitTextRow->addWidget(m_splitText, 1);
     splitRows->addLayout(splitTextRow);
+    m_splitEvery = new QCheckBox(m_splitCard);
+    m_splitEvery->setObjectName(QStringLiteral("splitEveryCheck"));
+    m_splitEvery->setToolTip(tr("The text occurs several times in the values: split at each of them, into several "
+                                "fields at once"));
+    m_splitEvery->hide();
+    splitRows->addWidget(m_splitEvery);
     m_splitTextResult = mutedLabel(m_splitCard);
     m_splitTextResult->setObjectName(QStringLiteral("splitResultText"));
     m_splitTextResult->hide();
@@ -294,10 +301,16 @@ SchemaFieldCard::SchemaFieldCard(QWidget* parent)
             m_splitTextRadio->setChecked(true);
         m_splitTextReady = false;
         m_splitTextOption = SchemaEdit::SplitOption();
+        m_splitTextEvery = SchemaEdit::SplitOption();
+        m_splitEvery->hide();
         m_splitTextResult->setVisible(!text.trimmed().isEmpty());
         m_splitTextResult->setText(tr("checking on the lines…"));
         updateSplitSelection();
         emit splitTextEdited(text);
+    });
+    connect(m_splitEvery, &QCheckBox::toggled, this, [this]() {
+        m_splitTextRadio->setChecked(true);
+        setSplitTextOption(m_splitTextOption, m_splitTextReady);
     });
     connect(m_splitFirst, &QLineEdit::textEdited, this, [this]() { m_splitNamesTouched = true; });
     connect(m_splitSecond, &QLineEdit::textEdited, this, [this]() { m_splitNamesTouched = true; });
@@ -711,13 +724,19 @@ void SchemaFieldCard::showSplit(const Field& field, const QString& newName)
     const bool same = isSplitShown() && m_splitField.column == field.column && m_splitField.name == field.name;
     m_splitField = field;
     m_splitNewName = newName;
-    m_splitTitle->setText(tr("Split “%1” into two fields").arg(field.name));
+    m_splitTitle->setText(tr("Split “%1” into fields").arg(field.name));
     if (!same) {
         // Новое разбиение: прежние пункты, набранный текст и имена — прочь.
         clearSplitOptions();
         m_splitNamesTouched = false;
         m_splitTextReady = false;
         m_splitTextOption = SchemaEdit::SplitOption();
+        m_splitTextEvery = SchemaEdit::SplitOption();
+        {
+            const QSignalBlocker blockEvery(m_splitEvery);
+            m_splitEvery->setChecked(false);
+            m_splitEvery->hide();
+        }
         {
             const QSignalBlocker block(m_splitText);
             m_splitText->clear();
@@ -826,22 +845,48 @@ void SchemaFieldCard::setSplitTextOption(const SchemaEdit::SplitOption& option, 
 {
     m_splitTextReady = ready;
     m_splitTextOption = ready ? option : SchemaEdit::SplitOption();
+    if (!ready) {
+        m_splitTextEvery = SchemaEdit::SplitOption();
+        m_splitEvery->hide();
+    }
     const bool typed = !m_splitText->currentText().trimmed().isEmpty();
     m_splitTextResult->setVisible(typed);
+    // Итог — выбранного варианта: по первому вхождению или по каждому.
+    const bool every = m_splitEvery->isChecked() && m_splitTextEvery.available;
+    const SchemaEdit::SplitOption& shown = every ? m_splitTextEvery : m_splitTextOption;
     if (!ready)
         m_splitTextResult->setText(tr("checking on the lines…"));
-    else if (option.available)
-        m_splitTextResult->setText(tr("%1 — %2").arg(option.label, resultText(option)));
+    else if (shown.available)
+        m_splitTextResult->setText(tr("%1 — %2").arg(shown.label, resultText(shown)));
     else
-        m_splitTextResult->setText(option.reason);
+        m_splitTextResult->setText(shown.reason);
     updateSplitSelection();
+}
+
+void SchemaFieldCard::setSplitTextEveryOption(const SchemaEdit::SplitOption& option)
+{
+    m_splitTextEvery = option;
+    if (option.available) {
+        m_splitEvery->setText(tr("at every occurrence — %1 fields").arg(option.parts));
+        m_splitEvery->show();
+    } else {
+        const QSignalBlocker block(m_splitEvery);
+        m_splitEvery->setChecked(false);
+        m_splitEvery->hide();
+    }
+    setSplitTextOption(m_splitTextOption, m_splitTextReady);
 }
 
 const SchemaEdit::SplitOption* SchemaFieldCard::selectedSplit() const
 {
     const int id = m_splitGroup->checkedId();
-    if (id == kTextOptionId)
-        return m_splitTextReady && m_splitTextOption.available ? &m_splitTextOption : nullptr;
+    if (id == kTextOptionId) {
+        if (!m_splitTextReady)
+            return nullptr;
+        if (m_splitEvery->isChecked() && m_splitTextEvery.available)
+            return &m_splitTextEvery;
+        return m_splitTextOption.available ? &m_splitTextOption : nullptr;
+    }
     if (m_splitReady && id >= 0 && id < m_splitOptions.size() && m_splitOptions[id].available)
         return &m_splitOptions[id];
     return nullptr;
@@ -854,7 +899,16 @@ void SchemaFieldCard::updateSplitSelection()
     // Имена по умолчанию: у разделителя прежнее имя остаётся первой части
     // («Message кончается на ~~»), у остальных — второй (от начала поля
     // отделяется новое).
-    if (option && !m_splitNamesTouched) {
+    // Несколько полей сразу: имена дают сами части (ключи, FieldN) — их правят
+    // потом, в карточках полей.
+    const bool many = option && option->many != SchemaEdit::SplitOption::Many::None;
+    m_splitFirst->setEnabled(!many);
+    m_splitSecond->setEnabled(!many);
+    m_splitSwap->setEnabled(!many);
+    if (many) {
+        m_splitFirst->setText(option->partNames.value(0));
+        m_splitSecond->setText(option->partNames.value(option->partNames.size() - 1));
+    } else if (option && !m_splitNamesTouched) {
         const bool keepFirst = option->choice == SchemaEdit::EndOption::Choice::Literal;
         m_splitFirst->setText(keepFirst ? m_splitField.name : m_splitNewName);
         m_splitSecond->setText(keepFirst ? m_splitNewName : m_splitField.name);
@@ -869,6 +923,21 @@ void SchemaFieldCard::updateSplitSelection()
         return (v.size() > 26 ? v.left(25) + QChar(0x2026) : v).toHtmlEscaped();
     };
     QString text = tr("For example:");
+    if (many) {
+        const QString bar = QStringLiteral(" &nbsp;%1&nbsp; ").arg(QChar(0x258F));
+        for (const QStringList& values : option->partExamples) {
+            QStringList shown;
+            for (const QString& v : values)
+                shown.append(shorten(v));
+            text += QStringLiteral("<br>") + shown.join(bar);
+        }
+        text += QStringLiteral("<br><i>%1</i>")
+                    .arg(tr("%1 fields: %2. Rename them in their cards after the split.")
+                             .arg(option->parts)
+                             .arg(option->partNames.join(QStringLiteral(", ")).toHtmlEscaped()));
+        m_splitPreview->setText(text);
+        return;
+    }
     for (const auto& [first, second] : option->examples)
         text += QStringLiteral("<br><b>%1</b> &nbsp;%2&nbsp; %3").arg(shorten(first), QString(QChar(0x258F)), shorten(second));
     if (option->optionalTail)

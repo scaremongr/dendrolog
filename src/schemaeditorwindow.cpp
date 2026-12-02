@@ -3028,6 +3028,7 @@ void SchemaEditorWindow::startSplitText()
         out.column = column;
         out.text = text;
         out.option = SchemaEdit::splitAtText(tpl, column, text, samples, options);
+        out.every = SchemaEdit::splitAtEveryText(tpl, column, text, samples, options);
         return out;
     }));
 }
@@ -3042,8 +3043,10 @@ void SchemaEditorWindow::onSplitTextFinished()
     if (out.generation != m_splitTextGeneration || out.column != m_splitColumn
         || out.base != m_state.templateText.trimmed() || out.text != m_splitTextWanted)
         return;
-    if (m_card->isSplitShown())
+    if (m_card->isSplitShown()) {
         m_card->setSplitTextOption(out.option, true);
+        m_card->setSplitTextEveryOption(out.every);
+    }
 }
 
 bool SchemaEditorWindow::applySplit(const SchemaEdit::SplitOption& option, const QString& first,
@@ -3057,11 +3060,24 @@ bool SchemaEditorWindow::applySplit(const SchemaEdit::SplitOption& option, const
     }
     QString text = option.templateText;
     QStringList columns = columnsOf(text);
-    // Пункт посчитан для нынешнего шаблона: на одну колонку больше.
-    if (columns.size() != columnsOf(m_state.templateText.trimmed()).size() + 1 || option.column < 0
-        || option.column + 1 >= columns.size()) {
+    // Пункт посчитан для нынешнего шаблона: колонок больше на число новых частей.
+    const int added = qMax(1, option.parts - 1);
+    if (columns.size() != columnsOf(m_state.templateText.trimmed()).size() + added || option.column < 0
+        || option.column + added >= columns.size()) {
         setEditMessage(tr("The schema changed meanwhile — open the split again."));
         return false;
+    }
+    if (option.many != SchemaEdit::SplitOption::Many::None) {
+        // Несколько полей сразу: имена — у частей (ключи, FieldN), их правят
+        // потом в карточках.
+        const int column = option.column;
+        const QString result = SchemaFieldCard::resultText(option);
+        const QString names = option.partNames.join(QStringLiteral(", "));
+        const int parts = option.parts;
+        applyOperation(text, tr("Split Field"));
+        selectColumn(column);
+        setEditMessage(tr("Split into %1 fields: %2 — %3. Ctrl+Z undoes it.").arg(parts).arg(names, result));
+        return true;
     }
     const QString a = first.trimmed().isEmpty() ? columns[option.column] : first.trimmed();
     const QString b = second.trimmed().isEmpty() ? columns[option.column + 1] : second.trimmed();

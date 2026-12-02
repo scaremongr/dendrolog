@@ -183,6 +183,8 @@ constexpr int kSplitExamples = 3;     ///< примеров «первая ча�
 constexpr int kSplitDelimiters = 3;   ///< найденных разделителей среди пунктов splitOptions
 constexpr int kMaxDelimiter = 4;      ///< знаков в найденном разделителе
 constexpr double kDelimiterShare = 0.30;   ///< разделитель предлагается, если есть в такой доле значений
+constexpr double kManyShare = 0.50;        ///< «по каждому разделителю» и «ключ=значение» — у такой доли значений
+constexpr int kMaxParts = 12;              ///< больше частей за одно разбиение не предлагается
 
 /// Способ разбить поле: где кончается ПЕРВАЯ часть. column — её колонка в
 /// templateText пункта, вторая часть — column + 1.
@@ -191,6 +193,17 @@ struct SplitOption : EndOption {
     bool optionalTail = false;   ///< разделитель и вторая часть — участок {? ?}: строки без разделителя остаются целыми
     bool recommended = false;    ///< лучший по покрытию, затем по числу значений первой части
     QVector<QPair<QString, QString>> examples;   ///< значения частей на первых строках образцов
+
+    // Разбиение сразу на несколько полей (U-30): по КАЖДОМУ вхождению
+    // разделителя («a | b | c» — три поля) и по парам «ключ=значение»
+    // («user=7 status=ok» — поля user и status). parts — сколько колонок
+    // получается из одной (2 — обычное разбиение); имена и примеры — по
+    // частям, по порядку, первая часть — колонка column.
+    enum class Many { None, EveryDelimiter, KeyValue };
+    Many many = Many::None;
+    int parts = 2;
+    QStringList partNames;
+    QVector<QStringList> partExamples;
 };
 
 /// Как на экране: «at “~~”», «at “-” with spaces around».
@@ -205,6 +218,17 @@ QVector<SplitOption> splitOptions(const QString& templateText, int column,
 /// больше строк. Разделителя нет ни в одном значении поля — unavailable.
 SplitOption splitAtText(const QString& templateText, int column, const QString& delimiter,
                         const QVector<SchemaFit::Sample>& samples, const Options& options = {});
+/// То же по КАЖДОМУ вхождению разделителя: частей — на одну больше самого
+/// частого числа вхождений в значениях (последняя часть сохраняет имя и
+/// конец прежнего поля). Разделитель встречается в значениях меньше двух раз
+/// — unavailable.
+SplitOption splitAtEveryText(const QString& templateText, int column, const QString& delimiter,
+                             const QVector<SchemaFit::Sample>& samples, const Options& options = {});
+/// Поле из пар «ключ=значение» — по полю на ключ (имена полей — ключи); текст
+/// перед первой парой остаётся прежним полем. Пар с одним и тем же порядком
+/// ключей меньше половины значений — unavailable.
+SplitOption splitKeyValues(const QString& templateText, int column,
+                           const QVector<SchemaFit::Sample>& samples, const Options& options = {});
 /// Частые разделители ВНУТРИ значений поля (знаки не из букв и цифр, с
 /// пробелами вокруг как в строках), частые первыми.
 QStringList suggestDelimiters(const QString& templateText, int column,

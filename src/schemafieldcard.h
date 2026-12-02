@@ -9,6 +9,7 @@
 
 class CardFrame;
 class QButtonGroup;
+class QCheckBox;
 class QComboBox;
 class QGridLayout;
 class QLabel;
@@ -38,10 +39,14 @@ class QToolButton;
 // («{_}») — предложение показать её колонкой (showRequested).
 //
 // Ещё две страницы (U-28, создание и правка блоков):
-//   • «Split … into two fields» (showSplit) — так в схеме появляется новое
+//   • «Split … into fields» (showSplit) — так в схеме появляется новое
 //     поле: имена двух частей (⇄ меняет их местами), где кончается первая
 //     (пункты SchemaEdit::splitOptions с итогом и свой разделитель), пример
-//     «первая ▏ вторая» на строках лога, Split / Cancel;
+//     «первая ▏ вторая» на строках лога, Split / Cancel. Пункты «несколько
+//     полей сразу» (U-30: «at every “|”», «key=value pairs») — имена у самих
+//     частей (поля имён недоступны), пример показывает каждую часть; у своего
+//     разделителя, который встречается в значениях несколько раз, — галочка
+//     «at every occurrence — N fields»;
 //   • «Text between the fields» (showLiteral) — текст между блоками можно
 //     заменить или убрать.
 //
@@ -98,6 +103,9 @@ public:
     void setSplitDelimiters(const QStringList& delimiters);
     /// Итог своего разделителя (набран в поле страницы); ready = false — считается.
     void setSplitTextOption(const SchemaEdit::SplitOption& option, bool ready);
+    /// То же по КАЖДОМУ вхождению набранного разделителя (U-30): доступен —
+    /// под полем появляется галочка «at every occurrence — N fields».
+    void setSplitTextEveryOption(const SchemaEdit::SplitOption& option);
 
     // ---- Текст между полями --------------------------------------------------------
     /// between — «между Level и Message», словами.
@@ -193,6 +201,8 @@ private:
     QPushButton* m_splitCancel = nullptr;
     QVector<SchemaEdit::SplitOption> m_splitOptions;
     SchemaEdit::SplitOption m_splitTextOption;
+    SchemaEdit::SplitOption m_splitTextEvery;   ///< по каждому вхождению набранного текста
+    QCheckBox* m_splitEvery = nullptr;
     bool m_splitTextReady = false;
     bool m_splitReady = false;
     bool m_splitNamesTouched = false;
