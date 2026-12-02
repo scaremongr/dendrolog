@@ -4,6 +4,7 @@
 #include "bookmarkpanelwidget.h"
 #include "quicksearchfield.h"
 #include "ui_mainwindow.h"
+#include "logfieldslist.h"
 #include "logviewwidget.h"
 #include "encodingindicator.h"
 #include "lineformatindicator.h"
@@ -1742,14 +1743,19 @@ void MainWindow::setupFieldVisibilityDock()
     showRow->addStretch(1);
     rootLayout->addLayout(showRow);
 
-    // Container for the per-field controls — enabled/disabled together.
+    // Поля: строка на поле — цвет (как у блока в редакторе схем), галочка,
+    // значение у выбранной строки лога и действия над ним (U-31). Галочки
+    // доступны в режиме «Selected fields», значения и действия — всегда.
     m_fieldFilterControlsWidget = new QWidget(contents);
     auto* filterControlsLayout = new QVBoxLayout(m_fieldFilterControlsWidget);
-    filterControlsLayout->setContentsMargins(12, 0, 0, 0);
+    filterControlsLayout->setContentsMargins(0, 0, 0, 0);
     filterControlsLayout->setSpacing(2);
     filterControlsLayout->setSizeConstraint(QLayout::SetMinAndMaxSize);
 
-    // "All fields" tri-state master toggle
+    // "All fields" tri-state master toggle — под галочками строк.
+    auto* allRow = new QHBoxLayout();
+    allRow->setContentsMargins(0, 0, 0, 0);
+    allRow->addSpacing(12);
     m_allFieldsCheckBox = new QCheckBox(tr("(all fields)"), m_fieldFilterControlsWidget);
     m_allFieldsCheckBox->setTristate(true);
     m_allFieldsCheckBox->setCheckState(Qt::Checked);
@@ -1758,12 +1764,25 @@ void MainWindow::setupFieldVisibilityDock()
         m_schemas->setVisibleFieldNames(static_cast<Qt::CheckState>(state) == Qt::Checked
                                             ? m_schemas->fieldNames() : QStringList());
     });
-    filterControlsLayout->addWidget(m_allFieldsCheckBox);
+    allRow->addWidget(m_allFieldsCheckBox, 1);
+    filterControlsLayout->addLayout(allRow);
 
-    m_fieldCheckboxLayout = new QVBoxLayout();
-    m_fieldCheckboxLayout->setContentsMargins(0, 0, 0, 0);
-    m_fieldCheckboxLayout->setSpacing(2);
-    filterControlsLayout->addLayout(m_fieldCheckboxLayout);
+    m_fieldsList = new LogFieldsList(m_fieldFilterControlsWidget);
+    m_fieldsList->setObjectName(QStringLiteral("logFieldsList"));
+    m_fieldsList->setPlaceholder(tr("No schema. Choose one above, or find one with \u22EF \u2192 Find a Schema..."));
+    filterControlsLayout->addWidget(m_fieldsList);
+    connect(m_fieldsList, &LogFieldsList::checkedChanged, this, &MainWindow::onFieldVisibilityChanged);
+    connect(m_fieldsList, &LogFieldsList::valueActionRequested, this,
+            [this](const QString& field, const QString& value, LogFieldsList::ValueAction action) {
+                onFieldValueAction(field, value, int(action));
+            });
+    connect(m_fieldsList, &LogFieldsList::editRequested, this, [this](int column) {
+        // Поле — в редакторе схем, выбранным (колонки вкладки с одной схемой
+        // — колонки схемы).
+        onManagePatterns();
+        if (m_schemaEditor)
+            m_schemaEditor->selectColumn(column);
+    });
 
     // Схема на два десятка полей не должна растягивать док за край окна —
     // список полей прокручивается, остальное стоит на месте.
@@ -1808,8 +1827,8 @@ void MainWindow::setupFieldVisibilityDock()
                 .arg(m_schemas->conversionFailures().join(QStringLiteral("; "))),
             60000);
     connect(m_showSelectedFieldsRadio, &QRadioButton::toggled, this, [this](bool enabled) {
-        if (m_fieldFilterControlsWidget)
-            m_fieldFilterControlsWidget->setEnabled(enabled && !m_fieldCheckBoxes.isEmpty());
+        m_fieldsList->setCheckable(enabled);
+        m_allFieldsCheckBox->setEnabled(enabled && !m_fieldsList->fields().isEmpty());
         // Только показ выбранных колонок (F-17, шаг 3): правила по полю и
         // Entry Details от выбора не зависят.
         m_schemas->setShowFields(enabled);
@@ -1820,8 +1839,8 @@ void MainWindow::setupFieldVisibilityDock()
                 if (view == ui->tabWidget->currentWidget())
                     statusBar()->showMessage(tr("Schema: %1 (auto)").arg(name), 10000);
             });
-    if (m_fieldFilterControlsWidget)
-        m_fieldFilterControlsWidget->setEnabled(false);
+    m_fieldsList->setCheckable(false);
+    m_allFieldsCheckBox->setEnabled(false);
 
     m_fieldFilterControlsWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
 
@@ -1928,51 +1947,23 @@ void MainWindow::syncSchemaCombo()
 
 void MainWindow::syncFieldControls()
 {
-    if (!m_fieldCheckboxLayout)
+    if (!m_fieldsList)
         return;
 
+    // Строки перестраиваются только при смене колонок (LogFieldsList сам
+    // сравнивает имена): смена выбора приходит и из обработчика галочки.
     const QStringList fieldNames = m_schemas->fieldNames();
-    // Чекбоксы перестраиваются только при смене колонок: смена выбора
-    // приходит и из обработчика самого чекбокса.
-    if (!m_fieldControlsBuilt || fieldNames != m_shownFieldNames) {
-        while (QLayoutItem* item = m_fieldCheckboxLayout->takeAt(0)) {
-            if (QWidget* widget = item->widget())
-                delete widget;
-            delete item;
-        }
-        m_fieldCheckBoxes.clear();
-        for (const QString& fieldName : fieldNames) {
-            auto* cb = new QCheckBox(fieldName, m_fieldFilterControlsWidget);
-            connect(cb, &QCheckBox::toggled, this, &MainWindow::onFieldVisibilityChanged);
-            m_fieldCheckBoxes.push_back(cb);
-            m_fieldCheckboxLayout->addWidget(cb);
-        }
-        if (fieldNames.isEmpty()) {
-            auto* placeholder = new QLabel(
-                tr("No schema. Choose one above, or find one with \u22EF \u2192 Find a Schema..."),
-                m_fieldFilterControlsWidget);
-            placeholder->setWordWrap(true);
-            m_fieldCheckboxLayout->addWidget(placeholder);
-        }
-        m_shownFieldNames = fieldNames;
-        m_fieldControlsBuilt = true;
-    }
-
+    m_fieldsList->setFields(fieldNames);
     const QStringList visible = m_schemas->visibleFieldNames();
+    m_fieldsList->setChecked(visible);
     int checkedCount = 0;
-    for (QCheckBox* cb : m_fieldCheckBoxes) {
-        const bool checked = visible.contains(cb->text());
-        checkedCount += checked ? 1 : 0;
-        cb->blockSignals(true);
-        cb->setChecked(checked);
-        cb->blockSignals(false);
-    }
+    for (const QString& name : fieldNames)
+        checkedCount += visible.contains(name) ? 1 : 0;
     if (m_allFieldsCheckBox) {
-        m_allFieldsCheckBox->setEnabled(!m_fieldCheckBoxes.isEmpty());
         m_allFieldsCheckBox->blockSignals(true);
-        if (m_fieldCheckBoxes.isEmpty() || checkedCount == 0)
+        if (fieldNames.isEmpty() || checkedCount == 0)
             m_allFieldsCheckBox->setCheckState(Qt::Unchecked);
-        else if (checkedCount == m_fieldCheckBoxes.size())
+        else if (checkedCount == fieldNames.size())
             m_allFieldsCheckBox->setCheckState(Qt::Checked);
         else
             m_allFieldsCheckBox->setCheckState(Qt::PartiallyChecked);
@@ -1985,22 +1976,66 @@ void MainWindow::syncFieldControls()
         for (QRadioButton* r : {m_showWholeLineRadio, m_showSelectedFieldsRadio})
             r->blockSignals(false);
     }
-    if (m_fieldFilterControlsWidget)
-        m_fieldFilterControlsWidget->setEnabled(m_schemas->showFields()
-                                                && !m_fieldCheckBoxes.isEmpty());
+    m_fieldsList->setCheckable(m_schemas->showFields());
+    if (m_allFieldsCheckBox)
+        m_allFieldsCheckBox->setEnabled(m_schemas->showFields() && !fieldNames.isEmpty());
+    // Колонки могли смениться — значения выбранной строки по новым.
+    updateLogFieldValues();
     // Кнопка-индикатор Fields тулбара Filters.
     updateFilterStatusButtons();
 }
 
 QStringList MainWindow::checkedFieldNames() const
 {
-    QStringList names;
-    names.reserve(m_fieldCheckBoxes.size());
-    for (QCheckBox* cb : m_fieldCheckBoxes) {
-        if (cb && cb->isChecked())
-            names.push_back(cb->text());
+    return m_fieldsList ? m_fieldsList->checked() : QStringList();
+}
+
+// Значения полей выбранной строки активной вкладки — в список дока Log Fields.
+// Поля записи — её первой строки, как в Entry Details.
+void MainWindow::updateLogFieldValues()
+{
+    if (!m_fieldsList)
+        return;
+    LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+    const int row = m_activeLogView && m_activeLogView->view() ? m_activeLogView->view()->currentIndex().row() : -1;
+    const std::shared_ptr<LogEntry> current = model && row >= 0 ? model->entryAt(row) : nullptr;
+    if (!current) {
+        m_fieldsList->setValues({}, false);
+        return;
     }
-    return names;
+    const QVector<std::shared_ptr<LogEntry>> lines = model->logicalRecordLines(current);
+    const std::shared_ptr<LogEntry> head = lines.isEmpty() ? current : lines.constFirst();
+    const FieldLookup lookup = model->fieldLookupOf(*head);
+    const QStringList columns = m_fieldsList->fields();
+    const QStringList modelColumns = model->availableFields();
+    QStringList values;
+    values.reserve(columns.size());
+    for (const QString& name : columns) {
+        const int column = int(modelColumns.indexOf(name));
+        values.append(lookup.isReady() && column >= 0 && lookup.fields.has(column)
+                          ? lookup.fields.value(column, head->message())
+                          : QString());
+    }
+    m_fieldsList->setValues(values, true, lookup.state == FieldLookup::State::Pending);
+}
+
+void MainWindow::onFieldValueAction(const QString& field, const QString& value, int action)
+{
+    switch (LogFieldsList::ValueAction(action)) {
+    case LogFieldsList::ValueAction::ShowOnly:
+        addQuickFilter(value, /*exclude=*/false, field);
+        break;
+    case LogFieldsList::ValueAction::Hide:
+        addQuickFilter(value, /*exclude=*/true, field);
+        break;
+    case LogFieldsList::ValueAction::Highlight:
+        onViewTextAction(LogListView::TextAction::Highlight, value);
+        break;
+    case LogFieldsList::ValueAction::Copy:
+        QGuiApplication::clipboard()->setText(value);
+        statusBar()->showMessage(tr("%1 copied").arg(field), 4000);
+        break;
+    }
 }
 
 void MainWindow::onFieldVisibilityChanged()
@@ -2910,6 +2945,10 @@ void MainWindow::connectToLogView(LogViewWidget *logView)
     connect(logView, &LogViewWidget::totalRowCountChanged, this, &MainWindow::handleTotalRowCountChanged);
     connect(logView, &LogViewWidget::currentRowChanged, this, &MainWindow::updateLineInfoLabel);
     // «Нулевая» сменилась — дельты выбранной строки в Entry Details (F-8).
+    // Поля, посчитанные в фоне (F-17, шаг 6), — в список дока Log Fields.
+    disconnect(m_fieldsReadyConnection);
+    m_fieldsReadyConnection = connect(&logView->model()->fieldSource(), &FieldSource::fieldsReady, this,
+                                      [this]() { updateLogFieldValues(); });
     disconnect(m_timeZeroConnection);
     m_timeZeroConnection = connect(logView->model(), &LogModel::timeZeroChanged, this, [this, logView]() {
         if (logView == m_activeLogView)
@@ -3747,6 +3786,8 @@ void MainWindow::updateLineInfoLabel(int currentRow, int totalRows)
         if (currentEntry)
             updateEntryDetailsTimeDelta(/*force=*/false);
     }
+    // Список полей дока Log Fields — значения выбранной строки.
+    updateLogFieldValues();
 }
 
 void MainWindow::updateEntryDetailsTimeDelta(bool force)
@@ -4934,38 +4975,9 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
         findAllInSearchPanel(TextQuery(text, Qt::CaseInsensitive));
         break;
     case LogListView::TextAction::FilterInclude:
-    case LogListView::TextAction::FilterExclude: {
-        LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
-        if (!m_filterPanel || !model)
-            return;
-        const bool exclude = (action == LogListView::TextAction::FilterExclude);
-        // Сужаем то, что вкладка показывает СЕЙЧАС. Если панель описывает
-        // именно это (или обе пусты) — правило добавляется в панель и всё
-        // применяется, как по Apply: видно, откуда фильтр. Иначе в панели
-        // другие, не применённые к вкладке правила (например, профиль из
-        // прошлого сеанса): их не применяем и не затираем — правило
-        // добавляется только к фильтру вкладки.
-        const FilterRuleSet panelRules = m_filterPanel->ruleSet();
-        const FilterRuleSet applied = model->filterRules();
-        const bool panelDescribesTab = panelRules == applied
-            || (!panelRules.isActive() && !applied.isActive());
-        if (panelDescribesTab) {
-            m_filterPanel->addQuickRule(text, exclude);
-            applyTextFiltersToActiveView();
-            ui->textFilterDockWidget->show();
-            ui->textFilterDockWidget->raise();
-        } else {
-            FilterRuleSet rules = applied;
-            rules.rules.append(m_filterPanel->quickRule(text, exclude));
-            FieldSchemaController::bindRules(m_activeLogView, rules);
-            model->setFilterRules(rules);
-            refreshMainViewHighlights(m_activeLogView);
-            m_statusLabel->setText(tr("Filter added to this tab. The Text Filters panel "
-                                      "holds other rules and was left as is; "
-                                      "Reset there turns this filter off."));
-        }
+    case LogListView::TextAction::FilterExclude:
+        addQuickFilter(text, action == LogListView::TextAction::FilterExclude);
         break;
-    }
     case LogListView::TextAction::Highlight: {
         LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
         if (!m_markerPanel || !model)
@@ -4981,6 +4993,38 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
         m_markerDockWidget->raise();
         break;
     }
+    }
+}
+
+void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString& fieldName)
+{
+    LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+    if (!m_filterPanel || !model || text.isEmpty())
+        return;
+    // Сужаем то, что вкладка показывает СЕЙЧАС. Если панель описывает
+    // именно это (или обе пусты) — правило добавляется в панель и всё
+    // применяется, как по Apply: видно, откуда фильтр. Иначе в панели
+    // другие, не применённые к вкладке правила (например, профиль из
+    // прошлого сеанса): их не применяем и не затираем — правило
+    // добавляется только к фильтру вкладки.
+    const FilterRuleSet panelRules = m_filterPanel->ruleSet();
+    const FilterRuleSet applied = model->filterRules();
+    const bool panelDescribesTab = panelRules == applied
+        || (!panelRules.isActive() && !applied.isActive());
+    if (panelDescribesTab) {
+        m_filterPanel->addQuickRule(text, exclude, fieldName);
+        applyTextFiltersToActiveView();
+        ui->textFilterDockWidget->show();
+        ui->textFilterDockWidget->raise();
+    } else {
+        FilterRuleSet rules = applied;
+        rules.rules.append(m_filterPanel->quickRule(text, exclude, fieldName));
+        FieldSchemaController::bindRules(m_activeLogView, rules);
+        model->setFilterRules(rules);
+        refreshMainViewHighlights(m_activeLogView);
+        m_statusLabel->setText(tr("Filter added to this tab. The Text Filters panel "
+                                  "holds other rules and was left as is; "
+                                  "Reset there turns this filter off."));
     }
 }
 

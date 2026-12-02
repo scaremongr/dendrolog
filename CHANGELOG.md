@@ -6,6 +6,15 @@ All notable changes to DendroLog are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **The Log Fields panel shows the fields of the selected line.** Instead of a
+  bare list of check boxes there is a row per field: the colour of the field
+  (the same as in the schema editor), its name and its value in the line
+  selected in the log. The **⋯** button of a row (or a right click) acts on
+  that value: **Show Only Lines with Level “ERROR”**, **Hide Lines with…** —
+  a rule on this field in Text Filters, in one click — **Highlight Lines
+  with…**, **Copy Value** and **Edit This Field in the Schema…**.
+
 ### Changed
 - **The schema editor is graphical again.** `Tools → Field Schemas…` no longer
   asks you to write a template: it shows the lines of your log with every

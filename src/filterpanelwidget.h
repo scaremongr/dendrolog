@@ -140,8 +140,9 @@ public:
     // quickRule строит его (цвет — следующий свободный, связь — AND, в поиске
     // для «показать» — OR), addQuickRule добавляет в панель (одинокая пустая
     // стартовая карточка заменяется). Применяет его окно — как по Apply.
-    FilterRule quickRule(const QString& text, bool exclude) const;
-    void addQuickRule(const QString& text, bool exclude);
+    // fieldName — правило по полю (значение поля содержит text); пусто — вся строка.
+    FilterRule quickRule(const QString& text, bool exclude, const QString& fieldName = QString()) const;
+    void addQuickRule(const QString& text, bool exclude, const QString& fieldName = QString());
 
 signals:
     // Пользователь нажал Apply (или Enter в поле правила).

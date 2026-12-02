@@ -25,6 +25,7 @@ class QuickSearchField;
 struct TextQuery;
 class QProgressBar;
 class QLabel;
+class LogFieldsList;
 class LogViewWidget;
 class QDateTimeEdit;
 class QLineEdit;
@@ -386,7 +387,15 @@ private:
     DirectoryScannerPanel* m_dirScannerPanel = nullptr;
 
     // Field-visibility dock widgets
-    QVector<QCheckBox*> m_fieldCheckBoxes;
+    // Список полей дока Log Fields (U-31): строка на поле — цвет, галочка,
+    // значение у выбранной строки лога, действия над значением.
+    LogFieldsList* m_fieldsList = nullptr;
+    QMetaObject::Connection m_fieldsReadyConnection;
+    void updateLogFieldValues();
+    void onFieldValueAction(const QString& field, const QString& value, int action);
+    // «Показать только / скрыть строки с текстом» одним правилом: общий путь
+    // контекстного меню лога (вся строка) и списка полей (поле fieldName).
+    void addQuickFilter(const QString& text, bool exclude, const QString& fieldName = QString());
     // «Show in the log: Whole line / Selected fields» (F-17, шаг 8).
     QRadioButton* m_showWholeLineRadio = nullptr;
     QRadioButton* m_showSelectedFieldsRadio = nullptr;
@@ -401,15 +410,12 @@ private:
     QLabel* m_schemaStatusLabel = nullptr;   // «Schema: X (auto)» в строке статуса
     QCheckBox* m_allFieldsCheckBox    = nullptr;
     QWidget* m_fieldFilterControlsWidget = nullptr;
-    QVBoxLayout* m_fieldCheckboxLayout = nullptr;
     QComboBox* m_conversionPatternCombo = nullptr;
     // «Applies to» (F-5, PR 3): все файлы вкладки или один — только у вкладки
     // из нескольких файлов.
     QWidget* m_schemaTargetRow = nullptr;
     QComboBox* m_schemaTargetCombo = nullptr;
     // Колонки, по которым построены чекбоксы (перестройка — только при их смене).
-    QStringList m_shownFieldNames;
-    bool m_fieldControlsBuilt = false;
 
     // Каталог схем, активная схема, показ полей, колонки и их применение
     // ко вкладкам (M-2); окно — только вид дока Log Fields.

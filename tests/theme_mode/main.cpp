@@ -36,6 +36,7 @@
 #include "filterpanelwidget.h"
 #include "markerpanelwidget.h"
 #include "bookmarkpanelwidget.h"
+#include "logfieldslist.h"
 #include "logviewwidget.h"
 #include "statisticspanel.h"
 #include "welcomewidget.h"
@@ -865,6 +866,26 @@ static void checkOpenPanels(const QDir& dir)
             return window;
         });
     }
+
+    // Список полей дока Log Fields (U-31): цвет поля, значения выбранной
+    // строки и подсказка — из палитры при отрисовке.
+    checkRepaintsOnThemeChange("Log Fields list", []() -> std::unique_ptr<QWidget> {
+        auto list = std::make_unique<LogFieldsList>();
+        list->setFields({QStringLiteral("Timestamp"), QStringLiteral("Level"), QStringLiteral("Component"),
+                         QStringLiteral("Message")});
+        list->setChecked({QStringLiteral("Level"), QStringLiteral("Message")});
+        list->setValues({QStringLiteral("2026-11-18 09:00:02"), QStringLiteral("ERROR"), QStringLiteral("Payment Gateway"),
+                         QStringLiteral("connection refused after 3 retries, giving up on the request")},
+                        true);
+        return list;
+    });
+    checkRepaintsOnThemeChange("Log Fields list, no line", []() -> std::unique_ptr<QWidget> {
+        auto list = std::make_unique<LogFieldsList>();
+        list->setFields({QStringLiteral("Timestamp"), QStringLiteral("Level")});
+        list->setCheckable(false);
+        list->setValues({}, false);
+        return list;
+    });
 
     checkRepaintsOnThemeChange("Statistics placeholder", []() -> std::unique_ptr<QWidget> {
         return std::make_unique<StatisticsPanel>();

@@ -35,6 +35,7 @@
 #include "filelegend.h"
 #include "filememorystore.h"
 #include "filterpanelwidget.h"
+#include "logfieldslist.h"
 #include "logmodel.h"
 #include "logtabwidget.h"
 #include "logviewwidget.h"
@@ -5344,6 +5345,146 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
     check(items == QStringList({QStringLiteral("Detect for This Tab"), QStringLiteral("Apply Schema to All Tabs"),
                                 QStringLiteral("Find a Schema..."), QStringLiteral("Manage Schemas...")}),
           QStringLiteral("the ⋯ menu (%1)").arg(items.join(QStringLiteral(", "))));
+
+    // Список полей (U-31): строка на поле — значение у выбранной строки лога
+    // и действия над ним.
+    {
+        LogViewWidget* tab = tabAt(win, tabIndexForFile(win, plain));
+        LogModel* model = tab ? tab->model() : nullptr;
+        auto* list = fieldsDock ? fieldsDock->findChild<LogFieldsList*>(QStringLiteral("logFieldsList")) : nullptr;
+        check(tab && model && list && list->fields() == model->availableFields() && list->fields().size() >= 4
+                  && list->fields().contains(QStringLiteral("Level")),
+              QStringLiteral("fields list: a row per column of the tab (%1)").arg(list ? list->fields().join(QStringLiteral(", ")) : QString()));
+        if (tab && model && list && list->fields().contains(QStringLiteral("Level"))) {
+            const int levelColumn = int(list->fields().indexOf(QStringLiteral("Level")));
+            auto* hint = list->findChild<QLabel*>(QStringLiteral("logFieldsHint"));
+            QCheckBox* levelBox = list->checkBox(levelColumn);
+            check(!list->hasLine() && hint && hint->isVisibleTo(list) && hint->text().contains(QStringLiteral("Select a line")),
+                  QStringLiteral("fields list: without a selected line it says to select one"));
+            check(levelBox && levelBox->text() == QStringLiteral("Level") && !levelBox->isEnabled() && whole && whole->isChecked(),
+                  QStringLiteral("fields list: the boxes are off while the whole line is shown"));
+            // Выбранная строка — её значения.
+            const int allRows = model->rowCount();
+            tab->view()->goToRow(1, NavKind::Other);
+            const auto valuesOf = [&](int row) {
+                const auto entry = model->entryAt(row);
+                const auto lines = model->logicalRecordLines(entry);
+                const auto head = lines.isEmpty() ? entry : lines.constFirst();
+                const LogEntryFields fields = model->fieldsOf(*head);
+                QStringList values;
+                for (int c = 0; c < model->availableFields().size(); ++c)
+                    values << (fields.has(c) ? fields.value(c, head->message()) : QString());
+                return values;
+            };
+            const QStringList expectedValues = valuesOf(1);
+            QStringList shownValues;
+            for (int c = 0; c < list->fields().size(); ++c)
+                shownValues << list->valueOf(c);
+            const QString level = expectedValues.value(levelColumn);
+            check(waitFor([&]() { return list->hasLine(); }) && shownValues == expectedValues && !level.isEmpty()
+                      && hint && !hint->isVisibleTo(list),
+                  QStringLiteral("fields list: the values of the selected line (%1)").arg(shownValues.join(QStringLiteral(" | "))));
+            // Другая строка (с другими значениями) — значения её.
+            int otherRow = -1;
+            for (int r = 2; r < allRows && otherRow < 0; ++r) {
+                if (valuesOf(r) != expectedValues)
+                    otherRow = r;
+            }
+            if (otherRow >= 0) {
+                tab->view()->goToRow(otherRow, NavKind::Other);
+                QStringList followed;
+                for (int c = 0; c < list->fields().size(); ++c)
+                    followed << list->valueOf(c);
+                check(followed == valuesOf(otherRow) && followed != expectedValues,
+                      QStringLiteral("fields list: the values follow the selected line (%1)").arg(followed.join(QStringLiteral(" | "))));
+            }
+            tab->view()->goToRow(1, NavKind::Other);
+            // Меню значения: показать только, скрыть, подсветить, скопировать, открыть в редакторе.
+            {
+                std::unique_ptr<QMenu> menu(list->createMenu(levelColumn));
+                QStringList names;
+                for (QAction* a : menu->actions())
+                    if (!a->isSeparator())
+                        names << a->objectName();
+                auto* showOnly = menu->findChild<QAction*>(QStringLiteral("fieldShowOnly"));
+                check(names == QStringList({QStringLiteral("fieldShowOnly"), QStringLiteral("fieldHide"),
+                                            QStringLiteral("fieldHighlight"), QStringLiteral("fieldCopy"),
+                                            QStringLiteral("fieldEdit")})
+                          && showOnly && showOnly->text().contains(QStringLiteral("Level")) && showOnly->text().contains(level),
+                      QStringLiteral("fields list: the menu of a value (%1)").arg(names.join(QStringLiteral(", "))));
+            }
+            // Сколько записей с этим уровнем — перебором.
+            int withLevel = 0;
+            for (int r = 0; r < allRows; ++r)
+                withLevel += valuesOf(r).value(levelColumn).contains(level, Qt::CaseInsensitive) ? 1 : 0;
+            auto* textDock = dock(win, "textFilterDockWidget");
+            FilterPanelWidget* panel = textDock ? textDock->findChild<FilterPanelWidget*>() : nullptr;
+            if (panel)
+                panel->setRuleSet(FilterRuleSet());
+            // Show Only: правило по полю Level в Text Filters, применено к вкладке.
+            list->requestValueAction(levelColumn, LogFieldsList::ValueAction::ShowOnly);
+            check(testdocs::settle(*model), QStringLiteral("fields list: the field filter settles"));
+            const FilterRuleSet applied = model->filterRules();
+            check(!applied.rules.isEmpty() && applied.rules.constLast().fieldName == QStringLiteral("Level")
+                      && applied.rules.constLast().text == level
+                      && applied.rules.constLast().action == FilterRule::Action::Include && panel
+                      && panel->ruleSet() == applied && textDock->isVisible(),
+                  QStringLiteral("fields list: Show Only adds a rule on the field to Text Filters"));
+            check(model->rowCount() == withLevel && withLevel > 0 && withLevel < allRows,
+                  QStringLiteral("fields list: Show Only keeps the lines with this value of the field (%1 of %2, %3 expected)")
+                      .arg(model->rowCount()).arg(allRows).arg(withLevel));
+            pressCommand(win, QStringLiteral("resetFilters"));
+            check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("fields list: Reset Filters"));
+            if (panel)
+                panel->setRuleSet(FilterRuleSet());
+            // Hide: обратное.
+            tab->view()->goToRow(1, NavKind::Other);
+            list->requestValueAction(levelColumn, LogFieldsList::ValueAction::Hide);
+            check(testdocs::settle(*model) && model->rowCount() == allRows - withLevel
+                      && model->filterRules().rules.constLast().action == FilterRule::Action::Exclude,
+                  QStringLiteral("fields list: Hide hides exactly these lines (%1 of %2)").arg(model->rowCount()).arg(allRows));
+            pressCommand(win, QStringLiteral("resetFilters"));
+            check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("fields list: Reset Filters after Hide"));
+            if (panel)
+                panel->setRuleSet(FilterRuleSet());
+            showDock(win, textDock, false);
+            // Copy — значение в буфере обмена.
+            tab->view()->goToRow(1, NavKind::Other);
+            list->requestValueAction(levelColumn, LogFieldsList::ValueAction::Copy);
+            check(QGuiApplication::clipboard()->text() == level, QStringLiteral("fields list: Copy Value"));
+            // Галочки — в режиме «Selected fields»; выбор колонок доходит до вкладки.
+            if (selected && whole) {
+                selected->click();
+                check(waitAllLoaded(win) && levelBox->isEnabled() && model->fieldDisplayFilterEnabled(),
+                      QStringLiteral("fields list: the boxes work when selected fields are shown"));
+                const int shownBefore = int(model->visibleFieldIndexes().size());
+                levelBox->click();
+                check(int(model->visibleFieldIndexes().size()) == shownBefore - 1
+                          && !model->visibleFieldIndexes().contains(levelColumn),
+                      QStringLiteral("fields list: a box hides its column in the log"));
+                levelBox->click();
+                // Значения видны и при показе выбранных полей.
+                check(list->valueOf(levelColumn) == level, QStringLiteral("fields list: the value stays with selected fields"));
+                whole->click();
+                check(waitAllLoaded(win) && !levelBox->isEnabled(), QStringLiteral("fields list: back to the whole line"));
+            }
+            // «Edit This Field…» — редактор схем с этим полем.
+            {
+                std::unique_ptr<QMenu> menu(list->createMenu(levelColumn));
+                if (auto* edit = menu->findChild<QAction*>(QStringLiteral("fieldEdit")))
+                    edit->trigger();
+                auto* editor = win.findChild<SchemaEditorWindow*>();
+                check(editor && editor->isVisible()
+                          && waitFor([&]() { return !editor->isComputing() && editor->selectedColumn() == levelColumn; }, 30000),
+                      QStringLiteral("fields list: Edit This Field opens the schema editor on the field (%1)")
+                          .arg(editor ? editor->selectedColumn() : -2));
+                if (editor) {
+                    editor->close();
+                    waitFor([&]() { return !editor->isComputing(); }, 30000);
+                }
+            }
+        }
+    }
     // Слова «block» в доке нет.
     QStringList blockWords;
     const auto noBlock = [&blockWords](const QString& where, const QString& text) {

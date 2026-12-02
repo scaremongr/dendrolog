@@ -319,6 +319,10 @@ set(DENDROLOG_APP_SOURCES
     src/schemalinepreview.cpp
     src/schemafieldcard.h
     src/schemafieldcard.cpp
+    # Список полей дока Log Fields (U-31): строка на поле — цвет, галочка,
+    # значение у выбранной строки, действия над значением.
+    src/logfieldslist.h
+    src/logfieldslist.cpp
     src/aiconsentdialog.h
     src/aiconsentdialog.cpp
 )
