@@ -527,6 +527,15 @@ void SchemaFieldCard::setEndOptions(const QVector<SchemaEdit::EndOption>& option
     updateGeometry();
 }
 
+bool SchemaFieldCard::focusName()
+{
+    if (m_page != m_card || m_field.column < 0)
+        return false;
+    m_name->setFocus(Qt::OtherFocusReason);
+    m_name->selectAll();
+    return true;
+}
+
 void SchemaFieldCard::setEndResults(const QVector<SchemaFit::Result>& fits)
 {
     if (!m_optionsReady)

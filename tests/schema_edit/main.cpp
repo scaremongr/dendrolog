@@ -2000,6 +2000,44 @@ void testGraphical(TimingApplication& app)
         w.undoStack()->undo();
     check(waitFor(settled), QStringLiteral("blocks: settled after the text between the fields"));
 
+    // --- Мелочи удобства (U-32): переименование с блока и отмена на виду --------------
+    {
+        auto* undoButton = w.findChild<QToolButton*>(QStringLiteral("undoBtn"));
+        auto* redoButton = w.findChild<QToolButton*>(QStringLiteral("redoBtn"));
+        check(undoButton && redoButton && undoButton->isVisible() && redoButton->isVisible(),
+              QStringLiteral("comfort: Undo and Redo buttons are in sight"));
+        // Двойной щелчок по блоку — имя поля в карточке, выделенным.
+        const QStringList columnsNow = LineTemplate(w.templateText()).columns();
+        QTest::mouseDClick(strip, Qt::LeftButton, Qt::NoModifier, strip->columnRect(1).center());
+        check(waitFor(settled) && w.selectedColumn() == 1 && nameEdit->hasFocus()
+                  && nameEdit->selectedText() == columnsNow.value(1) && !columnsNow.value(1).isEmpty(),
+              QStringLiteral("comfort: a double click on a block puts the name in the card under the keys (%1)")
+                  .arg(nameEdit->selectedText()));
+        const QString beforeRename = w.templateText();
+        QTest::keyClicks(nameEdit, QStringLiteral("Severity"));
+        QTest::keyClick(nameEdit, Qt::Key_Return);
+        check(waitFor(settled) && LineTemplate(w.templateText()).columns().value(1) == QStringLiteral("Severity"),
+              QStringLiteral("comfort: typing renames the field: ") + w.templateText());
+        // Кнопки отмены и повтора — те же шаги, что Ctrl+Z.
+        check(undoButton && undoButton->isEnabled() && undoButton->text().contains(QStringLiteral("Undo")),
+              QStringLiteral("comfort: the Undo button names the step: ") + (undoButton ? undoButton->text() : QString()));
+        if (undoButton && redoButton) {
+            undoButton->click();
+            check(w.templateText() == beforeRename && redoButton->isEnabled(), QStringLiteral("comfort: the Undo button undoes"));
+            redoButton->click();
+            check(LineTemplate(w.templateText()).columns().value(1) == QStringLiteral("Severity"),
+                  QStringLiteral("comfort: the Redo button redoes"));
+            undoButton->click();
+        }
+        // F2 на ряду блоков — то же переименование.
+        strip->setFocus();
+        w.selectColumn(0);
+        QTest::keyClick(strip, Qt::Key_F2);
+        check(nameEdit->hasFocus() && nameEdit->selectedText() == LineTemplate(w.templateText()).columns().value(0),
+              QStringLiteral("comfort: F2 on the row of blocks renames the selected field"));
+        check(waitFor(settled), QStringLiteral("comfort: settled"));
+    }
+
     // --- Карточка — ровно по своему содержимому -------------------------------------
     // После поля с длинным списком пунктов короткая страница (текст между
     // полями, разбиение) не наследует его высоту: иначе её содержимое

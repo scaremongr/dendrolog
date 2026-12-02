@@ -507,6 +507,18 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     editRow->addWidget(m_makeFieldButton);
     editRow->addWidget(m_otherVariantButton);
     editRow->addWidget(m_editLabel, 1);
+    // Отмена на виду (U-32): каждое действие редактора — шаг отмены, и не
+    // всякий знает про Ctrl+Z. Действия ставятся ниже, когда созданы.
+    m_undoButton = new QToolButton(right);
+    m_undoButton->setObjectName(QStringLiteral("undoBtn"));
+    m_undoButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_undoButton->setFocusPolicy(Qt::NoFocus);
+    m_redoButton = new QToolButton(right);
+    m_redoButton->setObjectName(QStringLiteral("redoBtn"));
+    m_redoButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_redoButton->setFocusPolicy(Qt::NoFocus);
+    editRow->addWidget(m_undoButton);
+    editRow->addWidget(m_redoButton);
     rightLayout->addLayout(editRow);
 
     // Покрытие файла и, по кнопке, строки, которые схема не приняла.
@@ -623,6 +635,10 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     redo->setShortcut(QKeySequence::Redo);
     addAction(undo);
     addAction(redo);
+    undo->setToolTip(tr("Undo the last change of the schema (Ctrl+Z)"));
+    redo->setToolTip(tr("Redo the undone change (Ctrl+Y)"));
+    m_undoButton->setDefaultAction(undo);
+    m_redoButton->setDefaultAction(redo);
     // Правка на строке: клавиатура (колонка — текущая ячейка таблицы).
     m_makeFieldAction = new QAction(tr("Make Field"), this);
     m_makeFieldAction->setObjectName(QStringLiteral("makeFieldAction"));
@@ -722,6 +738,11 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     connect(m_detectButton, &QPushButton::clicked, this, &SchemaEditorWindow::detectFields);
     connect(m_strip, &SchemaFieldStrip::columnActivated, this, &SchemaEditorWindow::selectColumn);
     connect(m_strip, &SchemaFieldStrip::pieceActivated, this, &SchemaEditorWindow::selectHiddenPiece);
+    // Двойной щелчок по блоку или F2 — имя поля в карточке, выделенным.
+    connect(m_strip, &SchemaFieldStrip::renameRequested, this, [this](int column) {
+        selectColumn(column);
+        m_card->focusName();
+    });
     connect(m_strip, &SchemaFieldStrip::menuRequested, this, [this](int column, const QPoint& globalPos) {
         QMenu* menu = columnMenu(column);
         menu->setAttribute(Qt::WA_DeleteOnClose);

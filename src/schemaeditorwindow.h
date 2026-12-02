@@ -489,6 +489,8 @@ private:
     SchemaLinePreview* m_preview = nullptr;
     SchemaFieldCard* m_card = nullptr;
     QScrollArea* m_cardScroll = nullptr;
+    QToolButton* m_undoButton = nullptr;
+    QToolButton* m_redoButton = nullptr;
     QSplitter* m_workSplitter = nullptr;
     /// Ширина панели карточки: по умолчанию или заданная пользователем
     /// (ручка сплиттера). Действующая — не уже нужного карточке (fitCardPane).

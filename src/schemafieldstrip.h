@@ -84,11 +84,14 @@ signals:
     void literalActivated(int piece);
     void addRequested();
     void menuRequested(int column, const QPoint& globalPos);
+    /// Двойной щелчок по блоку поля или F2 — переименовать (U-32).
+    void renameRequested(int column);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;

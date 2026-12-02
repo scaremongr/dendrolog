@@ -377,6 +377,18 @@ void SchemaFieldStrip::mousePressEvent(QMouseEvent* event)
     QWidget::mousePressEvent(event);
 }
 
+void SchemaFieldStrip::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    // Первый щелчок двойного уже выбрал блок; второй — «переименовать».
+    const int index = itemAt(event->pos());
+    if (event->button() == Qt::LeftButton && index >= 0 && index < m_items.size()
+        && m_items[index].type == Item::Type::Field && m_items[index].column >= 0) {
+        emit renameRequested(m_items[index].column);
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
 void SchemaFieldStrip::mouseMoveEvent(QMouseEvent* event)
 {
     const int hover = itemAt(event->pos());
@@ -415,6 +427,10 @@ void SchemaFieldStrip::keyPressEvent(QKeyEvent* event)
         activate(columns[next]);
         return;
     }
+    case Qt::Key_F2:
+        if (at >= 0)
+            emit renameRequested(m_current);
+        return;
     case Qt::Key_Home:
         if (!columns.isEmpty())
             activate(columns.first());

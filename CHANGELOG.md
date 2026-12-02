@@ -73,6 +73,9 @@ All notable changes to DendroLog are documented here. The format follows
     lines"). For a very big file the pass does not start by itself — the
     label says the numbers are from a sample, and **Check the Whole File**
     runs it once, with the progress in percent.
+  - **Undo** and **Redo** buttons under the lines name the step they undo;
+    double-click a block (or press `F2` on the row of blocks) to rename the
+    field.
   - The template text moved to a collapsed **Advanced** section (it opens by
     itself when the template has an error) together with a reminder of the
     syntax. The table of sample lines is the second view, **Table**; all the

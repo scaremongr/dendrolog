@@ -74,6 +74,8 @@ public:
 
     void setField(const Field& field);
     const Field& field() const { return m_field; }
+    /// Фокус в поле имени, имя выделено — «переименовать» (страница поля).
+    bool focusName();
     /// Подсказка, когда поле не выбрано.
     void setHint(const QString& text);
     /// Пункты «где кончается»; ready = false — считаются (прежние недоступны).
