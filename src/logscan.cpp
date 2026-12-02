@@ -4,8 +4,7 @@
 LogEntryMeta LogScanSnapshot::metaFor(const LogEntry& entry)
 {
     LogEntryMeta m;
-    m.timestampMs = entry.timestamp().isValid()
-        ? entry.timestamp().toMSecsSinceEpoch() : kNoTimestampMs;
+    m.timestampMs = entry.timestampMs();
     m.level = entry.level();
     m.logicalEntryId = entry.logicalEntryId();
     m.sourceFile = entry.sourceFile().get();

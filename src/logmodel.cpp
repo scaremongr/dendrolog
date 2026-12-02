@@ -828,8 +828,7 @@ FieldLookup LogModel::fieldLookupOf(const LogEntry& entry) const
     key.file = entry.sourceFile();
     key.line = entry.originalLineNumber();
     key.logicalEntryId = entry.logicalEntryId();
-    if (entry.timestamp().isValid())
-        key.timestampMs = entry.timestamp().toMSecsSinceEpoch();
+    key.timestampMs = entry.timestampMs();   // без mktime на отрисовке (S-31)
     return m_fieldSource->fieldsFor(key, entry.message());
 }
 

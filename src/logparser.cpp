@@ -219,6 +219,9 @@ void LogParser::parseFrom(const LogFilePtr& logFile, qint64 startOffset,
     int currentLogicalEntryId = context.currentLogicalEntryId;
     std::shared_ptr<const LogEntry> currentHead = context.currentHead;
     QDateTime currentLogicalEntryTimestamp = context.currentTimestamp;
+    // Тот же момент в мс (LogEntry::timestampMs, S-31): один раз на проход.
+    qint64 currentLogicalEntryMs = currentLogicalEntryTimestamp.isValid()
+        ? currentLogicalEntryTimestamp.toMSecsSinceEpoch() : kNoTimestampMs;
     LogLevel currentLogicalEntryLevel = context.currentLevel;
     int fileLineNumber = context.nextLineNumber - 1;
     int totalParsedEntries = 0;
@@ -346,9 +349,10 @@ void LogParser::parseFrom(const LogFilePtr& logFile, qint64 startOffset,
         if (cls.primary) {
             currentLogicalEntryId = logicalEntryIdCounter++;
             currentLogicalEntryTimestamp = lineTs;
+            currentLogicalEntryMs = cls.hasTs ? cls.tsMs : kNoTimestampMs;
             currentLogicalEntryLevel = lineLevel;
             currentEntry = std::make_shared<LogEntry>(currentLogicalEntryId, fileLineNumber,
-                currentLogicalEntryTimestamp, currentLogicalEntryLevel, line, logFile);
+                currentLogicalEntryTimestamp, currentLogicalEntryMs, currentLogicalEntryLevel, line, logFile);
             currentEntry->setFormatMatched(cls.matched);
             currentHead = currentEntry;
         } else if (currentLogicalEntryId < 0 || !currentHead) {
@@ -358,14 +362,15 @@ void LogParser::parseFrom(const LogFilePtr& logFile, qint64 startOffset,
             if (currentLogicalEntryId < 0) {
                 currentLogicalEntryId = logicalEntryIdCounter++;
                 currentLogicalEntryTimestamp = QDateTime();
+                currentLogicalEntryMs = kNoTimestampMs;
                 currentLogicalEntryLevel = LogLevel::Unknown;
             }
             currentEntry = std::make_shared<LogEntry>(currentLogicalEntryId, fileLineNumber,
-                currentLogicalEntryTimestamp, currentLogicalEntryLevel, line, logFile);
+                currentLogicalEntryTimestamp, currentLogicalEntryMs, currentLogicalEntryLevel, line, logFile);
             currentHead = currentEntry;
         } else {
             currentEntry = std::make_shared<LogEntry>(currentLogicalEntryId, fileLineNumber,
-                currentLogicalEntryTimestamp, currentLogicalEntryLevel, line, logFile);
+                currentLogicalEntryTimestamp, currentLogicalEntryMs, currentLogicalEntryLevel, line, logFile);
             currentEntry->setRecordHead(currentHead);
         }
         if (!lineAnsi.isEmpty())

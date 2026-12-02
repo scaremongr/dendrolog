@@ -68,9 +68,14 @@ public:
                     Stop* stop = nullptr) const override
     {
         m_gate->calls.fetch_add(1);
+        // Вызов на GUI-потоке — нарушение инварианта 12: он считается и у
+        // шлагбаума НЕ встаёт (S-31). Иначе тест повис бы до таймаута CTest,
+        // так и не дойдя до проверки guiCalls == 0, — дефект называет
+        // счётчик, а не время.
         if (QThread::currentThread() == QCoreApplication::instance()->thread())
             m_gate->guiCalls.fetch_add(1);
-        m_gate->pass();
+        else
+            m_gate->pass();
         return m_inner.extract(line, out, upTo, stop);
     }
     MatchReport explain(QStringView line) const override { return m_inner.explain(line); }

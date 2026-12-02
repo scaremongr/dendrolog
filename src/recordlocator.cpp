@@ -23,8 +23,7 @@ RecordKey keyOfEntry(const LogEntry& e)
     key.file = e.sourceFile();
     key.line = e.originalLineNumber();
     key.logicalEntryId = e.logicalEntryId();
-    if (e.timestamp().isValid())
-        key.timestampMs = e.timestamp().toMSecsSinceEpoch();
+    key.timestampMs = e.timestampMs();
     return key;
 }
 

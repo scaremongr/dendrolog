@@ -687,9 +687,9 @@ bool entryLessKey(const std::shared_ptr<LogEntry>& entry, const RecordKey& key)
     const LogEntry& e = *entry;
 
     // 1. Время логической записи; без метки — в конец.
-    const bool entryTs = e.timestamp().isValid();
+    const bool entryTs = hasTimestampMs(e.timestampMs());
     if (entryTs && key.hasTimestamp()) {
-        const qint64 ms = e.timestamp().toMSecsSinceEpoch();
+        const qint64 ms = e.timestampMs();
         if (ms != key.timestampMs)
             return ms < key.timestampMs;
     } else if (entryTs) {
@@ -722,9 +722,7 @@ bool entryMatchesKey(const LogEntry& e, const RecordKey& key)
     if (e.sourceFile() != key.file || e.originalLineNumber() != key.line
         || e.logicalEntryId() != key.logicalEntryId)
         return false;
-    const qint64 ms = e.timestamp().isValid() ? e.timestamp().toMSecsSinceEpoch()
-                                              : RecordKey::kNoTimestamp;
-    return ms == key.timestampMs;
+    return e.timestampMs() == key.timestampMs;
 }
 
 } // namespace
@@ -763,8 +761,7 @@ RecordKey ResidentLogStore::keyAt(int visibleRow) const
     key.file = e->sourceFile();
     key.line = e->originalLineNumber();
     key.logicalEntryId = e->logicalEntryId();
-    if (e->timestamp().isValid())
-        key.timestampMs = e->timestamp().toMSecsSinceEpoch();
+    key.timestampMs = e->timestampMs();
     return key;
 }
 

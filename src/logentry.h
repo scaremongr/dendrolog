@@ -39,13 +39,22 @@ constexpr bool hasTimestampMs(qint64 ms) { return ms != kNoTimestampMs; }
 // текста с диска по требованию), не ломая потребителей.
 class LogEntry {
 public:
-    LogEntry(int lId, int lineNum, const QDateTime &ts, LogLevel lvl, const QString &msg, LogFilePtr sFile)
+    // Момент метки в мс epoch известен загрузчику (классификатор считает
+    // его сразу) — его и передавать: tsMs == kNoTimestampMs ⇔ !ts.isValid().
+    LogEntry(int lId, int lineNum, const QDateTime &ts, qint64 tsMs, LogLevel lvl,
+             const QString &msg, LogFilePtr sFile)
         : m_logicalEntryId(lId)
         , m_originalLineNumber(lineNum)
         , m_timestamp(ts)
+        , m_timestampMs(ts.isValid() ? tsMs : kNoTimestampMs)
         , m_level(lvl)
         , m_message(msg)
         , m_sourceFile(sFile)
+    {}
+    // Для тестов и редких мест без готового момента: момент — из QDateTime.
+    LogEntry(int lId, int lineNum, const QDateTime &ts, LogLevel lvl, const QString &msg, LogFilePtr sFile)
+        : LogEntry(lId, lineNum, ts, ts.isValid() ? ts.toMSecsSinceEpoch() : kNoTimestampMs,
+                   lvl, msg, sFile)
     {}
 
     // ID логической записи (группирует многострочные сообщения)
@@ -54,6 +63,13 @@ public:
     int originalLineNumber() const { return m_originalLineNumber; }
     // Время записи (первой строки логической записи)
     const QDateTime& timestamp() const { return m_timestamp; }
+    // Тот же момент в мс epoch; метки нет — kNoTimestampMs (S-31). Брать его,
+    // а не timestamp().toMSecsSinceEpoch(): у местного времени QDateTime в
+    // короткой форме смещение не хранится, и каждое преобразование — mktime
+    // под ГЛОБАЛЬНЫМ мьютексом Qt (qMkTime). Воркер снапшота, гоняющий его по
+    // всем записям, и GUI-поток, считающий ключ строки на отрисовке, стояли
+    // друг за другом на этом мьютексе; под нагрузкой — десятки мс на событие.
+    qint64 timestampMs() const { return m_timestampMs; }
     // Уровень логирования (первой строки логической записи)
     LogLevel level() const { return m_level; }
     // Текст этой конкретной строки
@@ -97,13 +113,17 @@ public:
 
     bool operator<(const LogEntry& other) const {
         // 1. Сравнение по времени логической записи
-        if (m_timestamp.isValid() && other.m_timestamp.isValid()) {
-            if (m_timestamp != other.m_timestamp) {
-                return m_timestamp < other.m_timestamp;
+        // Моменты в мс — то же, что сравнение QDateTime (по моменту), без
+        // mktime на каждое сравнение (timestampMs, S-31).
+        const bool ts = hasTimestampMs(m_timestampMs);
+        const bool otherTs = hasTimestampMs(other.m_timestampMs);
+        if (ts && otherTs) {
+            if (m_timestampMs != other.m_timestampMs) {
+                return m_timestampMs < other.m_timestampMs;
             }
-        } else if (m_timestamp.isValid()) { // this валиден, other нет
+        } else if (ts) { // this валиден, other нет
             return true;
-        } else if (other.m_timestamp.isValid()) { // other валиден, this нет
+        } else if (otherTs) { // other валиден, this нет
             return false;
         }
         // Временные метки "равны" (или обе невалидны)
@@ -138,6 +158,7 @@ private:
     int m_logicalEntryId;
     int m_originalLineNumber;
     QDateTime m_timestamp;
+    qint64 m_timestampMs;
     LogLevel m_level;
     bool m_formatMatched = false;   // встаёт в выравнивание после m_level
     QString m_message;

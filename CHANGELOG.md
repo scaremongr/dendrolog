@@ -83,6 +83,12 @@ All notable changes to DendroLog are documented here. The format follows
   - In the list of schemas the share of lines is shown only for schemas that
     read the log of the tab.
 
+### Fixed
+- A tab of a smaller log (read into memory) no longer stutters while
+  scrolling on a busy machine: drawing the lines and recounting the marks on
+  the scroll bar waited for each other on a lock taken by every conversion
+  of a line's time, now the time is kept ready with the line.
+
 ## [0.7.0] — 2026-11-27
 
 **A log splits into fields without setting anything up.** JSON Lines and

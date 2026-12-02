@@ -743,7 +743,7 @@ std::shared_ptr<LogEntry> IndexedLogStore::materializeEntry(RowRef ref) const
                                               index.lineStartOffset(line),
                                               index.lineByteLength(line));
     // Полей в записи нет (F-17, шаг 3): их даёт FieldSource модели.
-    auto entry = std::make_shared<LogEntry>(int(logical), int(line + 1), ts,
+    auto entry = std::make_shared<LogEntry>(int(logical), int(line + 1), ts, ms,
                                             index.level(line), text, f.logFile);
     entry->setFormatMatched(!index.isPlainTextLine(line)); // isPlainText — как у индекса
     return entry;
