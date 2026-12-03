@@ -149,6 +149,10 @@ All notable changes to DendroLog are documented here. The format follows
   the tab, the selected line stays selected even when it is a continuation of
   a multi-line record (it used to jump to the first line of its record), and
   it stays at its place on the screen instead of moving to the centre.
+- In a merged tab of a large (indexed) log, choosing another line format for
+  one file (re-reading only it) no longer moves the selected line of another
+  file off the screen: lines inserted above the screen keep the selected line
+  — or the top line — at its place.
 - The Find a Schema window no longer hangs on a variant whose fields are slow
   to compute (a template with a regular expression): its sample table and the
   reasons of the lines that did not match are computed in the background, and

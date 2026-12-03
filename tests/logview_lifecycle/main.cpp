@@ -2739,12 +2739,11 @@ static void checkFileFormats(const QDir& dir, const QString& name, const QString
         CHECK(cur.isValid() && model.keyAt(cur.row()).line == currentLine
                   && LogViewWidget::samePath(model.keyAt(cur.row()).file->filePath, regexPath),
               what + ": the current line is kept");
-        // Место на экране у слитой индексной вкладки после переиндексации
-        // соседнего файла в Plain не держится (строка уходит ниже экрана;
-        // обратно в JSON — возвращается): задача S-30 в docs/roadmap.md.
-        if (!model.isIndexedBackend())
-            CHECK(cur.isValid() && view.visualRect(cur).top() == top,
-                  what + ": the current row stays at its place on screen");
+        // Место на экране — и у слитой индексной вкладки, где строки
+        // перечитанного соседнего файла приходят порциями вставок и reset
+        // (S-30).
+        CHECK(cur.isValid() && view.visualRect(cur).top() == top,
+              what + ": the current row stays at its place on screen");
         QVector<qint64> marked;
         for (int row : tab.bookmarks().visibleRows())
             marked << model.keyAt(row).line;
@@ -2760,8 +2759,7 @@ static void checkFileFormats(const QDir& dir, const QString& name, const QString
         const QModelIndex cur = view.currentIndex();
         CHECK(cur.isValid() && model.keyAt(cur.row()).line == currentLine,
               what + ": the current line is kept");
-        if (!model.isIndexedBackend())
-            CHECK(view.visualRect(cur).top() == top, what + ": the current row stays at its place on screen");
+        CHECK(view.visualRect(cur).top() == top, what + ": the current row stays at its place on screen");
         CHECK(schemaRows(model) == freshMerged(paths, tabSettings,
                                                {{keyedPath, userFormat(LineFormat::Kind::Json)}}, what),
               what + ": rows equal a tab opened with these formats");

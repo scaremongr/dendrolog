@@ -927,6 +927,25 @@ private:
     // Номер reset модели: отложенное восстановление reset-а, за которым
     // пришёл следующий, не срабатывает (его номера строк устарели).
     quint64 m_resetGeneration = 0;
+    // Цель отложенного восстановления reset-а, пока оно не сработало:
+    // вставки и удаления строк сдвигают её номера (S-30).
+    struct ResetRestore {
+        bool active = false;
+        int centerRow = -1;
+        int viewportRow = -1;
+    };
+    ResetRestore m_resetRestore;
+    // Вставка строк выше экрана (слитая вкладка: строки перечитанного
+    // соседнего файла, S-30) не сдвигает вид: выбранная строка на экране —
+    // иначе верхняя строка — остаётся на своём месте. Снимается в
+    // rowsAboutToBeInserted, ставится после вставки.
+    struct InsertAnchor {
+        int row = -1;
+        int offset = 0;   // верх строки от верха экрана
+    };
+    InsertAnchor m_insertAnchor;
+    void captureInsertAnchor();
+    void keepInsertAnchor(int first, int count);
     // Поля пришли из фона при неготовых высотах (F-17, шаг 6): куда вернуть
     // вид после отложенного пересчёта (m_heightUpdateTimer).
     struct FieldsAnchor {
