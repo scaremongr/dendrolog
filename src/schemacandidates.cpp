@@ -22,7 +22,9 @@ SchemaCandidates::SchemaCandidates(QObject* parent)
     , m_resetTimer(new QTimer(this))
     , m_client(new AiSchemaClient(this))
     , m_checkWatcher(new QFutureWatcher<AiCheck>(this))
+    , m_tableWatcher(new QFutureWatcher<TableOutput>(this))
 {
+    connect(m_tableWatcher, &QFutureWatcher<TableOutput>::finished, this, &SchemaCandidates::onTableComputed);
     connect(m_watcher, &QFutureWatcher<Output>::finished, this, &SchemaCandidates::onComputed);
     connect(m_checkWatcher, &QFutureWatcher<AiCheck>::finished, this, &SchemaCandidates::onAiChecked);
     connect(m_client, &AiSchemaClient::finished, this, &SchemaCandidates::onAiFinished);
@@ -37,17 +39,22 @@ SchemaCandidates::~SchemaCandidates()
         m_cancel->store(true, std::memory_order_relaxed);
     if (m_checkCancel)
         m_checkCancel->store(true, std::memory_order_relaxed);
+    if (m_tableCancel)
+        m_tableCancel->store(true, std::memory_order_relaxed);
     m_watcher->waitForFinished();
     m_checkWatcher->waitForFinished();
+    m_tableWatcher->waitForFinished();
 }
 
-void SchemaCandidates::setCatalogue(const SchemaStore::SchemaList& catalogue)
+void SchemaCandidates::setCatalogue(const SchemaStore::SchemaList& catalogue,
+                                    const QVector<FieldExtractorPtr>& extractors)
 {
     m_catalogue = catalogue;
     m_catalogueExtractors.clear();
     m_catalogueExtractors.reserve(catalogue.size());
-    for (const SchemaStore::SchemaEntry& entry : catalogue)
-        m_catalogueExtractors.append(FieldLayout::extractorFor(entry.schema));
+    for (int i = 0; i < catalogue.size(); ++i)
+        m_catalogueExtractors.append(i < extractors.size() ? extractors[i]
+                                                           : FieldLayout::extractorFor(catalogue[i].schema));
 }
 
 void SchemaCandidates::setSource(LogModel* model, const LogFile* file)
@@ -69,7 +76,7 @@ bool SchemaCandidates::isComputing() const
 {
     // Не m_watcher->isRunning(): тот гаснет с концом воркера, когда finished
     // ещё в очереди GUI-потока и варианты прежние.
-    return m_running || m_resetTimer->isActive();
+    return m_running || m_resetTimer->isActive() || m_tableRunning;
 }
 
 void SchemaCandidates::recompute()
@@ -134,6 +141,7 @@ void SchemaCandidates::onComputed()
 
 void SchemaCandidates::rebuildVariants()
 {
+    dropTable();
     m_variants.clear();
     int shown = 0;
     for (const SchemaFit::Ranked& ranked : std::as_const(m_ranked)) {
@@ -186,16 +194,17 @@ QStringList SchemaCandidates::columns(int variant) const
     return m_variants[variant].extractor->fields();
 }
 
-QVector<SchemaCandidates::Row> SchemaCandidates::sampleRows(int variant, int maxRows) const
+QVector<SchemaCandidates::Row> SchemaCandidates::computeRows(const FieldExtractor& extractor,
+                                                             const QVector<SchemaFit::Sample>& samples,
+                                                             int maxRows, const std::atomic_bool* cancel)
 {
     QVector<Row> rows;
-    if (variant < 0 || variant >= m_variants.size() || !m_variants[variant].extractor)
-        return rows;
-    const FieldExtractor& extractor = *m_variants[variant].extractor;
-    const SchemaFit::Corpus corpus = SchemaFit::corpus(m_samples);
+    const SchemaFit::Corpus corpus = SchemaFit::corpus(samples);
     const int columns = int(extractor.fields().size());
     LogEntryFields fields;
     for (int i = 0; i < corpus.samples.size() && rows.size() < maxRows; ++i) {
+        if (cancel && cancel->load(std::memory_order_relaxed))
+            break;
         if (!corpus.nonEmpty.value(i) || (corpus.candidateCount > 0 && !corpus.candidate.value(i)))
             continue;
         const QString& text = corpus.samples[i].text;
@@ -213,21 +222,96 @@ QVector<SchemaCandidates::Row> SchemaCandidates::sampleRows(int variant, int max
     return rows;
 }
 
-QVector<SchemaCandidates::MissRow> SchemaCandidates::misses(int variant) const
+QVector<SchemaCandidates::MissRow> SchemaCandidates::computeMisses(const FieldExtractor& extractor,
+                                                                   const QVector<SchemaFit::Miss>& misses,
+                                                                   const std::atomic_bool* cancel)
 {
     QVector<MissRow> rows;
-    if (variant < 0 || variant >= m_variants.size() || !m_variants[variant].extractor)
-        return rows;
-    const Variant& v = m_variants[variant];
-    for (const SchemaFit::Miss& miss : v.fit.misses) {
+    for (const SchemaFit::Miss& miss : misses) {
+        if (cancel && cancel->load(std::memory_order_relaxed))
+            break;
         MissRow row;
         row.line = miss.line;
         row.text = miss.text;
         row.partial = miss.partial;
-        row.reason = reasonText(v.extractor->explain(miss.text));
+        row.reason = reasonText(extractor.explain(miss.text));
         rows.append(row);
     }
     return rows;
+}
+
+void SchemaCandidates::dropTable()
+{
+    if (m_tableCancel)
+        m_tableCancel->store(true, std::memory_order_relaxed);
+    ++m_tableGeneration;
+    m_tableVariant = -1;
+    m_tableReady = false;
+    m_tableRows.clear();
+    m_tableMisses.clear();
+    // m_tableRunning гаснет с доставкой finished отменённого задания.
+}
+
+void SchemaCandidates::requestTable(int variant)
+{
+    if (variant < 0 || variant >= m_variants.size() || !m_variants[variant].extractor) {
+        if (m_tableVariant != -1 || m_tableReady) {
+            dropTable();
+            emit tableChanged();
+        }
+        return;
+    }
+    if (variant == m_tableVariant && (m_tableReady || m_tableRunning))
+        return;
+    const bool wasRunning = m_tableRunning;
+    dropTable();
+    m_tableVariant = variant;
+    const Variant& v = m_variants[variant];
+    if (v.extractor->cost() != FieldExtractor::Cost::Background) {
+        // Inline — сразу, как прежде: окно показывает таблицу без задержки.
+        m_tableRows = computeRows(*v.extractor, m_samples, kTableRows, nullptr);
+        m_tableMisses = computeMisses(*v.extractor, v.fit.misses, nullptr);
+        m_tableReady = true;
+        emit tableChanged();
+        return;
+    }
+    // Background — только в воркере (инвариант 12): извлекатель и строки —
+    // значением, итог по поколению.
+    auto flag = std::make_shared<std::atomic_bool>(false);
+    m_tableCancel = flag;
+    const int generation = m_tableGeneration;
+    const FieldExtractorPtr extractor = v.extractor;
+    const QVector<SchemaFit::Sample> samples = m_samples;
+    const QVector<SchemaFit::Miss> misses = v.fit.misses;
+    m_tableRunning = true;
+    m_tableWatcher->setFuture(QtConcurrent::run([extractor, samples, misses, flag, generation]() {
+        TableOutput out;
+        out.generation = generation;
+        out.rows = computeRows(*extractor, samples, kTableRows, flag.get());
+        out.misses = computeMisses(*extractor, misses, flag.get());
+        return out;
+    }));
+    emit tableChanged();
+    if (!wasRunning)
+        emit computingChanged();
+}
+
+void SchemaCandidates::onTableComputed()
+{
+    // finished прежнего задания, доставленный после setFuture нового: итог
+    // нового ещё не готов (result() ждал бы воркер на GUI-потоке) — ждать
+    // его собственного finished.
+    if (!m_tableWatcher->future().isFinished())
+        return;
+    const TableOutput out = m_tableWatcher->result();
+    m_tableRunning = false;
+    if (out.generation == m_tableGeneration && m_tableVariant >= 0) {
+        m_tableRows = out.rows;
+        m_tableMisses = out.misses;
+        m_tableReady = true;
+        emit tableChanged();
+    }
+    emit computingChanged();
 }
 
 QString SchemaCandidates::reasonText(const MatchReport& report, bool addValueHint)

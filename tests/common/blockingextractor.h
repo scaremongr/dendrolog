@@ -31,6 +31,7 @@ struct Gate {
     bool open = true;
     std::atomic<qint64> calls{0};       // вызовов extract всего
     std::atomic<qint64> guiCalls{0};    // из них на GUI-потоке (обязано быть 0)
+    std::atomic<qint64> guiExplains{0}; // explain на GUI-потоке (обязано быть 0, S-27)
     std::atomic<int> waiting{0};        // стоят у закрытого шлагбаума сейчас
 
     void close()
@@ -78,7 +79,14 @@ public:
             m_gate->pass();
         return m_inner.extract(line, out, upTo, stop);
     }
-    MatchReport explain(QStringView line) const override { return m_inner.explain(line); }
+    MatchReport explain(QStringView line) const override
+    {
+        // explain медленного извлекателя тоже только в воркере (S-27); у
+        // шлагбаума не встаёт — шлагбаум считает разбор строк.
+        if (QThread::currentThread() == QCoreApplication::instance()->thread())
+            m_gate->guiExplains.fetch_add(1);
+        return m_inner.explain(line);
+    }
 
 private:
     TemplateExtractor m_inner;

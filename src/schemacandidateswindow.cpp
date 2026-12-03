@@ -178,6 +178,10 @@ SchemaCandidatesWindow::SchemaCandidatesWindow(FieldSchemaController* schemas, Q
     connect(m_askAi, &QPushButton::clicked, this, &SchemaCandidatesWindow::onAskAi);
     connect(m_list, &QListWidget::currentRowChanged, this, &SchemaCandidatesWindow::showVariant);
     connect(m_candidates, &SchemaCandidates::variantsChanged, this, &SchemaCandidatesWindow::rebuildList);
+    connect(m_candidates, &SchemaCandidates::tableChanged, this, [this]() {
+        if (!m_inShowVariant)
+            fillTable();
+    });
     connect(m_candidates, &SchemaCandidates::computingChanged, this, [this]() {
         m_status->setText(m_candidates->statusText());
     });
@@ -324,6 +328,9 @@ void SchemaCandidatesWindow::showVariant()
         m_missesLabel->setText(tr("Did not match"));
         m_use->setEnabled(false);
         m_save->setEnabled(false);
+        m_inShowVariant = true;
+        m_candidates->requestTable(-1);
+        m_inShowVariant = false;
         return;
     }
     const SchemaCandidates::Variant& variant = variants[v];
@@ -349,9 +356,36 @@ void SchemaCandidatesWindow::showVariant()
             header += QStringLiteral(" (%1)").arg(variant.fit.distinctText(c));
         headers << header;
     }
-    const QVector<SchemaCandidates::Row> rows = m_candidates->sampleRows(v);
     m_samples->setColumnCount(int(headers.size()));
     m_samples->setHorizontalHeaderLabels(headers);
+
+    const bool catalogue = variant.source == SchemaCandidates::Variant::Source::Catalogue;
+    m_use->setEnabled(m_view && m_schemas && (catalogue || !variant.templateText.isEmpty()));
+    m_use->setToolTip(tr("Use this schema in the tab the window was opened for (the file is not read again)"));
+    m_save->setEnabled(!catalogue && !variant.templateText.isEmpty());
+
+    // Таблица образцов и промахи: у медленного извлекателя — в пуле (S-27),
+    // до итога — «Computing…»; у обычного — сразу.
+    m_inShowVariant = true;
+    m_candidates->requestTable(v);
+    m_inShowVariant = false;
+    fillTable();
+}
+
+void SchemaCandidatesWindow::fillTable()
+{
+    const int v = currentVariant();
+    const auto& variants = m_candidates->variants();
+    if (v < 0 || v >= variants.size())
+        return;
+    const SchemaCandidates::Variant& variant = variants[v];
+    m_samples->setRowCount(0);
+    m_misses->setRowCount(0);
+    if (m_candidates->tableVariant() != v || !m_candidates->tableReady()) {
+        m_missesLabel->setText(tr("Computing the fields of the sample lines…"));
+        return;
+    }
+    const QVector<SchemaCandidates::Row>& rows = m_candidates->tableRows();
     m_samples->setRowCount(int(rows.size()));
     for (int r = 0; r < rows.size(); ++r) {
         m_samples->setItem(r, 0, new QTableWidgetItem(QString::number(rows[r].line)));
@@ -365,7 +399,7 @@ void SchemaCandidatesWindow::showVariant()
     for (int c = 0; c < m_samples->columnCount(); ++c)
         m_samples->setColumnWidth(c, qMin(m_samples->columnWidth(c), 320));
 
-    const QVector<SchemaCandidates::MissRow> misses = m_candidates->misses(v);
+    const QVector<SchemaCandidates::MissRow>& misses = m_candidates->tableMisses();
     m_missesLabel->setText(variant.fit.missed + variant.fit.partial > 0
                                ? tr("Did not match or matched partly (%1 shown)").arg(misses.size())
                                : tr("Every checked record line matched"));
@@ -378,11 +412,6 @@ void SchemaCandidatesWindow::showVariant()
     m_misses->resizeColumnToContents(0);
     m_misses->resizeColumnToContents(1);
     m_misses->setColumnWidth(1, qMin(m_misses->columnWidth(1), 360));
-
-    const bool catalogue = variant.source == SchemaCandidates::Variant::Source::Catalogue;
-    m_use->setEnabled(m_view && m_schemas && (catalogue || !variant.templateText.isEmpty()));
-    m_use->setToolTip(tr("Use this schema in the tab the window was opened for (the file is not read again)"));
-    m_save->setEnabled(!catalogue && !variant.templateText.isEmpty());
 }
 
 void SchemaCandidatesWindow::updateAiControls()

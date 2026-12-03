@@ -137,6 +137,11 @@ All notable changes to DendroLog are documented here. The format follows
     read the log of the tab.
 
 ### Fixed
+- The Find a Schema window no longer hangs on a variant whose fields are slow
+  to compute (a template with a regular expression): its sample table and the
+  reasons of the lines that did not match are computed in the background, and
+  the table says “Computing the fields of the sample lines…” until they are
+  ready.
 - The colours and the legend order of the files in a merged tab no longer
   change from one run to the next: a file takes its colour and place when it
   is added to the tab (in the order the files were added, a compressed file
