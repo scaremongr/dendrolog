@@ -34,6 +34,15 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Changed
 
+- **The file legend of a tab with dozens of files stays small** (U-58).
+  With 50 files the legend above the log used to grow to a dozen rows and
+  take most of the window. Now it never takes more than two rows: the files
+  that do not fit are behind a **+38 more ▾** chip (it also says how many of
+  them the file filter hides: *+38 more · 3 hidden*). Click it for a list of
+  all files with a name filter; a click in the list hides or shows a file
+  (`Ctrl`+click — only that file) and the list stays open; **Show All
+  Files** removes the file filter. Appended lines do not move the chips.
+
 - **The file label in a line is quiet** (U-54). In a tab of several files the
   name of the line's file is no longer a solid block of the file's colour with
   white text on every line: it is written in the file's colour on a light tint

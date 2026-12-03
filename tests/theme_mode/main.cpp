@@ -981,6 +981,40 @@ static void checkOpenPanels(const QDir& dir)
             legend->setModel(doc->model.get());
             return legend;
         });
+        // Десятки файлов (U-58): чип «+N more ▾» (со скрытым файлом среди
+        // не показанных) и список всех файлов — после смены темы как
+        // созданные в новой.
+        {
+            QStringList many;
+            for (int f = 0; f < 30; ++f)
+                many << testdocs::writeFile(dir, QStringLiteral("many-%1.log").arg(f, 2, 10, QLatin1Char('0')),
+                                            "2026-03-05 10:01:" + QByteArray::number(10 + f) + ".000 [w] INFO - m\n");
+            auto manyDoc = std::make_shared<testdocs::Document>(testdocs::buildResident(many, testdocs::buildSchema()));
+            CHECK(manyDoc->errors.isEmpty(), "many files fixture loads");
+            manyDoc->model->setHiddenFiles({many.last(), many[1]});
+            checkRepaintsOnThemeChange("File legend, +N more", [manyDoc]() -> std::unique_ptr<QWidget> {
+                auto legend = std::make_unique<FileLegend>();
+                legend->setModel(manyDoc->model.get());
+                return legend;
+            });
+            {
+                FileLegend probe;
+                probe.setModel(manyDoc->model.get());
+                probe.setAttribute(Qt::WA_ShowWithoutActivating);
+                probe.resize(520, 60);
+                probe.show();
+                testdocs::pump(20);
+                CHECK(probe.overflowCount() > 0 && probe.overflowText().contains(QStringLiteral("hidden")),
+                      QStringLiteral("legend at 520 px overflows: '%1'").arg(probe.overflowText()));
+            }
+            auto owner = std::make_shared<FileLegend>();
+            owner->setModel(manyDoc->model.get());
+            checkRepaintsOnThemeChange("File list popup", [owner]() -> std::unique_ptr<QWidget> {
+                auto popup = std::make_unique<FileListPopup>(owner.get());
+                popup->refresh();
+                return popup;
+            });
+        }
         // Док Patterns (F-15): шаблоны посчитаны; столбики «Over time» и цвет
         // уровня — из палитры и темы при отрисовке. Время сбора в подписи у
         // двух панелей разное — подпись в сравнение не идёт.

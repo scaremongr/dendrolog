@@ -56,6 +56,9 @@
 #include <QClipboard>
 #include <QElapsedTimer>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListView>
+#include <QPushButton>
 #include <QMenu>
 #include <QRandomGenerator>
 #include <QSettings>
@@ -877,6 +880,10 @@ static void checkMergedTab(const QDir& dir, bool indexed, int fontSize = 0)
     // Легенда: порядок добавления, цвета полос = цвета чипов.
     FileLegend* legend = tab.fileLegend();
     CHECK(legend->isVisible() && legend->chipCount() == 2, label + ": legend shows two chips");
+    // Два файла — вид прежний (U-58): оба чипа, переполнения нет.
+    CHECK(legend->shownChipCount() == 2 && legend->overflowCount() == 0 && legend->overflowRect().isEmpty()
+              && legend->overflowText().isEmpty() && !legend->chipRect(1).isEmpty(),
+          QStringLiteral("%1: two files — both chips, no +N more").arg(label));
     CHECK(legend->chipFile(0) && legend->chipFile(0)->filePath == a && legend->chipFile(1)->filePath == b,
           label + ": chips in the order files were added");
     checkLegendCounts(tab, label + " loaded");
@@ -2015,6 +2022,190 @@ static void checkOccurrences(const QDir& dir, bool indexed)
     settings.setIndexedThresholdMB(512);
 }
 
+// ---------------------------------------------------------------------------
+// Легенда при десятках файлов (U-58): не выше двух рядов чипов на любой
+// ширине; не поместившиеся файлы — чип «+N more ▾», скрытые среди них
+// названы на нём; щелчок — список всех файлов с фильтром по имени, где
+// щелчок по строке — то же, что по чипу, и список остаётся открытым.
+// ---------------------------------------------------------------------------
+static void checkLegendOverflow(const QDir& dir)
+{
+    section("legend with fifty files: two rows and +N more");
+    AppSettings& settings = AppSettings::instance();
+    settings.setIndexedThresholdMB(512);
+    settings.setFileLabelMode(FileLabelMode::Name);
+    const bool rememberBefore = settings.rememberFileState();
+    settings.setRememberFileState(false);
+    const auto restore = qScopeGuard([&] { settings.setRememberFileState(rememberBefore); });
+
+    const QStringList kinds = {QStringLiteral("api"), QStringLiteral("worker-alpha"), QStringLiteral("db"),
+                               QStringLiteral("gateway-service"), QStringLiteral("auth")};
+    constexpr int kFiles = 50;
+    QStringList paths;
+    for (int i = 0; i < kFiles; ++i)
+        paths << testdocs::writeFile(dir, QStringLiteral("ov-%1-%2.log").arg(kinds[i % kinds.size()])
+                                              .arg(i, 2, 10, QLatin1Char('0')),
+                                     numberedLines(i * 7, 4));
+    LogViewWidget tab;
+    tab.setParserPattern(testdocs::buildSchema());
+    tab.resize(1200, 700);
+    tab.show();
+    for (const QString& p : paths)
+        tab.addLogFile(p);
+    CHECK(settledTab(tab) && tab.model()->rowCount() == kFiles * 4,
+          QStringLiteral("overflow: %1 files load (%2 rows)").arg(kFiles).arg(tab.model()->rowCount()));
+    LogModel& model = *tab.model();
+    FileLegend* legend = tab.fileLegend();
+    CHECK(legend->isVisible() && legend->chipCount() == kFiles,
+          QStringLiteral("overflow: a chip per file (%1)").arg(legend->chipCount()));
+
+    const auto settleWidth = [&](int w) {
+        tab.resize(w, 700);
+        return testdocs::waitFor([&] {
+            return legend->width() > 0 && legend->width() <= w && legend->width() >= w - 40
+                && legend->height() == legend->heightForWidth(legend->width());
+        }, 5000);
+    };
+    // Чипы и чип переполнения: первые по порядку, не перекрываются, не
+    // вылезают, не больше двух рядов.
+    const auto checkGeometry = [&](const QString& what) {
+        const int shown = legend->shownChipCount();
+        const int chipH = legend->chipRect(0).height();
+        QVector<QRect> rects;
+        QSet<int> rows;
+        bool firstOnly = true;
+        for (int i = 0; i < legend->chipCount(); ++i) {
+            const QRect r = legend->chipRect(i);
+            firstOnly = firstOnly && (i < shown) == !r.isEmpty();
+            if (!r.isEmpty()) {
+                rects << r;
+                rows.insert(r.top());
+            }
+        }
+        const QRect more = legend->overflowRect();
+        if (!more.isEmpty()) {
+            rects << more;
+            rows.insert(more.top());
+        }
+        bool inside = true, apart = true;
+        for (int i = 0; i < rects.size(); ++i) {
+            inside = inside && legend->rect().contains(rects[i]);
+            for (int j = i + 1; j < rects.size(); ++j)
+                apart = apart && !rects[i].intersects(rects[j]);
+        }
+        CHECK(chipH > 0 && rows.size() <= 2 && legend->height() <= 2 * chipH + 4 * 3,
+              QStringLiteral("%1: legend %2 px high, %3 row(s) of %4 px chips (width %5)")
+                  .arg(what).arg(legend->height()).arg(rows.size()).arg(chipH).arg(legend->width()));
+        CHECK(firstOnly && shown > 0 && inside && apart,
+              QStringLiteral("%1: %2 first chips shown, inside %3, apart %4").arg(what).arg(shown).arg(inside).arg(apart));
+        CHECK((shown < legend->chipCount()) == !more.isEmpty()
+                  && legend->overflowCount() == legend->chipCount() - shown
+                  && legend->overflowText().startsWith(QStringLiteral("+%1 more").arg(legend->chipCount() - shown)),
+              QStringLiteral("%1: overflow '%2' for %3 of %4 shown").arg(what, legend->overflowText())
+                  .arg(shown).arg(legend->chipCount()));
+    };
+    for (const int w : {400, 600, 900, 1200, 1600}) {
+        CHECK(settleWidth(w), QStringLiteral("overflow: legend settles at %1 px (%2 px)").arg(w).arg(legend->width()));
+        checkGeometry(QStringLiteral("overflow at %1 px").arg(w));
+    }
+    CHECK(settleWidth(900), "overflow: back to 900 px");
+    const int shown = legend->shownChipCount();
+    CHECK(shown >= 2 && shown < kFiles, QStringLiteral("overflow: %1 chips shown at 900 px").arg(shown));
+
+    // Скрытый файл среди не показанных — назван на чипе переполнения.
+    CHECK(!legend->overflowText().contains(QStringLiteral("hidden")), "overflow: no hidden files yet");
+    CHECK(legend->toggleFile(kFiles - 1, false) && legend->overflowText().contains(QStringLiteral("· 1 hidden")),
+          QStringLiteral("overflow: a hidden file among the rest is named: '%1'").arg(legend->overflowText()));
+    CHECK(legend->toggleFile(kFiles - 1, false) && legend->toggleFile(0, false)
+              && !legend->overflowText().contains(QStringLiteral("hidden")),
+          QStringLiteral("overflow: a hidden shown chip is not counted: '%1'").arg(legend->overflowText()));
+    CHECK(legend->toggleFile(0, false) && model.hiddenFiles().isEmpty(), "overflow: file filter back to none");
+    CHECK(settledTab(tab), "overflow: filter settles");
+
+    // Дозапись: набор показанных чипов и чип переполнения не меняются.
+    {
+        QVector<QRect> before;
+        for (int i = 0; i < legend->chipCount(); ++i)
+            before << legend->chipRect(i);
+        const QRect moreBefore = legend->overflowRect();
+        const QString textBefore = legend->overflowText();
+        testdocs::appendToFile(paths[3], numberedLines(5000, 120000));
+        tab.reloadChangedFiles(false);
+        CHECK(settledTab(tab) && model.rowCount() == kFiles * 4 + 120000,
+              QStringLiteral("overflow: append loads (%1 rows)").arg(model.rowCount()));
+        QVector<QRect> after;
+        for (int i = 0; i < legend->chipCount(); ++i)
+            after << legend->chipRect(i);
+        CHECK(after == before && legend->overflowRect() == moreBefore && legend->overflowText() == textBefore
+                  && legend->chipText(3).endsWith(QStringLiteral("120K")),
+              QStringLiteral("overflow: an append keeps the chips in place ('%1', '%2')")
+                  .arg(legend->overflowText(), legend->chipText(3)));
+    }
+
+    // Список всех файлов.
+    FileListPopup* popup = legend->openFileList();
+    CHECK(popup && popup->isVisible() && popup->rowCount() == kFiles && popup->shownRowCount() == kFiles,
+          QStringLiteral("file list: a row per file (%1)").arg(popup ? popup->rowCount() : -1));
+    if (!popup)
+        return;
+    CHECK(popup->height() <= tab.height() * 0.6 + 1,
+          QStringLiteral("file list: %1 px high in a %2 px tab").arg(popup->height()).arg(tab.height()));
+    QLineEdit* filter = popup->filterEdit();
+    // По подстроке имени, без учёта регистра.
+    filter->setText(QStringLiteral("ALPHA"));
+    int expected = 0;
+    for (int i = 0; i < kFiles; ++i)
+        expected += legend->chipText(i).contains(QStringLiteral("alpha"));
+    CHECK(expected == 10 && popup->shownRowCount() == expected,
+          QStringLiteral("file list: the name filter narrows to %1 (expected %2)").arg(popup->shownRowCount()).arg(expected));
+    filter->setText(QStringLiteral("db-07"));
+    CHECK(popup->shownRowCount() == 1, QStringLiteral("file list: 'db-07' — %1 row(s)").arg(popup->shownRowCount()));
+    filter->clear();
+    CHECK(popup->shownRowCount() == kFiles, "file list: an empty filter shows all");
+
+    QListView* list = popup->listView();
+    const auto clickRow = [&](int row, Qt::KeyboardModifiers mods) {
+        list->scrollTo(list->model()->index(row, 0));
+        QCoreApplication::processEvents();
+        const QRect r = list->visualRect(list->model()->index(row, 0));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, mods, r.center());
+        QCoreApplication::processEvents();
+    };
+    clickRow(30, Qt::NoModifier);
+    CHECK(model.hiddenFiles() == QSet<QString>{legend->chipFile(30)->filePath} && popup->isVisible(),
+          QStringLiteral("file list: a click hides the file and the list stays open (%1 hidden)").arg(model.hiddenFiles().size()));
+    clickRow(31, Qt::NoModifier);
+    CHECK(model.hiddenFiles().size() == 2 && popup->isVisible(), "file list: a second click hides one more");
+    CHECK(legend->overflowText().contains(QStringLiteral("· 2 hidden")),
+          QStringLiteral("file list: the overflow chip counts them: '%1'").arg(legend->overflowText()));
+    clickRow(30, Qt::NoModifier);
+    CHECK(model.hiddenFiles() == QSet<QString>{legend->chipFile(31)->filePath}, "file list: clicking again shows it");
+    clickRow(12, Qt::ControlModifier);
+    CHECK(model.hiddenFiles().size() == kFiles - 1 && !model.hiddenFiles().contains(legend->chipFile(12)->filePath),
+          QStringLiteral("file list: Ctrl+click shows only that file (%1 hidden)").arg(model.hiddenFiles().size()));
+    CHECK(settledTab(tab), "file list: filter settles");
+    QPushButton* showAll = popup->showAllButton();
+    CHECK(showAll && showAll->isEnabled(), "file list: Show All Files is enabled");
+    if (showAll)
+        showAll->click();
+    CHECK(model.hiddenFiles().isEmpty() && settledTab(tab) && model.rowCount() == kFiles * 4 + 120000
+              && popup->isVisible() && !showAll->isEnabled(),
+          QStringLiteral("file list: Show All Files clears the file filter (%1 rows)").arg(model.rowCount()));
+    // Меню строки — меню чипа.
+    {
+        std::unique_ptr<QMenu> menu(legend->createChipMenu(5, popup));
+        bool next = false, copy = false;
+        for (QAction* act : menu->actions()) {
+            next = next || act->text() == FileLegend::tr("Go to Next Line of This File");
+            copy = copy || act->text() == FileLegend::tr("Copy Path");
+        }
+        CHECK(next && copy, "file list: the row menu is the chip menu");
+    }
+    QTest::keyClick(filter, Qt::Key_Escape);
+    QCoreApplication::processEvents();
+    CHECK(!popup->isVisible(), "file list: Esc closes it");
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -2043,6 +2234,7 @@ int main(int argc, char** argv)
     checkLineNumbers(dir, true);
     checkFileFilter(dir, false);
     checkFileFilter(dir, true);
+    checkLegendOverflow(dir);
     checkColumnMenus(dir, false);
     checkColumnMenus(dir, true);
     checkOccurrences(dir, false);

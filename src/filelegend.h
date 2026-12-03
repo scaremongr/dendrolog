@@ -2,6 +2,7 @@
 
 #include <QPointer>
 #include <QVector>
+#include <QFrame>
 #include <QWidget>
 
 class QMenu;
@@ -33,11 +34,25 @@ struct LogFile;
 // ничего не делал — поиск заново от того же выбора, как у F3 (у загружающейся
 // слитой индексной вкладки reset на каждый батч). Ход и «строк нет» —
 // statusMessage. Цвета — AppTheme::fileColor, как у полос строк.
+//
+// Десятки файлов (U-58): легенда не выше kMaxRows рядов. Помещаются все —
+// вид прежний; нет — первые по порядку чипы, сколько влезает, и последним
+// чип переполнения «+N more ▾» (скрытые фильтром среди не показанных —
+// «· K hidden»: фильтр не прячется). Ширина чипа переполнения — под самое
+// длинное число этого набора файлов, так что раскладка, как и прежде,
+// зависит только от ширины, набора файлов и шрифта: дозапись её не трогает
+// (fileLinesChanged — только числа, O(файлов) без раскладки). Щелчок по
+// нему — FileListPopup: все файлы списком с фильтром по имени.
 // ============================================================================
+class FileListPopup;
+
 class FileLegend : public QWidget {
     Q_OBJECT
 public:
+    static constexpr int kMaxRows = 2;
+
     explicit FileLegend(QWidget* parent = nullptr);
+    ~FileLegend() override;
 
     void setModel(LogModel* model);
     void setView(LogListView* view) { m_view = view; }
@@ -67,6 +82,23 @@ public:
     // над чипом — переходы к строкам файла, путь, папка; всегда — пункты
     // служебных колонок (U-44, LogListView::addColumnActions).
     QMenu* createContextMenu(const QPoint& pos);
+    // Меню файла chip (без показа; родитель — parent): то же, что у чипа.
+    QMenu* createChipMenu(int chip, QWidget* parent);
+
+    // Переполнение (U-58). Показаны первые shownChipCount() чипов (у
+    // остальных chipRect пуст); overflowCount() — сколько не показано,
+    // overflowRect() — чип «+N more» (пуст, если все показаны),
+    // overflowText() — его текст.
+    int shownChipCount() const { return m_shown; }
+    int overflowCount() const { return int(m_chips.size()) - m_shown; }
+    QRect overflowRect() const { return m_moreRect; }
+    QString overflowText() const;
+    // Список всех файлов — то же, что щелчок по «+N more»; fileList() —
+    // открытый список или nullptr.
+    FileListPopup* openFileList();
+    FileListPopup* fileList() const;
+    // Снять фильтр по файлу («Show All Files» списка); false — нечего снимать.
+    bool showAllFiles();
 
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int width) const override;
@@ -90,6 +122,7 @@ protected:
     void changeEvent(QEvent* event) override;
 
 private:
+    friend class FileListPopup;
     struct Chip {
         const LogFile* file = nullptr;
         QString name;
@@ -98,19 +131,35 @@ private:
         QString filePath;       // ключ фильтра по файлу (LogModel::hiddenFiles)
         qint64 lines = 0;
         int colorOrdinal = 0;
-        QRect rect;
+        int nameWidth = 0;      // ширина имени шрифтом виджета (раскладка — O(файлов))
+        QRect rect;             // пуст — чип не показан (переполнение)
+    };
+    // Итог раскладки по ширине.
+    struct Layout {
+        int height = 0;
+        int shown = 0;
+        QRect more;
     };
     void rebuild();
+    void relayout();
     void updateCounts();
+    void onFilterChanged();
+    void measureNames();
     QString countText(const Chip& chip) const;
-    // Раскладка чипов по ширине width; возвращает высоту.
-    int layoutChips(int width, QVector<Chip>* chips) const;
+    // Раскладка чипов по ширине width (rect у chips, если не nullptr).
+    Layout layoutChips(int width, QVector<Chip>* chips) const;
     int chipWidth(const Chip& chip) const;
     int countFieldWidth() const;
+    int overflowWidth() const;
+    int hiddenAmongOverflow() const;
 
     QPointer<LogModel> m_model;
     QPointer<LogListView> m_view;
     QVector<Chip> m_chips;
+    int m_shown = 0;
+    QRect m_moreRect;
+    bool m_morePressed = false;
+    QPointer<FileListPopup> m_popup;
     QMetaObject::Connection m_setConnection;
     QMetaObject::Connection m_linesConnection;
     QMetaObject::Connection m_filterConnection;
@@ -124,4 +173,63 @@ private:
     const LogFile* m_fileJumpFile = nullptr;   // только сравнивается, не разыменовывается
     bool m_fileJumpForward = true;
     quint64 m_fileJumpUserActions = 0;   // LogListView::userActionCount на старте
+};
+
+// ============================================================================
+// FileListPopup — все файлы слитой вкладки списком (U-58): всплывает под
+// чипом «+N more» легенды. Не модальное окно Qt::Popup — закрывается по Esc
+// и щелчку вне его (щелчок, закрывший его, дальше не идёт). Сверху поле
+// «Filter files…» (подстрока имени без учёта регистра, фокус в нём), строка
+// на файл — цвет, имя, число строк, скрытый фильтром приглушён и зачёркнут,
+// как чип. Щелчок по строке — FileLegend::toggleFile (Ctrl — только этот),
+// список остаётся открытым; контекстное меню — меню чипа
+// (FileLegend::createChipMenu); «Show All Files» — FileLegend::showAllFiles.
+// Данных своих нет: строки читает у легенды (номер строки = номер чипа),
+// легенда сообщает о смене набора (refresh) и чисел / фильтра (updateRows).
+// Цвета — палитра при отрисовке. Можно создать без легенды-родителя (тест
+// темы): parent — nullptr, легенда — legend.
+// ============================================================================
+class QLineEdit;
+class QListView;
+class QPushButton;
+class QLabel;
+
+class FileListPopup : public QFrame {
+    Q_OBJECT
+public:
+    explicit FileListPopup(FileLegend* legend, QWidget* parent = nullptr);
+    ~FileListPopup() override;
+
+    int rowCount() const;
+    int shownRowCount() const;   // после фильтра по имени
+    QLineEdit* filterEdit() const { return m_filter; }
+    QListView* listView() const { return m_list; }
+    QPushButton* showAllButton() const { return m_showAll; }
+
+    // Набор файлов сменился (строки заново, фильтр по имени — снова).
+    void refresh();
+    // Числа строк или фильтр по файлу сменились.
+    void updateRows();
+    // Размер по содержимому: не выше maxHeight, не шире maxWidth.
+    void fitSize(int maxWidth, int maxHeight);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+
+private:
+    class Model;
+    class Delegate;
+    void applyNameFilter();
+    void toggleRow(int row, bool only);
+    void updateFooter();
+
+    QPointer<FileLegend> m_legend;
+    Model* m_model = nullptr;
+    QLineEdit* m_filter = nullptr;
+    QListView* m_list = nullptr;
+    QPushButton* m_showAll = nullptr;
+    QLabel* m_summary = nullptr;
+    int m_pressedRow = -1;
 };
