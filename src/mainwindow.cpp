@@ -1,4 +1,5 @@
 ﻿#include "mainwindow.h"
+#include "debughooks.h"
 #include "filememorystore.h"
 #include "scrollbarmarks.h"
 #include "bookmarkpanelwidget.h"
@@ -340,23 +341,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_autoReloadTimer->setSingleShot(false);
     connect(m_autoReloadTimer, &QTimer::timeout, this, &MainWindow::onAutoReloadTimerTick);
 
-    // Env-gated замер отзывчивости GUI: DENDRO_UI_TRACE=<файл> — таймер 100 мс
-    // пишет монотонные метки времени; разрывы между соседними метками = фризы
-    // event loop. В обычных запусках недостижимо.
-    if (const QString tracePath = qEnvironmentVariable("DENDRO_UI_TRACE");
-        !tracePath.isEmpty()) {
-        auto* traceFile = new QFile(tracePath, this);
-        if (traceFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            auto clock = std::make_shared<QElapsedTimer>();
-            clock->start();
-            auto* hb = new QTimer(this);
-            connect(hb, &QTimer::timeout, this, [traceFile, clock]() {
-                traceFile->write(QByteArray::number(qlonglong(clock->elapsed())) + '\n');
-                traceFile->flush();
-            });
-            hb->start(100);
-        }
-    }
+    // Env-gated замер отзывчивости GUI (DENDRO_UI_TRACE, src/debughooks.h).
+    DebugHooks::startUiTrace(this);
 
     // --- Toolbars -------------------------------------------------------------
     // File (открыть, обновление, follow-tail, перенос) | Find | Log Levels |
@@ -3652,109 +3638,8 @@ void MainWindow::handleFileParsingFinished(const LogFilePtr &logFile, int totalE
             updateStatusBarDefaultText();
         } });
 
-    maybeStartBaselineDump();
-}
-
-// ---------------------------------------------------------------------------
-// Env-gated хук верификации: DENDRO_BASELINE_DUMP=<каталог> — после окончания
-// парсинга первого файла прогоняет фиксированную последовательность фильтров
-// над активной моделью, дампит счётчики и видимый текст в файлы и завершает
-// приложение. Использует только стабильные интерфейсы модели (rowCount/data/
-// сеттеры фильтров), поэтому результат не зависит от способа хранения записей
-// и служит байтовым базлайном при рефакторингах хранилища.
-// ---------------------------------------------------------------------------
-void MainWindow::maybeStartBaselineDump()
-{
-    static bool started = false;
-    const QString outDir = qEnvironmentVariable("DENDRO_BASELINE_DUMP");
-    if (outDir.isEmpty() || started || !m_activeLogView)
-        return;
-    started = true;
-
-    LogModel* model = m_activeLogView->model();
-    auto json = std::make_shared<QJsonObject>();
-
-    auto record = [model, json](const QString& key) {
-        QJsonObject step;
-        const int rows = model->rowCount();
-        step["rows"] = rows;
-        if (rows > 0) {
-            step["first"] = model->data(model->index(0, 0), Qt::DisplayRole).toString();
-            step["mid"] = model->data(model->index(rows / 2, 0), Qt::DisplayRole).toString();
-            step["last"] = model->data(model->index(rows - 1, 0), Qt::DisplayRole).toString();
-            step["midLen"] = model->displayTextLength(rows / 2);
-        }
-        (*json)[key] = step;
-    };
-
-    (*json)["backend"] = model->isIndexedBackend() ? QStringLiteral("indexed")
-                                                   : QStringLiteral("resident");
-    record(QStringLiteral("unfiltered"));
-    const QModelIndex hit =
-        model->findNextOccurrence(QStringLiteral("Checksum"), 0, Qt::CaseInsensitive);
-    (*json)["findChecksum"] = hit.isValid() ? hit.row() : -1;
-    const QModelIndex hitBack =
-        model->findPreviousOccurrence(QStringLiteral("переполнен"), 5, Qt::CaseSensitive);
-    (*json)["findBackCyrillic"] = hitBack.isValid() ? hitBack.row() : -1;
-
-    auto finish = [this, model, json, outDir]() {
-        QFile view(QDir(outDir).filePath(QStringLiteral("baseline_view.txt")));
-        if (view.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
-            QTextStream stream(&view);
-            stream.setEncoding(QStringConverter::Utf8);
-            const int rows = model->rowCount();
-            for (int r = 0; r < rows; ++r)
-                stream << model->data(model->index(r, 0), Qt::DisplayRole).toString() << '\n';
-        }
-        QFile out(QDir(outDir).filePath(QStringLiteral("baseline.json")));
-        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            out.write(QJsonDocument(*json).toJson(QJsonDocument::Indented));
-        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
-    };
-
-    // Каждый сеттер фильтра завершается ровно одним modelFiltered (синхронно
-    // или из фонового джоба), поэтому шаги строго чередуются «мутация→сигнал».
-    auto step = std::make_shared<int>(0);
-    connect(model, &LogModel::modelFiltered, this,
-            [model, record, finish, step](int) {
-        switch (++(*step)) {
-        case 1:
-            record(QStringLiteral("levelErrorFatal"));
-            model->setTimeRangeFilter(
-                QDateTime(QDate(2026, 7, 10), QTime(9, 10, 0)),
-                QDateTime(QDate(2026, 7, 10), QTime(9, 20, 0)));
-            break;
-        case 2:
-            record(QStringLiteral("levelPlusTime"));
-            model->setTimeRangeFilter(QDateTime(), QDateTime());
-            break;
-        case 3:
-            record(QStringLiteral("levelAfterTimeReset"));
-            model->setLogLevelFilter({});
-            break;
-        case 4: {
-            record(QStringLiteral("unfilteredAgain"));
-            FilterRuleSet rules;
-            FilterRule inc1;
-            inc1.text = QStringLiteral("Timeout");
-            FilterRule inc2;
-            inc2.text = QStringLiteral("Ошибка");
-            inc2.connector = FilterRule::Connector::Or;
-            rules.rules = {inc1, inc2};
-            rules.bindFields({});
-            model->setFilterRules(rules);
-            break;
-        }
-        case 5:
-            record(QStringLiteral("textTimeoutOrCyrillic"));
-            finish();
-            break;
-        default:
-            break;
-        }
-    });
-
-    model->setLogLevelFilter({LogLevel::Error, LogLevel::Fatal});
+    // Env-gated базлайн (DENDRO_BASELINE_DUMP, src/debughooks.h).
+    DebugHooks::maybeStartBaselineDump(m_activeLogView ? m_activeLogView->model() : nullptr);
 }
 
 void MainWindow::handleFileParsingFailed(const LogFilePtr &logFile)

@@ -222,12 +222,6 @@ private:
     // changeEvent (смена палитры) может прийти уже во время setupUi.
     bool m_constructed = false;
 
-    // Env-gated хук верификации (DENDRO_BASELINE_DUMP=<каталог>): фиксированная
-    // последовательность фильтров над активной моделью с дампом результатов в
-    // файлы и выходом. Байтовый базлайн для рефакторингов хранилища; в обычных
-    // запусках недостижим. Вызывается из handleFileParsingFinished.
-    void maybeStartBaselineDump();
-
     // Widgets not fully managed by .ui (e.g. added to statusbar or dynamic content)
     QProgressBar* m_progressBar;
     QLabel* m_statusLabel;
