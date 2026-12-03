@@ -139,6 +139,8 @@ private slots:
     void handleFileParsingFailed(const LogFilePtr& logFile);
     void handleTotalRowCountChanged(int totalRows);
     void updateLineInfoLabel(int currentRow, int totalRows);
+    // Сводка выделения активной вкладки (U-51): «12 lines selected · 3.400 s».
+    void updateSelectionSummary();
     // Дельты выбранной строки активной вкладки в Entry Details (F-8).
     void updateEntryDetailsTimeDelta(bool force);
     void onApplyTimeFilterClicked();
@@ -249,6 +251,8 @@ private:
         }
     } m_detailsDeltaLine;
     QLabel* m_lineInfoLabel;
+    QLabel* m_selectionSummaryLabel = nullptr;  // U-51, скрыта без выделения строк
+    QMetaObject::Connection m_selectionSummaryConnection;
     // Поле быстрого поиска: запрос, переключатели «Aa» / слово / «.*», история.
     QuickSearchField* m_searchLineEdit = nullptr;
     // Стартовый экран вместо пустой рамки, пока нет ни одной вкладки.
