@@ -254,6 +254,8 @@ void LogListView::setModel(QAbstractItemModel *model) {
     m_resetSelectedPlace = {};
     m_pendingResetPlace = {};
     m_pendingViewport = {};
+    m_resetRestore = {};
+    m_insertAnchor = {};
     m_holdRestoredOffset = false;
     m_awaitedAnchor = {};
     {
@@ -468,6 +470,7 @@ void LogListView::setModel(QAbstractItemModel *model) {
             // Поэтому прокрутку к элементу обязательно нужно делать через QTimer::singleShot,
             // чтобы наш код выполнился ПОСЛЕ того, как Qt закончит все свои внутренние обновления.
             const quint64 resetGeneration = ++m_resetGeneration;
+            m_resetRestore = {};
             if (centerRow >= 0 || viewportRow >= 0) {
                 const quint64 epoch = m_positionEpoch;
                 m_pendingEpoch = epoch;
@@ -475,19 +478,25 @@ void LogListView::setModel(QAbstractItemModel *model) {
                     m_pendingResetPlace = { true, restoredOffset };
                 else if (centerRow < 0 && viewportRow >= 0)
                     m_pendingViewport = { viewportAnchor, viewportOffset };
-                QTimer::singleShot(0, this, [this, centerRow, viewportRow, viewportOffset,
+                // Номера строк цели — в члене: вставки и удаления до
+                // срабатывания их сдвигают (shiftRowKeyedState), S-30.
+                m_resetRestore = { true, centerRow, viewportRow };
+                QTimer::singleShot(0, this, [this, viewportOffset,
                                              keepRestoredOffset, restoredOffset, epoch,
                                              resetGeneration]() {
                     if (!this->model()) return;
                     // Следующий reset уже пришёл: номера строк этого — чужие,
                     // позицию ставит его восстановление.
                     if (m_resetGeneration != resetGeneration) return;
+                    const ResetRestore restore = std::exchange(m_resetRestore, {});
                     // Пользователь успел сам выбрать строку или прокрутить
                     // вид после reset, либо позицию поставили явно
                     // (setViewAnchor, ожидающий якорь) — это новее.
                     if (m_positionEpoch != epoch) return;
                     m_pendingResetPlace = {};
                     m_pendingViewport = {};
+                    const int centerRow = restore.centerRow;
+                    const int viewportRow = restore.viewportRow;
                     const int rowCount = this->model()->rowCount();
 
                     // Еще раз обновляем скроллбар на случай, если Qt что-то сбросило
@@ -537,11 +546,19 @@ void LogListView::setModel(QAbstractItemModel *model) {
                     shiftRowKeyedState(first, last - first + 1);
                 });
 
+        // Вставка выше того, что на экране (строки перечитанного соседнего
+        // файла слитой вкладки, S-30): вид держит выбранную строку — или,
+        // без неё на экране, верхнюю строку — на своём месте экрана. Место
+        // снимается до вставки, O(log N).
+        m_modelConnections << connect(model, &QAbstractItemModel::rowsAboutToBeInserted, this,
+                [this](const QModelIndex&, int, int) { captureInsertAnchor(); });
+
         // Пересчёт кэшей при вставке: дозагрузка в конец (tail-follow) идёт
         // инкрементально за O(count), вставка в середину — полная инвалидация.
         m_modelConnections << connect(model, &QAbstractItemModel::rowsInserted, this,
                 [this](const QModelIndex&, int first, int last) {
                     handleRowsInserted(first, last);
+                    keepInsertAnchor(first, last - first + 1);
                     if (m_awaitedAnchor.armed)
                         placeAwaitedAnchor();
                 });
@@ -659,6 +676,49 @@ void LogListView::setModel(QAbstractItemModel *model) {
 
 LogListView::~LogListView() {}
 
+void LogListView::captureInsertAnchor()
+{
+    m_insertAnchor = {};
+    const int rows = model() ? model()->rowCount() : 0;
+    // Вид за хвостом и у самого низа следует за дозаписью сам (то же
+    // условие, что в handleRowsInserted); позицию ещё поставит
+    // восстановление reset-а.
+    if (rows <= 0 || m_followTail || m_resetRestore.active
+        || (!m_holdAfterGoTo && isScrolledToBottom()))
+        return;
+    int offset = 0;
+    const int selected = userSelectedRow();
+    if (selected >= 0 && captureVisibleRowOffset(selected, offset)) {
+        m_insertAnchor = { selected, offset };
+        return;
+    }
+    // Вид у самого верха остаётся у верха: новые строки сверху видны.
+    const qint64 scrollY = scrollContentY();
+    if (scrollY <= 0)
+        return;
+    const int top = qBound(0, rowAtY(scrollY), rows - 1);
+    m_insertAnchor = { top, int(rowYOffset(top) - scrollY) };
+}
+
+void LogListView::keepInsertAnchor(int first, int count)
+{
+    const InsertAnchor anchor = std::exchange(m_insertAnchor, {});
+    if (anchor.row < 0 || first > anchor.row || !model() || m_followTail)
+        return;
+    const int row = anchor.row + count;
+    if (row >= model()->rowCount())
+        return;
+    if (refineHeightsAbove(row))
+        updateScrollbar();
+    const int target = targetScrollValueForRowOffset(row, anchor.offset);
+    if (target == verticalScrollBar()->value())
+        return;
+    verticalScrollBar()->setValue(target);
+    if (m_resizeDebounceTimer->isActive())
+        captureResizeAnchor();
+    viewport()->update();
+}
+
 void LogListView::shiftRowKeyedState(int first, int count)
 {
     if (count <= 0)
@@ -687,6 +747,12 @@ void LogListView::shiftRowKeyedState(int first, int count)
 
     if (m_searchMatchRow >= first)
         m_searchMatchRow += count;
+    if (m_resetRestore.active) {
+        if (m_resetRestore.centerRow >= first)
+            m_resetRestore.centerRow += count;
+        if (m_resetRestore.viewportRow >= first)
+            m_resetRestore.viewportRow += count;
+    }
     if (m_selection.anchorRow >= first)
         m_selection.anchorRow += count;
     if (m_selection.activeRow >= first)
@@ -728,6 +794,16 @@ void LogListView::removeRowKeyedState(int first, int count)
         m_toggledRows = std::move(shifted);
     }
 
+    if (m_resetRestore.active) {
+        // Удалена сама строка цели — к соседней, что встала на её место.
+        const auto shiftTarget = [&](int row) {
+            if (row < 0) return row;
+            const int shifted = shiftRow(row);
+            return shifted >= 0 ? shifted : first;
+        };
+        m_resetRestore.centerRow = shiftTarget(m_resetRestore.centerRow);
+        m_resetRestore.viewportRow = shiftTarget(m_resetRestore.viewportRow);
+    }
     if (m_searchMatchRow >= first) {
         m_searchMatchRow = shiftRow(m_searchMatchRow);
         if (m_searchMatchRow < 0)
