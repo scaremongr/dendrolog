@@ -970,7 +970,12 @@ QStringList checkLevelButtons(MainWindow& win, const QString& what)
     };
     auto* bar = win.findChild<QToolBar*>(QStringLiteral("levelToolBar"));
     LogViewWidget* tab = currentTab(win);
+    // Ширина кнопки меняется сразу, место соседей — раскладкой тулбара по
+    // отложенному LayoutRequest.
+    if (bar)
+        bar->layout()->activate();
     QStringList labels;
+    QToolButton* previous = nullptr;
     for (const auto& l : levels) {
         auto* action = win.findChild<QAction*>(QLatin1String(l.action));
         auto* button = bar && action ? qobject_cast<QToolButton*>(bar->widgetForAction(action)) : nullptr;
@@ -991,6 +996,18 @@ QStringList checkLevelButtons(MainWindow& win, const QString& what)
         if (tab)
             check(action->toolTip().contains(LevelButtons::toolTipNote(name, n)),
                   QStringLiteral("level buttons, %1: exact count in the tooltip of %2").arg(what, name));
+        // U-57: кнопка — по содержимому, соседние стоят плотно.
+        check(button->width() == LevelButtons::stableWidth(button, button->text()),
+              QStringLiteral("level buttons, %1: %2 is %3 px wide, content needs %4")
+                  .arg(what, name).arg(button->width())
+                  .arg(LevelButtons::stableWidth(button, button->text())));
+        if (previous && previous->isVisible() && button->isVisible()) {
+            const int gap = button->x() - (previous->x() + previous->width());
+            check(gap >= 0 && gap <= 3,
+                  QStringLiteral("level buttons, %1: %2 px between %3 and %4")
+                      .arg(what).arg(gap).arg(previous->text(), button->text()));
+        }
+        previous = button;
         labels << button->text();
     }
     return labels;

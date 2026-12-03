@@ -24,6 +24,13 @@ All notable changes to DendroLog are documented here. The format follows
   only or across lines highlight nothing. **View → Highlight Selected Text**
   turns it off (on by default, `[View] highlightOccurrences`).
 
+### Changed
+
+- **The level buttons sit closer together** (U-57). Each button of the Log
+  Levels toolbar is now exactly as wide as its dot and label, with the same
+  small margin on both sides; the gap between one label and the next dot
+  shrank from about 24 to about 10 pixels, and the toolbar is shorter.
+
 ## [0.7.1] — 2026-12-03
 
 **The schema editor is graphical, and the window explains itself.** An

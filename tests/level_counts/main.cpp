@@ -13,11 +13,15 @@
 //   • LineIndex::levelCounts по первым N строкам (база блока + проход в
 //     блоке) против перебора, в том числе после truncateFrom.
 //   • вид кнопки (LevelButtons): подпись, приглушение, ширина не прыгает в
-//     пределах разрядности.
+//     пределах разрядности;
+//   • плотность (U-57): кнопка — ровно по содержимому, поля по краям
+//     содержимого равны, подпись целиком, от конца подписи до точки
+//     следующей кнопки — не больше 10 px (тулбар как в окне, CompactStyle).
 // ============================================================================
 
 #include "appsettings.h"
 #include "cardframe.h"
+#include "compactstyle.h"
 #include "levelbuttons.h"
 #include "lineindex.h"
 #include "logviewwidget.h"
@@ -28,6 +32,10 @@
 #include <QAction>
 #include <QApplication>
 #include <QFile>
+#include <QFontMetrics>
+#include <QImage>
+#include <QPainter>
+#include <QStyleFactory>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QToolBar>
@@ -275,7 +283,7 @@ static void checkButton()
         LevelButtons::dress(&action, button, LogLevel::Error, QStringLiteral("Error"), false,
                             hasCount, n, bar.palette());
         QCoreApplication::processEvents();
-        return qMax(button->minimumWidth(), button->sizeHint().width());
+        return button->width();
     };
     dress(false, 0);
     CHECK(button->text() == QStringLiteral("Error") && action.text() == QStringLiteral("Error"),
@@ -307,10 +315,123 @@ static void checkButton()
     CHECK(dress(true, 8888) == w1000 && dress(true, 1111) == w1000, "button: four digits — one width");
 }
 
+// Столбцы «чернил» кнопки на снимке тулбара: самый левый и самый правый
+// столбец внутри рамки кнопки, где пиксель заметно отличается от фона тулбара в
+// той же строке (фон — у правого края тулбара, за кнопками; рамка
+// неактивной кнопки прозрачна). Столбцы — от левого края кнопки.
+static QPair<int, int> inkColumns(const QImage& bar, const QRect& button)
+{
+    int left = -1, right = -1;
+    // Без рамки кнопки (при наведении она видна) и её скруглённых углов.
+    for (int y = button.top() + 3; y <= button.bottom() - 3; ++y) {
+        const QColor bg = bar.pixelColor(bar.width() - 3, y);
+        for (int x = button.left() + 1; x < button.right(); ++x) {
+            const QColor c = bar.pixelColor(x, y);
+            const int d = qAbs(c.red() - bg.red()) + qAbs(c.green() - bg.green())
+                        + qAbs(c.blue() - bg.blue());
+            if (d > 60) {
+                const int col = x - button.left();
+                if (left < 0 || col < left)
+                    left = col;
+                right = qMax(right, col);
+            }
+        }
+    }
+    return {left, right};
+}
+
+// Пустые столбцы справа у нарисованной подписи до её ширины (правый отступ
+// последнего знака; у «квадратов» без шрифтов метрики его не знают).
+static int trailingBlank(const QFont& font, const QString& text)
+{
+    const QFontMetrics fm(font);
+    const int advance = fm.horizontalAdvance(text);
+    QImage img(advance + 8, fm.height() + 4, QImage::Format_RGB32);
+    img.fill(Qt::white);
+    {
+        QPainter p(&img);
+        p.setFont(font);
+        p.setPen(Qt::black);
+        p.drawText(QPoint(0, fm.ascent() + 2), text);
+    }
+    int right = -1;
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x)
+            if (qGray(img.pixel(x, y)) < 160)
+                right = qMax(right, x);
+    return qMax(0, advance - 1 - right);
+}
+
+// Плотность ряда (U-57): тулбар как в окне (точка 10 px, текст рядом),
+// подписи из самых широких цифр — запаса под цифры нет, поля видны как есть.
+static void checkDenseRow()
+{
+    QToolBar bar;
+    bar.setIconSize(QSize(10, 10));
+    bar.setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    QAction fatal(QStringLiteral("Fatal"), &bar);
+    QAction error(QStringLiteral("Error"), &bar);
+    bar.addAction(&fatal);
+    bar.addAction(&error);
+    bar.show();
+    auto* b1 = qobject_cast<QToolButton*>(bar.widgetForAction(&fatal));
+    auto* b2 = qobject_cast<QToolButton*>(bar.widgetForAction(&error));
+    CHECK(b1 && b2, "dense: buttons on the toolbar");
+    if (!b1 || !b2)
+        return;
+    const QFontMetrics fm = b1->fontMetrics();
+    // Число из самой широкой ненулевой цифры (запас stableWidth под цифры —
+    // только если «0» ещё шире: тогда он и допуск симметрии).
+    char widest = '1';
+    int widestZero = 0;
+    for (char d = '1'; d <= '9'; ++d)
+        if (fm.horizontalAdvance(QLatin1Char(d)) > fm.horizontalAdvance(QLatin1Char(widest)))
+            widest = d;
+    widestZero = qMax(0, fm.horizontalAdvance(QLatin1Char('0'))
+                             - fm.horizontalAdvance(QLatin1Char(widest))) * 3;
+    const qint64 count = QString(3, QLatin1Char(widest)).toLongLong();
+    for (bool hasCount : {true, false}) {
+        LevelButtons::dress(&fatal, b1, LogLevel::Fatal, QStringLiteral("Fatal"), false, hasCount,
+                            count, bar.palette());
+        LevelButtons::dress(&error, b2, LogLevel::Error, QStringLiteral("Error"), false, hasCount,
+                            count, bar.palette());
+        bar.adjustSize();
+        bar.resize(bar.width() + 40, bar.height());
+        QCoreApplication::processEvents();
+        const QString what = hasCount ? QStringLiteral("with counts") : QStringLiteral("names only");
+        const QImage img = bar.grab().toImage();
+        const auto ink1 = inkColumns(img, b1->geometry());
+        const auto ink2 = inkColumns(img, b2->geometry());
+        const int leftMargin = ink1.first;
+        // Справа — от конца подписи (её последний знак может не доходить
+        // чернилами до своей ширины: правый отступ знака шрифта не в счёт).
+        const int bearing = trailingBlank(b1->font(), b1->text());
+        const int rightMargin = b1->width() - 1 - ink1.second - bearing;
+        const int barGap = b2->x() - (b1->x() + b1->width());
+        const int gap = rightMargin + barGap + ink2.first;
+        // Нужное содержимому: точка, промежуток штатной отрисовки (4 px),
+        // подпись. Кнопка шире на поля, но не на запас штатного sizeHint.
+        const int content = 10 + 4 + fm.horizontalAdvance(b1->text());
+        const QString nums = QStringLiteral("%1: width %2, content %3, ink %4..%5, margins %6/%7, "
+                                            "toolbar gap %8, text end → next dot %9, right bearing %10")
+                                 .arg(what).arg(b1->width()).arg(content).arg(ink1.first)
+                                 .arg(ink1.second).arg(leftMargin).arg(rightMargin).arg(barGap)
+                                 .arg(gap).arg(bearing);
+        std::printf("dense: %s\n", qPrintable(nums));
+        CHECK(ink1.first >= 0 && ink2.first >= 0, "dense: ink found — " + nums);
+        CHECK(b1->width() >= content, "dense: the label fits — " + nums);
+        CHECK(qAbs(leftMargin - rightMargin) <= 1 + (hasCount ? widestZero : 0), "dense: symmetric margins — " + nums);
+        CHECK(rightMargin >= 2, "dense: the label is not clipped — " + nums);
+        CHECK(gap <= 10 + (hasCount ? widestZero : 0), "dense: text end to the next dot at most 10 px — " + nums);
+    }
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+    // Стиль окна: поля и шаг тулбара — как у пользователя.
+    QApplication::setStyle(new CompactStyle(QStyleFactory::create(QStringLiteral("Fusion"))));
     QTemporaryDir tmp;
     if (!tmp.isValid())
         return 2;
@@ -318,6 +439,7 @@ int main(int argc, char** argv)
 
     checkLineIndex();
     checkButton();
+    checkDenseRow();
     checkTab(dir, /*indexed=*/false);
     checkTab(dir, /*indexed=*/true);
 
