@@ -8,6 +8,14 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Numbers on the level buttons.** Each button of the Log Levels toolbar
+  shows how many records of its level the active tab holds — in the whole
+  log, before any filter: *Error 127*. A level the log does not have is greyed
+  out, so you see what is in the log before filtering. Counted as in
+  Statistics (a multi-line record once); large numbers are short (*12K*), the
+  exact one is in the tooltip. The numbers follow appended lines, re-read and
+  removed files and the active tab (U-48).
+
 - **The selected word in every visible line** (U-49). Double-click a word —
   say, a `requestId` — or select text inside one line, and the same text is
   softly boxed in grey in the other lines on the screen, as in code editors:

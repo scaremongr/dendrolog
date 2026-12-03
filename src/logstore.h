@@ -51,6 +51,11 @@ public:
         LogFilePtr file;
         qint64 lines = 0;
         qint64 maxLine = 0;  // наибольший номер строки файла среди них (ширина номеров)
+        // Записей каждого уровня среди этих строк (U-48: числа на кнопках
+        // уровней) — правило Statistics, LogLevelCounts. Резидентный ведёт
+        // вместе со счётчиком строк, индексный берёт у LineIndex
+        // (levelCounts: база блока + проход не длиннее блока).
+        LogLevelCounts levels{};
     };
     virtual QVector<FileLines> fileLineCounts() const = 0;
 

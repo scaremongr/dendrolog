@@ -42,6 +42,26 @@ inline qint64 tsOf(const QVector<std::shared_ptr<LineIndex::TsBlock>>& tsBlocks,
         ->ms[logicalId % LineIndex::kTsBlockEntries];
 }
 
+// Записей каждого уровня в первых n строках (U-48): база блока последней из
+// них плюс отмеченные строки этого блока до n. Не больше kBlockLines шагов.
+inline LogLevelCounts levelCountsOf(
+    const QVector<std::shared_ptr<LineIndex::Block>>& blocks, qint64 n)
+{
+    if (n <= 0 || blocks.isEmpty())
+        return {};
+    const int b = int(qMin<qint64>((n - 1) / LineIndex::kBlockLines, blocks.size() - 1));
+    const LineIndex::Block* block = blocks.at(b).get();
+    LogLevelCounts out = block->levelBase;
+    const int used = int(qMin<qint64>(n - qint64(b) * LineIndex::kBlockLines,
+                                       LineIndex::kBlockLines));
+    for (int s = 0; s < used; ++s) {
+        const quint8 meta = block->meta[s];
+        if (meta & LineIndex::kCountedBit)
+            ++out[meta & LineIndex::kLevelMask];
+    }
+    return out;
+}
+
 inline bool rangeOut(qint64 minMs, qint64 maxMs, qint64* outMin, qint64* outMax)
 {
     if (!hasTimestampMs(maxMs))
@@ -154,6 +174,12 @@ bool LineIndex::timeRangeMs(qint64* minMs, qint64* maxMs) const
     return rangeOut(m_minMs, m_maxMs, minMs, maxMs);
 }
 
+LogLevelCounts LineIndex::levelCounts(qint64 lines) const
+{
+    QMutexLocker lock(&m_mutex);
+    return levelCountsOf(m_blocks, qMin(lines, m_lineCount));
+}
+
 LineIndexSnapshot LineIndex::snapshot() const
 {
     QMutexLocker lock(&m_mutex);
@@ -190,6 +216,7 @@ void LineIndex::appendLine(const LineRecord& rec)
         auto block = std::make_shared<Block>();
         block->baseOffset = m_nextOffset;
         block->relStart[0] = 0;
+        block->levelBase = m_pendingLevels;
         QMutexLocker lock(&m_mutex);
         m_blocks.append(std::move(block));
         // constLast: неконстантный last() может сделать COW-detach вектора,
@@ -211,6 +238,14 @@ void LineIndex::appendLine(const LineRecord& rec)
     if (rec.isPrimary)        meta |= kPrimaryBit;
     if (rec.hasOwnTimestamp)  meta |= kOwnTimestampBit;
     if (rec.isPlainText)      meta |= kPlainTextBit;
+    // Числа уровней (U-48) — правило Statistics: первая строка записи или
+    // свободный текст. Продолжение, дописанное следующей порцией, несёт тот
+    // же id записи и не считается.
+    if (rec.isPlainText || m_prevLogical < 0 || qint64(rec.logicalId) != m_prevLogical) {
+        meta |= kCountedBit;
+        ++m_pendingLevels[meta & kLevelMask];
+    }
+    m_prevLogical = rec.logicalId;
     tail->meta[slot] = meta;
     tail->logicalId[slot] = rec.logicalId;
 
@@ -310,6 +345,9 @@ void LineIndex::truncateFrom(qint64 line)
     }
     m_pendingMinMs = m_minMs = minMs;
     m_pendingMaxMs = m_maxMs = maxMs;
+
+    m_pendingLevels = levelCountsOf(m_blocks, line);
+    m_prevLogical = line > 0 ? qint64(blockFor(m_blocks, line - 1)->logicalId[slotFor(line - 1)]) : -1;
 
     m_pendingLines = line;
     m_pendingLogical = cutLogical;

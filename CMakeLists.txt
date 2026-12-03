@@ -203,6 +203,8 @@ set(DENDROLOG_WIDGETS_SOURCES
     src/newlinesindicator.h
     src/newlinesindicator.cpp
     src/filelegend.h
+    src/levelbuttons.h
+    src/levelbuttons.cpp
     src/filelegend.cpp
     src/encodingindicator.h
     src/encodingindicator.cpp

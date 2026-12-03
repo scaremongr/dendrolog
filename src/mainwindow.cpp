@@ -27,6 +27,7 @@
 #include "schemastore.h"
 #include "cardframe.h"
 #include "apptheme.h"
+#include "levelbuttons.h"
 #include "updatechecker.h"
 #include "stdinspooler.h"
 #include "commandspooler.h"
@@ -127,23 +128,30 @@ static QIcon tintedIcon(const QString& resourcePath, const QColor& color)
 // подсказка не врёт.
 static const char* const kBaseToolTipProperty = "dendroBaseToolTip";
 
+// Приписка к подсказке после сочетания (U-48: точное число записей уровня).
+static const char* const kToolTipNoteProperty = "dendroToolTipNote";
+
+// Подсказка действия: базовая, текущее сочетание в конце первой строки,
+// приписка отдельным абзацем.
+static QString composedToolTip(const QAction* action)
+{
+    QString tip = action->property(kBaseToolTipProperty).toString();
+    if (!action->shortcut().isEmpty()) {
+        const QString keys = QStringLiteral(" (%1)")
+            .arg(action->shortcut().toString(QKeySequence::NativeText));
+        const int eol = tip.indexOf(QLatin1Char('\n'));
+        tip.insert(eol < 0 ? tip.size() : eol, keys);
+    }
+    const QString note = action->property(kToolTipNoteProperty).toString();
+    if (!note.isEmpty())
+        tip += QStringLiteral("\n\n") + note;
+    return tip;
+}
+
 static void setBaseToolTip(QAction* action, const QString& tip)
 {
     action->setProperty(kBaseToolTipProperty, tip);
-    action->setToolTip(tip);
-}
-
-// Цветная точка кнопки уровня: цвет уровня узнаётся раньше, чем подпись.
-static QIcon levelDotIcon(const QColor& color)
-{
-    QPixmap pm(20, 20);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(color.darker(135), 1.5));
-    p.setBrush(color);
-    p.drawEllipse(QRectF(2.5, 2.5, 15.0, 15.0));
-    return QIcon(pm);
+    action->setToolTip(composedToolTip(action));
 }
 
 // Шрифт панели результатов поиска — на пункт меньше, чем в основном view:
@@ -1039,14 +1047,7 @@ void MainWindow::applyShortcuts()
         const QVariant base = a->property(kBaseToolTipProperty);
         if (!base.isValid())
             continue;
-        QString tip = base.toString();
-        if (!a->shortcut().isEmpty()) {
-            const QString keys = QStringLiteral(" (%1)")
-                .arg(a->shortcut().toString(QKeySequence::NativeText));
-            const int eol = tip.indexOf(QLatin1Char('\n'));
-            tip.insert(eol < 0 ? tip.size() : eol, keys);
-        }
-        a->setToolTip(tip);
+        a->setToolTip(composedToolTip(a));
     }
 
     const QKeySequence findSeq = mgr.sequence(QStringLiteral("focusSearch"));
@@ -1086,14 +1087,8 @@ void MainWindow::refreshToolIcons()
             tintedIcon(QStringLiteral(":/icons/chevron-down.svg"), glyph));
         m_searchLineEdit->refreshStyle();
     }
-
-    const AppTheme& theme = AppTheme::instance();
-    ui->actionFatal->setIcon(levelDotIcon(theme.forLevel(LogLevel::Fatal)));
-    ui->actionError->setIcon(levelDotIcon(theme.forLevel(LogLevel::Error)));
-    ui->actionWarn->setIcon(levelDotIcon(theme.forLevel(LogLevel::Warn)));
-    ui->actionInfo->setIcon(levelDotIcon(theme.forLevel(LogLevel::Info)));
-    ui->actionDebug->setIcon(levelDotIcon(theme.forLevel(LogLevel::Debug)));
-    ui->actionTrace->setIcon(levelDotIcon(theme.forLevel(LogLevel::Trace)));
+    // Точки кнопок уровней — в updateLogLevelFilterButtons (LevelButtons:
+    // бледная у уровня, которого в логе нет).
 
     // Значок авто-обновления на вкладках — того же цвета, что и глифы.
     for (int i = 0; i < ui->tabWidget->count(); ++i)
@@ -3001,6 +2996,10 @@ void MainWindow::connectToLogView(LogViewWidget *logView)
     disconnect(m_fieldsReadyConnection);
     m_fieldsReadyConnection = connect(&logView->model()->fieldSource(), &FieldSource::fieldsReady, this,
                                       [this]() { updateLogFieldValues(); });
+    // Числа на кнопках уровней (U-48) — за моделью активной вкладки.
+    disconnect(m_levelCountsConnection);
+    m_levelCountsConnection = connect(logView->model(), &LogModel::levelCountsChanged, this,
+                                      &MainWindow::updateLogLevelFilterButtons);
     disconnect(m_timeZeroConnection);
     m_timeZeroConnection = connect(logView->model(), &LogModel::timeZeroChanged, this, [this, logView]() {
         if (logView == m_activeLogView)
@@ -3107,6 +3106,7 @@ void MainWindow::disconnectFromLogView(LogViewWidget *logView)
     disconnect(logView, &LogViewWidget::totalRowCountChanged, this, &MainWindow::handleTotalRowCountChanged);
     disconnect(logView, &LogViewWidget::currentRowChanged, this, &MainWindow::updateLineInfoLabel);
     disconnect(m_timeZeroConnection);
+    disconnect(m_levelCountsConnection);
     disconnect(logView, &LogViewWidget::modelFiltered, this, &MainWindow::handleModelFiltered);
     disconnect(logView, &LogViewWidget::quickSearchProgress, this, &MainWindow::onQuickSearchProgress);
     disconnect(logView, &LogViewWidget::quickSearchFinished, this, &MainWindow::onQuickSearchFinished);
@@ -3911,17 +3911,12 @@ void MainWindow::on_actionWordWrap_toggled(bool checked)
 void MainWindow::updateLogLevelFilterButtons()
 {
     LogViewWidget *currentView = qobject_cast<LogViewWidget *>(ui->tabWidget->currentWidget());
-    LogModel *model = nullptr;
-    if (currentView)
-    {
-        model = currentView->model();
-    }
+    LogModel *model = currentView ? currentView->model() : nullptr;
 
-    // Тёмная палитра — по фону (Base), а не по тексту.
-    const QColor base = palette().color(QPalette::Base);
-    const bool isDarkTheme = base.lightness() < 128;
-
-    auto updateButtonState = [&](QAction *action, LogLevel level)
+    // Числа записей каждого уровня во всей вкладке (U-48) — до фильтров;
+    // без вкладки — только имена.
+    const LogLevelCounts counts = model ? model->levelCounts() : LogLevelCounts{};
+    auto updateButtonState = [&](QAction *action, LogLevel level, const QString& name)
     {
         const bool active = model ? model->logLevelFilter().contains(level)
                                   : action->isChecked();
@@ -3932,39 +3927,23 @@ void MainWindow::updateLogLevelFilterButtons()
             const QSignalBlocker blocker(action);
             action->setChecked(active);
         }
-
-        QWidget *button = ui->levelToolBar->widgetForAction(action);
-        if (!button)
-            return;
-        // Неактивная — плоская, с рамкой при наведении; активная — «чип»:
-        // фон с оттенком уровня (светлая тема — пастельный dim-цвет уровня,
-        // тёмная — цвет уровня, смешанный с фоном) и рамка цвета уровня.
-        const QColor levelColor = AppTheme::instance().forLevel(level);
-        const QString padding = QStringLiteral("padding: 0px 3px; border-radius: 3px;");
-        QString styleSheet;
-        if (active) {
-            const QColor bg = isDarkTheme
-                ? CardFrame::mixedColor(levelColor, base, 0.6)
-                : AppTheme::instance().dimForLevel(level);
-            styleSheet = QStringLiteral(
-                "QToolButton { background-color: %1; color: %2; border: 1px solid %3; %4 }")
-                    .arg(bg.name(), palette().color(QPalette::Text).name(),
-                         levelColor.darker(isDarkTheme ? 100 : 125).name(), padding);
-        } else {
-            styleSheet = QStringLiteral(
-                "QToolButton { background-color: transparent; border: 1px solid transparent; %1 }"
-                "QToolButton:hover { border-color: %2; }")
-                    .arg(padding, CardFrame::mutedBorderColor(palette()).name());
+        const qint64 count = counts[int(level)];
+        const QString note = model ? LevelButtons::toolTipNote(name, count) : QString();
+        if (action->property(kToolTipNoteProperty).toString() != note) {
+            action->setProperty(kToolTipNoteProperty, note);
+            action->setToolTip(composedToolTip(action));
         }
-        button->setStyleSheet(styleSheet);
+        LevelButtons::dress(action,
+                            qobject_cast<QToolButton*>(ui->levelToolBar->widgetForAction(action)),
+                            level, name, active, model != nullptr, count, palette());
     };
 
-    updateButtonState(ui->actionTrace, LogLevel::Trace);
-    updateButtonState(ui->actionDebug, LogLevel::Debug);
-    updateButtonState(ui->actionInfo, LogLevel::Info);
-    updateButtonState(ui->actionWarn, LogLevel::Warn);
-    updateButtonState(ui->actionError, LogLevel::Error);
-    updateButtonState(ui->actionFatal, LogLevel::Fatal);
+    updateButtonState(ui->actionTrace, LogLevel::Trace, QStringLiteral("Trace"));
+    updateButtonState(ui->actionDebug, LogLevel::Debug, QStringLiteral("Debug"));
+    updateButtonState(ui->actionInfo, LogLevel::Info, QStringLiteral("Info"));
+    updateButtonState(ui->actionWarn, LogLevel::Warn, QStringLiteral("Warn"));
+    updateButtonState(ui->actionError, LogLevel::Error, QStringLiteral("Error"));
+    updateButtonState(ui->actionFatal, LogLevel::Fatal, QStringLiteral("Fatal"));
 }
 
 void MainWindow::onApplyTimeFilterClicked()

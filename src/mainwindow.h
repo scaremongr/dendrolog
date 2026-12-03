@@ -235,6 +235,7 @@ private:
     // вкладки и строка, для которой дельта посчитана полным проходом (без
     // владения файлом: только сравнение).
     QMetaObject::Connection m_timeZeroConnection;
+    QMetaObject::Connection m_levelCountsConnection;
     struct DetailsDeltaLine {
         const LogModel* model = nullptr;
         const LogFile* file = nullptr;
