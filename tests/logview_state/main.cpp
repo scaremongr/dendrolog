@@ -722,6 +722,133 @@ static void runSelectionScenario(Backend& b, LogListView& view, const Trigger& t
     }
 }
 
+// S-24: текущая строка — ПРОДОЛЖЕНИЕ многострочной записи, не по центру
+// экрана. Reset модели обязан вернуть именно эту строку (а не первую строку
+// её записи) и, если видимый набор не менялся, — на то же место экрана.
+// Прежде вид восстанавливал выбор по паре (id записи, файл) и ставил строку
+// записи по центру.
+struct ContinuationTrigger {
+    QString name;
+    std::function<void(Backend&, const LogFilePtr&)> apply;
+    std::function<void(Backend&)> undo;
+    bool visibleSetUnchanged = false;
+};
+
+static QVector<ContinuationTrigger> continuationTriggers()
+{
+    QVector<ContinuationTrigger> list;
+    list.append({ QStringLiteral("кодировка файла строки — KOI8-R вручную (reset)"),
+                  [](Backend& b, const LogFilePtr& lf) {
+                      setDocumentEncoding(b.doc, lf,
+                          documentEncoding(b.doc, lf).withUserChoice(TextDecoder(TextEncoding::Koi8R)),
+                          b.schema);
+                  },
+                  [](Backend& b) {
+                      for (const LogFilePtr& lf : b.doc.files)
+                          setDocumentEncoding(b.doc, lf, documentEncoding(b.doc, lf).automatic(),
+                                              b.schema);
+                  },
+                  true });
+    list.append({ QStringLiteral("текст: Exclude того, чего нет в логе (reset, набор тот же)"),
+                  [](Backend& b, const LogFilePtr&) {
+                      b.doc.model->setFilterRules(
+                          singleRule(FilterRule::Action::Exclude, QStringLiteral("no-such-text-s24")));
+                  },
+                  [](Backend& b) { b.doc.model->setFilterRules(FilterRuleSet()); },
+                  true });
+    list.append({ QStringLiteral("уровни: оставить уровень записи и Error"),
+                  [](Backend& b, const LogFilePtr&) {
+                      LogModel& m = *b.doc.model;
+                      const int cur = currentRow(*b.view);
+                      m.setLogLevelFilter({ cur >= 0 ? m.visibleLevelAt(cur) : LogLevel::Error,
+                                            LogLevel::Error });
+                  },
+                  [](Backend& b) { b.doc.model->setLogLevelFilter({}); },
+                  false });
+    return list;
+}
+
+// Продолжение записи (не первая её строка) около доли position документа.
+static int pickContinuationRow(const LogModel& model, double position)
+{
+    const int rows = model.rowCount();
+    const int from = qBound(0, int(rows * position), rows - 1);
+    const auto good = [&model](int row) {
+        const LogModel::EntryKey key = model.keyForRow(row);
+        const int head = model.rowForEntry(key.logicalEntryId, key.sourceFile);
+        return head >= 0 && head < row && model.visibleLevelAt(row) != LogLevel::Unknown;
+    };
+    for (int row = from; row < rows; ++row)
+        if (good(row))
+            return row;
+    for (int row = from - 1; row >= 0; --row)
+        if (good(row))
+            return row;
+    return -1;
+}
+
+static bool sameLine(const RecordKey& a, const RecordKey& b)
+{
+    return a.file == b.file && a.line == b.line;
+}
+
+static void checkLinePreserved(const LogListView& view, const LogModel& model,
+                               const RecordKey& line, int top, const QString& phase)
+{
+    const int cur = currentRow(view);
+    CHECK(cur >= 0 && sameLine(model.keyAt(cur), line),
+          QStringLiteral("%1: текущей должна остаться строка %2 файла, а текущая — строка %3 %4")
+              .arg(phase).arg(line.line).arg(cur >= 0 ? model.keyAt(cur).line : -1)
+              .arg(viewState(view)));
+    CHECK(cur >= 0 && view.selectionModel()->isRowSelected(cur, QModelIndex()),
+          QStringLiteral("%1: строка не выделена %2").arg(phase, viewState(view)));
+    CHECK(cur >= 0 && rowFullyVisible(view, cur),
+          QStringLiteral("%1: строка не во вьюпорте %2").arg(phase, viewState(view)));
+    if (top >= 0)
+        CHECK(cur >= 0 && rowRect(view, cur).top() == top,
+              QStringLiteral("%1: строка не на своём месте экрана (верх %2 → %3) %4")
+                  .arg(phase).arg(top).arg(cur >= 0 ? rowRect(view, cur).top() : -1)
+                  .arg(viewState(view)));
+}
+
+static void runContinuationScenario(Backend& b, LogListView& view, const ContinuationTrigger& t,
+                                    double position)
+{
+    setContext(QStringLiteral("%1 / продолжение записи (S-24) / %2 / позиция %3%")
+                   .arg(b.name, t.name).arg(int(position * 100)));
+    LogModel& model = *b.doc.model;
+    const ScenarioView scenarioView(b, &view);
+
+    clearFilters(model);
+    const int start = pickContinuationRow(model, position);
+    CHECK(start >= 0, QStringLiteral("предусловие: нет строки-продолжения"));
+    if (start < 0)
+        return;
+    selectRow(view, start);
+    // Строка — выше центра экрана, но целиком видна.
+    QScrollBar* bar = view.verticalScrollBar();
+    bar->setValue(qMin(bar->maximum(), bar->value() + 2 * bar->singleStep()));
+    idle();
+    const RecordKey line = model.keyAt(start);
+    CHECK(currentRow(view) == start && rowFullyVisible(view, start),
+          QStringLiteral("предусловие: строка выбрана и видна %1").arg(viewState(view)));
+    const int topBefore = rowRect(view, start).top();
+    LogFilePtr file;
+    for (const LogFilePtr& lf : b.doc.files)
+        if (lf == line.file)
+            file = lf;
+
+    t.apply(b, file);
+    settleChecked(model);
+    checkLinePreserved(view, model, line, t.visibleSetUnchanged ? topBefore : -1,
+                       QStringLiteral("после изменения"));
+    activateWindowFocus(view);
+    t.undo(b);
+    settleChecked(model);
+    checkLinePreserved(view, model, line, t.visibleSetUnchanged ? topBefore : -1,
+                       QStringLiteral("после отмены"));
+}
+
 // I5, I6: выделения нет — прокрутка держится за верхнюю видимую запись.
 static void runViewportScenario(Backend& b, const Trigger& t, double position)
 {
@@ -1561,6 +1688,9 @@ int main(int argc, char** argv)
                 runSelectionScenario(b, *view, t, position);
             runViewportScenario(b, t, 0.5);
         }
+        for (const ContinuationTrigger& t : continuationTriggers())
+            for (const double position : kPositions)
+                runContinuationScenario(b, *view, t, position);
 
         for (const bool select : { true, false })
             runFieldsLaterScenario(b, /*wrap=*/false, 0.6, select);

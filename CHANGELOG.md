@@ -137,6 +137,10 @@ All notable changes to DendroLog are documented here. The format follows
     read the log of the tab.
 
 ### Fixed
+- After a filter change, an encoding change or a re-read of another file of
+  the tab, the selected line stays selected even when it is a continuation of
+  a multi-line record (it used to jump to the first line of its record), and
+  it stays at its place on the screen instead of moving to the centre.
 - The colours and the legend order of the files in a merged tab no longer
   change from one run to the next: a file takes its colour and place when it
   is added to the tab (in the order the files were added, a compressed file

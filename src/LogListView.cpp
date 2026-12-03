@@ -251,6 +251,9 @@ void LogListView::setModel(QAbstractItemModel *model) {
     m_persistentSelection.clear();
     m_resetViewportAnchor.clear();
     m_resetViewportOffset = 0;
+    m_resetSelectedPlace = {};
+    m_pendingResetPlace = {};
+    m_pendingViewport = {};
     m_holdRestoredOffset = false;
     m_awaitedAnchor = {};
     {
@@ -295,16 +298,46 @@ void LogListView::setModel(QAbstractItemModel *model) {
         m_modelConnections << connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this]() {
             m_resetViewportAnchor.clear();
             m_resetViewportOffset = 0;
+            // Место выбранной строки на экране (S-24). Отложенное
+            // восстановление прошлого reset ещё не сработало — прокрутка
+            // прежняя, место строки — его цель.
+            // Позицию с тех пор ставили (setViewAnchor, ожидающий якорь,
+            // действие пользователя) — цель устарела.
+            const bool pendingCurrent = m_pendingEpoch == m_positionEpoch;
+            ResetPlace pending = std::exchange(m_pendingResetPlace, {});
+            PendingViewport pendingViewport = std::exchange(m_pendingViewport, {});
+            if (!pendingCurrent) {
+                pending = {};
+                pendingViewport = {};
+            }
+            m_resetSelectedPlace = {};
             auto* logModel = qobject_cast<LogModel*>(this->model());
             if (!logModel) return;
             const int total = logModel->rowCount();
             if (total <= 0) return;
+            {
+                const int selected = userSelectedRow();
+                int offset = 0;
+                if (pending.valid && selected >= 0) {
+                    m_resetSelectedPlace = pending;
+                } else if (selected >= 0 && captureVisibleRowOffset(selected, offset)) {
+                    // Строка видна хотя бы частью — после reset целиком.
+                    const int room = viewport()->height() - getRowHeight(selected);
+                    m_resetSelectedPlace = { true, room > 0 ? qBound(0, offset, room) : 0 };
+                }
+            }
             const qint64 scrollY = scrollContentY();
             const int row = qBound(0, rowAtY(scrollY), total - 1);
-            const LogModel::EntryKey key = logModel->keyForRow(row);
-            m_resetViewportAnchor.logicalEntryId = key.logicalEntryId;
-            m_resetViewportAnchor.sourceFile = key.sourceFile;
-            m_resetViewportOffset = int(scrollY - rowYOffset(row));
+            if (pendingViewport.anchor.isValid()) {
+                // Цель несработавшего восстановления, а не прежняя прокрутка.
+                m_resetViewportAnchor = pendingViewport.anchor;
+                m_resetViewportOffset = pendingViewport.offset;
+            } else {
+                const LogModel::EntryKey key = logModel->keyForRow(row);
+                m_resetViewportAnchor.logicalEntryId = key.logicalEntryId;
+                m_resetViewportAnchor.sourceFile = key.sourceFile;
+                m_resetViewportOffset = int(scrollY - rowYOffset(row));
+            }
             // На случай, если reset оставит модель пустой (конверсия, полная
             // перезагрузка): ключ выбранной строки, иначе верхней. Якорь,
             // который уже ждёт своих строк, частичными данными не заменяется.
@@ -316,8 +349,16 @@ void LogListView::setModel(QAbstractItemModel *model) {
             m_awaitedAnchor.key = logModel->keyAt(keyRow);
             m_awaitedAnchor.selected = selected >= 0;
             int offset = 0;
-            if (!captureVisibleRowOffset(keyRow, offset))
+            if (selected >= 0) {
+                // Выбранная строка — на своё место экрана (S-24), вне экрана —
+                // по центру.
+                if (m_resetSelectedPlace.valid)
+                    offset = m_resetSelectedPlace.offset;
+                else
+                    m_awaitedAnchor.centered = true;
+            } else if (!captureVisibleRowOffset(keyRow, offset)) {
                 m_awaitedAnchor.centered = true;
+            }
             m_awaitedAnchor.offset = offset;
             m_awaitedAnchor.userActions = m_userActions;
         });
@@ -345,12 +386,22 @@ void LogListView::setModel(QAbstractItemModel *model) {
             invalidateRowState();
             rebuildHeightCache();
 
-            // 1) Выделенная запись видна в новом наборе строк — восстанавливаем
-            //    выделение и центрируем на ней.
+            // 1) Выделенная строка видна в новом наборе строк — восстанавливаем
+            //    выделение; строка встаёт на прежнее место экрана, а если до
+            //    reset её на экране не было — по центру.
+            //    Сначала СТРОКА по ключу (S-24: продолжение многострочной
+            //    записи остаётся собой, а не первой строкой записи); её нет
+            //    (скрыта фильтром, перечитана с другим id записи) — запись.
             int selectedRow = -1;
+            bool lineFound = false;
             if (logModel && m_persistentSelection.isValid()) {
-                selectedRow = logModel->rowForEntry(m_persistentSelection.logicalEntryId,
-                                                    m_persistentSelection.sourceFile);
+                if (m_persistentSelection.line.isValid()) {
+                    selectedRow = logModel->rowForKey(m_persistentSelection.line);
+                    lineFound = selectedRow >= 0;
+                }
+                if (selectedRow < 0)
+                    selectedRow = logModel->rowForEntry(m_persistentSelection.logicalEntryId,
+                                                        m_persistentSelection.sourceFile);
             }
 
             // 2) Запись скрыта фильтром — прокручиваем к ближайшей видимой.
@@ -358,9 +409,14 @@ void LogListView::setModel(QAbstractItemModel *model) {
             //    найдётся точно, выделение и позиция вернутся.
             int centerRow = selectedRow;
             if (centerRow < 0 && logModel && m_persistentSelection.isValid()) {
-                centerRow = logModel->nearestVisibleRow(m_persistentSelection.logicalEntryId,
-                                                        m_persistentSelection.sourceFile);
+                centerRow = m_persistentSelection.line.isValid()
+                    ? logModel->nearestRowForKey(m_persistentSelection.line)
+                    : logModel->nearestVisibleRow(m_persistentSelection.logicalEntryId,
+                                                  m_persistentSelection.sourceFile);
             }
+            // Строка была на экране и нашлась сама — на то же место экрана.
+            const ResetPlace selectedPlace = std::exchange(m_resetSelectedPlace, {});
+            const bool keepSelectedPlace = lineFound && selectedPlace.valid;
 
             // 3) Выделения не было (или запись исчезла из данных) — держим
             //    вьюпорт на строке, которая была первой видимой до reset.
@@ -370,20 +426,20 @@ void LogListView::setModel(QAbstractItemModel *model) {
                                                           m_resetViewportAnchor.sourceFile);
             }
             const int viewportOffset = m_resetViewportOffset;
+            const SelectionId viewportAnchor = m_resetViewportAnchor;
             m_resetViewportAnchor.clear();
             m_resetViewportOffset = 0;
             // Строку поставил setViewAnchor (восстановленное состояние
             // вкладки), а пользователь вид с тех пор не трогал — она остаётся
             // на своём месте экрана, а не уходит в центр.
-            const bool keepRestoredOffset = m_holdRestoredOffset && selectedRow >= 0;
-            const int restoredOffset = m_restoredOffset;
+            const bool keepRestoredOffset =
+                (m_holdRestoredOffset && selectedRow >= 0) || keepSelectedPlace;
+            // Место, снятое перед этим reset, точнее удерживаемого: оно и есть
+            // нынешнее место строки на экране.
+            const int restoredOffset = keepSelectedPlace ? selectedPlace.offset : m_restoredOffset;
             // Строк нет вовсе (конверсия, полная перезагрузка) — якорь ждёт
             // своих строк из вставок (placeAwaitedAnchor).
             if (logModel && logModel->rowCount() == 0 && m_awaitedAnchor.isValid()) {
-                // Выбор без удерживаемого места встаёт по центру, как после
-                // обычного reset.
-                if (!m_awaitedAnchor.armed && m_awaitedAnchor.selected && !m_holdRestoredOffset)
-                    m_awaitedAnchor.centered = true;
                 m_awaitedAnchor.armed = true;
             } else if (!m_awaitedAnchor.armed) {
                 m_awaitedAnchor = {};
@@ -393,9 +449,13 @@ void LogListView::setModel(QAbstractItemModel *model) {
             updateScrollbar();
 
             if (selectedRow >= 0 && selectionModel() && this->model()) {
+                // Выбрана запись вместо скрытой строки — якорем остаётся строка.
+                const SelectionId anchor = m_persistentSelection;
                 selectionModel()->setCurrentIndex(
                     this->model()->index(selectedRow, 0),
                     QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+                if (!lineFound)
+                    m_persistentSelection = anchor;
                 m_selection.anchorRow = m_selection.activeRow = selectedRow;
             } else {
                 // Строки старого выделения в новом наборе нет — сбрасываем
@@ -407,15 +467,27 @@ void LogListView::setModel(QAbstractItemModel *model) {
             // ВАЖНО: Базовый QListView может откладывать вызовы updateGeometries() или внутренние пересчеты.
             // Поэтому прокрутку к элементу обязательно нужно делать через QTimer::singleShot,
             // чтобы наш код выполнился ПОСЛЕ того, как Qt закончит все свои внутренние обновления.
+            const quint64 resetGeneration = ++m_resetGeneration;
             if (centerRow >= 0 || viewportRow >= 0) {
                 const quint64 epoch = m_positionEpoch;
+                m_pendingEpoch = epoch;
+                if (keepRestoredOffset && selectedRow >= 0)
+                    m_pendingResetPlace = { true, restoredOffset };
+                else if (centerRow < 0 && viewportRow >= 0)
+                    m_pendingViewport = { viewportAnchor, viewportOffset };
                 QTimer::singleShot(0, this, [this, centerRow, viewportRow, viewportOffset,
-                                             keepRestoredOffset, restoredOffset, epoch]() {
+                                             keepRestoredOffset, restoredOffset, epoch,
+                                             resetGeneration]() {
                     if (!this->model()) return;
+                    // Следующий reset уже пришёл: номера строк этого — чужие,
+                    // позицию ставит его восстановление.
+                    if (m_resetGeneration != resetGeneration) return;
                     // Пользователь успел сам выбрать строку или прокрутить
                     // вид после reset, либо позицию поставили явно
                     // (setViewAnchor, ожидающий якорь) — это новее.
                     if (m_positionEpoch != epoch) return;
+                    m_pendingResetPlace = {};
+                    m_pendingViewport = {};
                     const int rowCount = this->model()->rowCount();
 
                     // Еще раз обновляем скроллбар на случай, если Qt что-то сбросило
@@ -2089,13 +2161,20 @@ void LogListView::selectAsUserChoice(int row)
     // назначить Qt по фокусу, без выделения и без якоря), currentChanged не
     // придёт — якорь ставим сами.
     setCurrentIndex(model()->index(row, 0));
-    if (auto* logModel = qobject_cast<LogModel*>(model())) {
-        const LogModel::EntryKey key = logModel->keyForRow(row);
-        if (key.logicalEntryId >= 0) {
-            m_persistentSelection.logicalEntryId = key.logicalEntryId;
-            m_persistentSelection.sourceFile = key.sourceFile;
-        }
-    }
+    rememberUserChoice(row);
+}
+
+void LogListView::rememberUserChoice(int row)
+{
+    auto* logModel = qobject_cast<LogModel*>(model());
+    if (!logModel)
+        return;
+    const LogModel::EntryKey key = logModel->keyForRow(row);
+    if (key.logicalEntryId < 0)
+        return;
+    m_persistentSelection.logicalEntryId = key.logicalEntryId;
+    m_persistentSelection.sourceFile = key.sourceFile;
+    m_persistentSelection.line = logModel->keyAt(row);
 }
 
 bool LogListView::placeAwaitedAnchor()
@@ -2146,6 +2225,8 @@ void LogListView::noteUserAction()
     ++m_userActions;
     ++m_positionEpoch;
     m_holdRestoredOffset = false;
+    m_pendingResetPlace = {};
+    m_pendingViewport = {};
 }
 
 LogListView::ViewAnchor LogListView::viewAnchor() const
@@ -4127,18 +4208,11 @@ void LogListView::currentChanged(const QModelIndex &current, const QModelIndex &
     if (m_inFocusIn)
         return;
 
-    // Долгоживущий якорь выделения: запоминаем ЗАПИСЬ, а не номер строки.
+    // Долгоживущий якорь выделения: запоминаем СТРОКУ (ключ), а не номер ряда.
     // Invalid current (например, очистка при reset) якорь не затирает —
     // именно он позволит восстановить выделение после смены фильтра.
-    if (current.isValid()) {
-        if (auto* logModel = qobject_cast<LogModel*>(model())) {
-            const LogModel::EntryKey key = logModel->keyForRow(current.row());
-            if (key.logicalEntryId >= 0) {
-                m_persistentSelection.logicalEntryId = key.logicalEntryId;
-                m_persistentSelection.sourceFile = key.sourceFile;
-            }
-        }
-    }
+    if (current.isValid())
+        rememberUserChoice(current.row());
 
     // Во время drag-выделения anchorRow задан вручную — не сбрасывать.
     // При обычной навигации (клавиши, внешний setCurrentIndex) — сбрасываем текстовое выделение.
