@@ -2,6 +2,7 @@
 #define LOGTABBAR_H
 
 #include <QTabBar>
+#include <QStyleOptionTab>
 #include <QPoint>
 
 // Кастомный QTabBar для вкладок LogViewWidget: добавляет то, чего нет в
@@ -20,7 +21,9 @@
 // одном жесте различать «переставить» и «объединить»: во время drag рисуется
 // либо линия-вставка (reorder), либо подсветка целевой вкладки (merge).
 //
-// Отметка активности (U-50): точка в левом верхнем углу ярлыка — в фоновую
+// Отметка активности (U-50): точка в левом поле ярлыка (по центру поля между
+// краем вкладки и значком авто-обновления или текстом, по вертикали — по
+// строке текста; диаметр от шрифта, не меньше 7 px) — в фоновую
 // вкладку дописаны строки (спокойный акцент, Highlight палитры) или среди
 // них есть Error / Fatal (цвет уровня Error, AppTheme). Рисуется поверх
 // ярлыка: ширина вкладки от неё не меняется; цвета берутся при отрисовке —
@@ -39,6 +42,9 @@ public:
     QRect activityMarkRect(int index) const;
     // Цвет точки при нынешней палитре и теме.
     QColor activityColor(Activity activity) const;
+    // Где стиль рисует текст и значок вкладки (шов теста; без значка — пусто).
+    QRect tabTextRect(int index) const;
+    QRect tabIconRect(int index) const;
 
 signals:
     // Правый клик по вкладке index; globalPos — где показать меню.
@@ -54,6 +60,7 @@ protected:
     void paintEvent(QPaintEvent* event) override;
 
 private:
+    QStyleOptionTab tabOption(int index) const;
     // Пересчитать цель drag под курсором: заполняет m_mergeTarget ИЛИ
     // m_insertIndex (второй — слот вставки при переупорядочивании).
     void updateDropTarget(const QPoint& pos);

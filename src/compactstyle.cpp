@@ -54,7 +54,9 @@ int CompactStyle::pixelMetric(PixelMetric metric, const QStyleOption* option,
         return 4;
 
     case PM_TabBarTabHSpace:
-        return 14;
+        // По 10 px с каждой стороны: в левом поле вкладки лога помещается
+        // точка активности (U-50, 7 px и по 1 px вокруг).
+        return 20;
     case PM_TabBarTabVSpace:
         return 6;
     case PM_TabCloseIndicatorWidth:

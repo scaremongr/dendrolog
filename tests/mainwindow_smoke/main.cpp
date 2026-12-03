@@ -5759,6 +5759,33 @@ void scenarioTabActivity(MainWindow& win, const QDir& dir)
     check(!bar->activityMarkRect(index(tabB)).isEmpty()
               && bar->tabRect(index(tabB)).contains(bar->activityMarkRect(index(tabB))),
           QStringLiteral("activity: the mark is drawn on its tab"));
+    {
+        // Точка — в левом поле ярлыка, рядом со значком авто-обновления:
+        // не на значке и не на тексте, по центру строки, не меньше 7 px,
+        // закрашена (условия, а не числа одного шрифта).
+        const int i = index(tabB);
+        const QRect r = bar->activityMarkRect(i);
+        const QRect text = bar->tabTextRect(i);
+        const QRect icon = bar->tabIconRect(i);
+        const QString geometry = QStringLiteral("mark %1,%2 %3, text %4,%5, icon %6,%7 %8")
+            .arg(r.x()).arg(r.y()).arg(r.width()).arg(text.x()).arg(text.y())
+            .arg(icon.x()).arg(icon.y()).arg(icon.width());
+        check(!icon.isEmpty() && !r.intersects(icon) && !r.intersects(text) && r.right() < icon.left(),
+              QStringLiteral("activity: the mark is left of the icon and the text (%1)").arg(geometry));
+        check(qAbs(r.center().y() - text.center().y()) <= 1 && r.width() >= 7,
+              QStringLiteral("activity: the mark is centred on the text line, at least 7 px (%1)").arg(geometry));
+        const QImage image = bar->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const QColor colour = bar->activityColor(LogTabBar::Activity::Errors);
+        int painted = 0;
+        for (int y = r.top(); y <= r.bottom(); ++y)
+            for (int x = r.left(); x <= r.right(); ++x) {
+                const QColor c = image.pixelColor(x, y);
+                painted += qAbs(c.red() - colour.red()) <= 24 && qAbs(c.green() - colour.green()) <= 24
+                           && qAbs(c.blue() - colour.blue()) <= 24;
+            }
+        check(painted >= 0.6 * 3.14159265 * r.width() * r.width() / 4.0,
+              QStringLiteral("activity: the dot is filled, %1 px (%2)").arg(painted).arg(geometry));
+    }
     check(mark(tabA) == LogTabBar::Activity::None && !tip(tabA).contains(QStringLiteral("new line")),
           QStringLiteral("activity: the active tab has no mark: %1").arg(tip(tabA)));
 
