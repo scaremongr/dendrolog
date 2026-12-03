@@ -812,7 +812,9 @@ static void checkOpenPanels(const QDir& dir)
             testdocs::waitFor([&] { return !view->hasPendingLayout(); }, 5000);
             CHECK(view->highlightedOccurrence() == QStringLiteral("req7f3a"), "occurrences: the word is selected");
             const QImage image = grabOf(*view->viewport());
-            const QPalette pal = view->viewport()->palette();
+            // Палитра самого view: ею рисуется подсветка (у вьюпорта на
+            // Windows цвета палитры другие).
+            const QPalette pal = view->palette();
             QPalette other = pal;
             const bool dark = pal.color(QPalette::Base).lightness() < 128;
             other.setColor(QPalette::Base, dark ? Qt::white : Qt::black);
