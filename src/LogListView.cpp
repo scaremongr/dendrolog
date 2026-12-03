@@ -5,6 +5,7 @@
 #include "appsettings.h"
 #include "highlightpalette.h"
 #include "lineclassifier.h"
+#include "messagetemplates.h"
 #include "newlinesindicator.h"
 #include "rowcopy.h"
 #include "scrollbarmarks.h"
@@ -4455,6 +4456,37 @@ QMenu* LogListView::createContextMenu(const QPoint& vpPos, bool keyboard)
         addTextAction(tr("Highlight Lines with “%1”"), TextAction::Highlight);
     }
 
+    // Строки, похожие на эту (U-24): шаблон записи строки — тот же текст и
+    // регекс, что у дока Patterns; первая строка подменю — сам шаблон.
+    const QString patternSource = haveRow ? patternSourceText(row) : QString();
+    if (!patternSource.isEmpty()) {
+        const QString pattern = MessageTemplates::normalize(patternSource);
+        const QString regex = MessageTemplates::regexFor(patternSource);
+        menu.addSeparator();
+        QMenu* similar = menu.addMenu(tr("Lines Like This"));
+        similar->setObjectName(QStringLiteral("similarLinesMenu"));
+        const QString shown = fontMetrics().elidedText(
+            pattern.mid(MessageTemplates::displayStart(pattern)), Qt::ElideRight,
+            fontMetrics().averageCharWidth() * 48);
+        QAction* title = similar->addAction(shown);
+        title->setObjectName(QStringLiteral("similarPattern"));
+        title->setEnabled(false);
+        title->setToolTip(pattern);
+        title->setData(pattern);
+        similar->addSeparator();
+        const auto add = [&](const QString& text, const char* name, TextAction action) {
+            QAction* a = similar->addAction(text);
+            a->setObjectName(QString::fromLatin1(name));
+            a->setData(regex);
+            connect(a, &QAction::triggered, this,
+                    [this, action, regex]() { emit textActionRequested(action, regex); });
+        };
+        add(tr("Show Only Lines Like This"), "similarShowOnly", TextAction::PatternShowOnly);
+        add(tr("Hide Lines Like This"), "similarHide", TextAction::PatternHide);
+        add(tr("Highlight Lines Like This"), "similarHighlight", TextAction::PatternHighlight);
+        add(tr("Go to the Next Line Like This"), "similarGoToNext", TextAction::PatternGoToNext);
+    }
+
     const TextToken::TokenType selType = sel.isEmpty()
         ? TextToken::TokenType::None : TextToken::classify(sel);
     if (selType == TextToken::TokenType::Url) {
@@ -4561,6 +4593,26 @@ QMenu* LogListView::createContextMenu(const QPoint& vpPos, bool keyboard)
     }
 
     return menuPtr;
+}
+
+QString LogListView::patternSourceText(int row) const
+{
+    auto* logModel = qobject_cast<LogModel*>(model());
+    if (!logModel || row < 0 || row >= logModel->rowCount())
+        return {};
+    const std::shared_ptr<LogEntry> entry = logModel->entryAt(row);
+    if (!entry)
+        return {};
+    // Свободный текст — каждая строка сама себе запись (как в collect).
+    if (entry->isPlainText())
+        return entry->message();
+    // Первая строка записи: у резидентной записи — ссылка, иначе — из
+    // хранилища (у выдачи Search первой строки среди её строк может не быть,
+    // ссылка резидентной записи её знает; индексный читает её из файла).
+    if (const auto& head = entry->recordHead())
+        return head->message();
+    const QVector<std::shared_ptr<LogEntry>> lines = logModel->logicalRecordLines(entry, 1);
+    return lines.isEmpty() || !lines.constFirst() ? entry->message() : lines.constFirst()->message();
 }
 
 void LogListView::focusInEvent(QFocusEvent* event) {

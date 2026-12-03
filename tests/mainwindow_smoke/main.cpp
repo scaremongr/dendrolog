@@ -4278,6 +4278,230 @@ void scenarioTextActions(MainWindow& win, const Fixtures& fx)
     }
 }
 
+// «Lines Like This ▸» меню строки (U-24): шаблон записи строки — тот же текст
+// и регекс, что у дока Patterns; Show Only / Hide — правило-регекс в Text
+// Filters вкладки, Highlight — маркер-регекс, Go to Next — быстрый поиск.
+// Правило по всей строке построчное: продолжения записи (стек-трейс) ему не
+// следуют — ожидание считается по строкам, как у дока.
+void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
+{
+    section(QStringLiteral("lines like this (row context menu)"));
+    tabs(win)->setCurrentIndex(tabIndexForFile(win, fx.a));
+    LogViewWidget* tab = currentTab(win);
+    LogModel* model = tab->model();
+    LogListView* view = tab->view();
+    const int allRows = model->rowCount();
+    auto* textDock = dock(win, "textFilterDockWidget");
+    FilterPanelWidget* filters = textDock->findChild<FilterPanelWidget*>();
+    if (filters)
+        filters->setRuleSet(FilterRuleSet());
+
+    // Первая строка записи строки r — перебором вверх (фильтров нет).
+    const auto headOf = [&](int r) {
+        auto entry = model->entryAt(r);
+        if (entry->isPlainText())
+            return entry->message();
+        while (r > 0) {
+            const auto prev = model->entryAt(r - 1);
+            if (prev->isPlainText() || prev->logicalEntryId() != entry->logicalEntryId()
+                || prev->sourceFile() != entry->sourceFile())
+                break;
+            entry = prev;
+            --r;
+        }
+        return entry->message();
+    };
+    const auto isHead = [&](int r) {
+        const auto entry = model->entryAt(r);
+        if (r == 0 || entry->isPlainText())
+            return true;
+        const auto prev = model->entryAt(r - 1);
+        return prev->logicalEntryId() != entry->logicalEntryId() || prev->sourceFile() != entry->sourceFile();
+    };
+    // Строк (не записей) с таким шаблоном: правило по всей строке — построчное.
+    const auto linesOf = [&](const QString& pattern) {
+        int n = 0;
+        for (int r = 0; r < model->rowCount(); ++r)
+            n += MessageTemplates::normalize(model->entryAt(r)->message()) == pattern ? 1 : 0;
+        return n;
+    };
+    // Самый частый шаблон первых строк записей и строка-продолжение.
+    QHash<QString, int> counts;
+    int continuation = -1;
+    for (int r = 0; r < allRows; ++r) {
+        const auto entry = model->entryAt(r);
+        if (isHead(r))
+            ++counts[MessageTemplates::normalize(entry->message())];
+        else if (continuation < 0 && r > allRows / 3 && !entry->message().trimmed().isEmpty())
+            continuation = r;
+    }
+    QString pattern;
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it)
+        if (pattern.isEmpty() || it.value() > counts.value(pattern))
+            pattern = it.key();
+    int row = -1;
+    for (int r = allRows / 4; r < allRows && row < 0; ++r)
+        if (isHead(r) && MessageTemplates::normalize(model->entryAt(r)->message()) == pattern)
+            row = r;
+    const int patternLines = linesOf(pattern);
+    check(row >= 0 && continuation >= 0 && patternLines > 1 && patternLines < allRows,
+          QStringLiteral("alpha has a repeated pattern (%1 lines) and a continuation line").arg(patternLines));
+    if (row < 0 || continuation < 0)
+        return;
+
+    // Меню строки без показа: точка в тексте строки на экране.
+    const auto menuFor = [&](int r) {
+        view->scrollTo(model->index(r, 0), QAbstractItemView::PositionAtCenter);
+        waitFor([view]() { return !view->hasPendingLayout(); }, 5000);
+        const QRect rect = view->visualRect(model->index(r, 0));
+        return std::unique_ptr<QMenu>(view->createContextMenu(QPoint(rect.center().x(), rect.top() + 2)));
+    };
+    const auto similarOf = [&](QMenu* menu) {
+        return menu ? menu->findChild<QMenu*>(QStringLiteral("similarLinesMenu")) : nullptr;
+    };
+    const auto actionOf = [&](QMenu* similar, const char* name) {
+        return similar ? similar->findChild<QAction*>(QString::fromLatin1(name)) : nullptr;
+    };
+    const auto sameRule = [](const FilterRule& a, const FilterRule& b) {
+        return a.action == b.action && a.connector == b.connector && a.text == b.text
+            && a.fieldName == b.fieldName && a.caseSensitive == b.caseSensitive && a.isRegex == b.isRegex
+            && a.enabled == b.enabled;
+    };
+    const QString regex = MessageTemplates::regexFor(model->entryAt(row)->message());
+    {
+        std::unique_ptr<QMenu> menu = menuFor(row);
+        QMenu* similar = similarOf(menu.get());
+        const QList<QAction*> items = similar ? similar->actions() : QList<QAction*>();
+        check(menu && menu->objectName() == QStringLiteral("rowMenu") && similar,
+              QStringLiteral("the row menu has Lines Like This"));
+        check(!items.isEmpty() && items.first()->objectName() == QStringLiteral("similarPattern")
+                  && !items.first()->isEnabled() && items.first()->data().toString() == pattern
+                  && pattern.contains(items.first()->text().left(10)),
+              QStringLiteral("the first item is the pattern: %1").arg(items.isEmpty() ? QString() : items.first()->text()));
+        for (const char* name : {"similarShowOnly", "similarHide", "similarHighlight", "similarGoToNext"}) {
+            QAction* a = actionOf(similar, name);
+            check(a && a->isEnabled() && a->data().toString() == regex,
+                  QStringLiteral("Lines Like This has %1 with the regex of the pattern").arg(QLatin1String(name)));
+        }
+    }
+    // Строка-продолжение — шаблон своей записи.
+    {
+        std::unique_ptr<QMenu> menu = menuFor(continuation);
+        QAction* title = actionOf(similarOf(menu.get()), "similarPattern");
+        const QString expected = MessageTemplates::normalize(headOf(continuation));
+        check(title && title->data().toString() == expected
+                  && expected != MessageTemplates::normalize(model->entryAt(continuation)->message()),
+              QStringLiteral("a continuation line gives the pattern of its record: %1")
+                  .arg(title ? title->data().toString() : QString()));
+    }
+
+    // Hide Lines Like This: правило-регекс в Text Filters и на вкладке.
+    FilterRule menuRule;
+    {
+        std::unique_ptr<QMenu> menu = menuFor(row);
+        if (QAction* hide = actionOf(similarOf(menu.get()), "similarHide"))
+            hide->trigger();
+        check(testdocs::settle(*model), QStringLiteral("Hide Lines Like This settles"));
+        const FilterRuleSet applied = model->filterRules();
+        check(!applied.rules.isEmpty() && applied.rules.constLast().isRegex && applied.rules.constLast().text == regex
+                  && applied.rules.constLast().caseSensitive
+                  && applied.rules.constLast().action == FilterRule::Action::Exclude && filters
+                  && filters->ruleSet() == applied && textDock->isVisible(),
+              QStringLiteral("Hide Lines Like This adds an exclude regex rule to Text Filters"));
+        if (!applied.rules.isEmpty())
+            menuRule = applied.rules.constLast();
+        bool none = true;
+        for (int r = 0; r < model->rowCount() && none; ++r)
+            none = MessageTemplates::normalize(model->entryAt(r)->message()) != pattern;
+        check(none && model->rowCount() == allRows - patternLines,
+              QStringLiteral("Hide Lines Like This hides exactly the lines of the pattern (%1 of %2, %3 hidden)")
+                  .arg(model->rowCount()).arg(allRows).arg(patternLines));
+        check(chipOn(win, QStringLiteral("Text")), QStringLiteral("Filters → Text is checked"));
+        pressCommand(win, QStringLiteral("resetFilters"));
+        check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after Hide Lines Like This"));
+        if (filters)
+            filters->setRuleSet(FilterRuleSet());
+    }
+    // Show Only Lines Like This: ровно строки шаблона.
+    {
+        std::unique_ptr<QMenu> menu = menuFor(row);
+        if (QAction* only = actionOf(similarOf(menu.get()), "similarShowOnly"))
+            only->trigger();
+        check(testdocs::settle(*model), QStringLiteral("Show Only Lines Like This settles"));
+        bool all = model->rowCount() > 0;
+        for (int r = 0; r < model->rowCount() && all; ++r)
+            all = MessageTemplates::normalize(model->entryAt(r)->message()) == pattern;
+        check(all && model->rowCount() == patternLines,
+              QStringLiteral("Show Only Lines Like This keeps exactly the lines of the pattern (%1, %2 expected)")
+                  .arg(model->rowCount()).arg(patternLines));
+        pressCommand(win, QStringLiteral("resetFilters"));
+        check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after Show Only Lines Like This"));
+        if (filters)
+            filters->setRuleSet(FilterRuleSet());
+    }
+    // Тот же шаблон из дока Patterns — то же правило.
+    {
+        auto* patternsDock = dock(win, "patternsDockWidget");
+        auto* panel = patternsDock ? patternsDock->findChild<PatternsPanel*>() : nullptr;
+        const bool listed = panel && showDock(win, patternsDock)
+            && waitFor([&]() { return panel->hasResult() && !panel->isComputing(); }, 30000);
+        check(listed, QStringLiteral("Patterns lists the patterns of the tab"));
+        if (listed) {
+            int dockRow = -1;
+            for (int r = 0; r < panel->rowCount() && dockRow < 0; ++r)
+                if (panel->patternAt(r)->text == pattern)
+                    dockRow = r;
+            check(dockRow >= 0 && MessageTemplates::regexFor(panel->patternAt(dockRow)->example) == regex,
+                  QStringLiteral("the dock has the same pattern with the same regex"));
+            panel->requestAction(dockRow, PatternsPanel::Action::Hide);
+            check(testdocs::settle(*model), QStringLiteral("Hide This Pattern settles"));
+            const FilterRuleSet applied = model->filterRules();
+            check(!applied.rules.isEmpty() && sameRule(applied.rules.constLast(), menuRule),
+                  QStringLiteral("the dock and the row menu give the same rule"));
+            pressCommand(win, QStringLiteral("resetFilters"));
+            check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after the dock"));
+            if (filters)
+                filters->setRuleSet(FilterRuleSet());
+        }
+        if (patternsDock)
+            showDock(win, patternsDock, false);
+    }
+    showDock(win, textDock, false);
+    // Highlight — маркер-регекс; Go to Next — следующая строка шаблона.
+    {
+        std::unique_ptr<QMenu> menu = menuFor(row);
+        const int markersBefore = int(model->rowMarkers().size());
+        if (QAction* hl = actionOf(similarOf(menu.get()), "similarHighlight"))
+            hl->trigger();
+        check(int(model->rowMarkers().size()) == markersBefore + 1 && model->rowMarkers().constLast().isRegex
+                  && model->rowMarkers().constLast().text == regex,
+              QStringLiteral("Highlight Lines Like This adds a regex marker"));
+        model->setRowMarkers({});
+        if (auto* markers = win.findChild<MarkerPanelWidget*>())
+            markers->setMarkers({});
+        showDock(win, dock(win, "rowMarkerDockWidget"), false);
+        view->goToRow(row);
+        if (QAction* next = actionOf(similarOf(menu.get()), "similarGoToNext"))
+            next->trigger();
+        check(waitFor([&]() {
+                  const auto entry = selectedEntry(tab);
+                  return !tab->isQuickSearchRunning() && view->userSelectedRow() != row && entry
+                      && MessageTemplates::normalize(entry->message()) == pattern;
+              }, 15000),
+              QStringLiteral("Go to the Next Line Like This selects another line of the pattern"));
+    }
+    // Выдача Search: то же подменю, если в ней есть строки.
+    if (auto* panel = win.findChild<SearchPanelWidget*>()) {
+        LogListView* results = panel->resultsView();
+        auto* resultsModel = results ? qobject_cast<LogModel*>(results->model()) : nullptr;
+        if (resultsModel && resultsModel->rowCount() > 0 && results->isVisible()) {
+            const QRect rect = results->visualRect(resultsModel->index(0, 0));
+            std::unique_ptr<QMenu> menu(results->createContextMenu(QPoint(rect.center().x(), rect.top() + 2)));
+            check(similarOf(menu.get()) != nullptr, QStringLiteral("Search results: the row menu has Lines Like This"));
+        }
+    }
+}
+
 // Тулбар Filters (U-46): «Shown N of M» против модели, чип открывает и
 // подсвечивает панель-виновника, крестик снимает ровно свой фильтр; надпись
 // «все строки скрыты» в логе с теми же чипами и Reset Filters.
@@ -6142,6 +6366,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         scenarioGlue(win, fx, dir);
         scenarioTextActions(win, fx);
         scenarioPanels(win, fx);
+        scenarioSimilarLines(win, fx);
         scenarioFilterChips(win, fx);
         scenarioScannerPanel(win, fx);
         scenarioFieldSchemasDialog(win, fx);
