@@ -1236,9 +1236,60 @@ static std::unique_ptr<QWidget> markedTabs()
     tabs->addTab(new QWidget, QStringLiteral("app.log"));
     tabs->addTab(new QWidget, QStringLiteral("worker.log"));
     tabs->addTab(new QWidget, QStringLiteral("db.log"));
+    tabs->addTab(new QWidget, QStringLiteral("live.log"));
+    // Значок вкладки — как у авто-обновления (16 px).
+    QPixmap icon(16, 16);
+    icon.fill(Qt::darkCyan);
+    tabs->setTabIcon(3, QIcon(icon));
     tabs->logTabBar()->setTabActivity(1, LogTabBar::Activity::Errors);
     tabs->logTabBar()->setTabActivity(2, LogTabBar::Activity::Lines);
+    tabs->logTabBar()->setTabActivity(3, LogTabBar::Activity::Errors);
     return tabs;
+}
+
+// Геометрия и вид точки вкладки index по условиям, а не по числам одного
+// шрифта: внутри ярлыка, не на тексте и не на значке, по центру строки
+// текста, диаметр не меньше 7 px, цветом точки закрашено не меньше 60 %
+// площади круга.
+static void checkTabMarkShape(LogTabBar* bar, const QImage& image, int index, const QString& what)
+{
+    const QRect mark = bar->activityMarkRect(index);
+    const QRect tab = bar->tabRect(index);
+    const QRect text = bar->tabTextRect(index);
+    const QRect icon = bar->tabIconRect(index);
+    const QString geometry = QStringLiteral("mark %1,%2 %3x%4, tab %5,%6 %7x%8, text %9,%10 %11x%12, icon %13,%14 %15x%16")
+        .arg(mark.x()).arg(mark.y()).arg(mark.width()).arg(mark.height())
+        .arg(tab.x()).arg(tab.y()).arg(tab.width()).arg(tab.height())
+        .arg(text.x()).arg(text.y()).arg(text.width()).arg(text.height())
+        .arg(icon.x()).arg(icon.y()).arg(icon.width()).arg(icon.height());
+    CHECK(!mark.isEmpty() && tab.contains(mark), QStringLiteral("tab mark, %1: inside the tab (%2)").arg(what, geometry));
+    CHECK(!mark.intersects(text), QStringLiteral("tab mark, %1: not on the text (%2)").arg(what, geometry));
+    CHECK(icon.isEmpty() || !mark.intersects(icon), QStringLiteral("tab mark, %1: not on the icon (%2)").arg(what, geometry));
+    CHECK(qAbs(mark.center().y() - text.center().y()) <= 1,
+          QStringLiteral("tab mark, %1: centred on the text line (%2)").arg(what, geometry));
+    CHECK(mark.width() >= 7 && mark.height() == mark.width(),
+          QStringLiteral("tab mark, %1: diameter at least 7 px (%2)").arg(what, geometry));
+    // Поле слева — от края до значка или текста; точка по его центру.
+    const int contentLeft = icon.isEmpty() ? text.left() : icon.left();
+    const int leftGap = mark.left() - tab.left();
+    const int rightGap = contentLeft - (mark.right() + 1);
+    CHECK(leftGap >= 1 && rightGap >= 1 && qAbs(leftGap - rightGap) <= 1,
+          QStringLiteral("tab mark, %1: centred in the left margin, gaps %2 and %3 (%4)")
+              .arg(what).arg(leftGap).arg(rightGap).arg(geometry));
+    const QColor colour = bar->activityColor(bar->tabActivity(index));
+    int painted = 0;
+    for (int y = mark.top(); y <= mark.bottom(); ++y) {
+        for (int x = mark.left(); x <= mark.right(); ++x) {
+            const QColor c = image.pixelColor(x, y);
+            if (qAbs(c.red() - colour.red()) <= 24 && qAbs(c.green() - colour.green()) <= 24
+                && qAbs(c.blue() - colour.blue()) <= 24)
+                ++painted;
+        }
+    }
+    const double circle = 3.14159265 * mark.width() * mark.width() / 4.0;
+    CHECK(painted >= 0.6 * circle,
+          QStringLiteral("tab mark, %1: %2 px of the mark colour, circle %3 px (%4)")
+              .arg(what).arg(painted).arg(circle, 0, 'f', 1).arg(geometry));
 }
 
 static void checkTabActivityMarks()
@@ -1260,20 +1311,15 @@ static void checkTabActivityMarks()
         bar->setTabActivity(1, LogTabBar::Activity::Errors);
         testdocs::pump(20);
         const QImage image = bar->grab().toImage().convertToFormat(QImage::Format_RGB32);
-        const auto centreColour = [&](int index) {
-            return image.pixelColor(bar->activityMarkRect(index).center());
-        };
-        const QRect r1 = bar->activityMarkRect(1);
         CHECK(bar->activityColor(LogTabBar::Activity::Errors) == AppTheme::instance().logError,
               QStringLiteral("tab mark, %1: errors use the Error level colour").arg(theme));
         CHECK(bar->activityColor(LogTabBar::Activity::Lines) == bar->palette().color(QPalette::Highlight),
               QStringLiteral("tab mark, %1: new lines use the accent").arg(theme));
-        CHECK(centreColour(1) == bar->activityColor(LogTabBar::Activity::Errors),
-              QStringLiteral("tab mark, %1: the error dot is drawn: %2 at %3,%4 (rect %5x%6, image %7x%8)")
-                  .arg(theme, centreColour(1).name()).arg(r1.center().x()).arg(r1.center().y())
-                  .arg(r1.width()).arg(r1.height()).arg(image.width()).arg(image.height()));
-        CHECK(centreColour(2) == bar->activityColor(LogTabBar::Activity::Lines),
-              QStringLiteral("tab mark, %1: the calm dot is drawn: %2").arg(theme, centreColour(2).name()));
+        CHECK(bar->tabIconRect(1).isEmpty() && !bar->tabIconRect(3).isEmpty(),
+              QStringLiteral("tab mark, %1: only the last tab has an icon").arg(theme));
+        checkTabMarkShape(bar, image, 1, theme + QStringLiteral(" error dot"));
+        checkTabMarkShape(bar, image, 2, theme + QStringLiteral(" calm dot"));
+        checkTabMarkShape(bar, image, 3, theme + QStringLiteral(" error dot beside the icon"));
         CHECK(bar->activityMarkRect(0).isEmpty(), QStringLiteral("tab mark, %1: no mark, no dot").arg(theme));
     }
     checkRepaintsOnThemeChange("Tab activity marks", markedTabs);
