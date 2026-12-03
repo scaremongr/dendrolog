@@ -33,6 +33,8 @@
 #include "encodingindicator.h"
 #include "entrydetailspanel.h"
 #include "filelegend.h"
+#include "levelbuttons.h"
+#include "cardframe.h"
 #include "filememorystore.h"
 #include "searchpanelwidget.h"
 #include "filterchipstrip.h"
@@ -955,6 +957,45 @@ void scenarioNavigate(MainWindow& win, const Fixtures& fx)
 
 // Смена вкладки: кнопки уровней, follow-tail, история переходов, кодировка,
 // панель закладок следуют за активной вкладкой.
+// Числа на кнопках уровней (U-48): записи уровня во всей активной вкладке
+// (LogModel::levelCounts), уровень без записей — приглушён, точное число — в
+// подсказке; без вкладки — только имена. Пункты меню Filters — без чисел.
+// Возвращает подписи кнопок.
+QStringList checkLevelButtons(MainWindow& win, const QString& what)
+{
+    const struct { const char* action; LogLevel level; const char* name; } levels[] = {
+        {"actionFatal", LogLevel::Fatal, "Fatal"}, {"actionError", LogLevel::Error, "Error"},
+        {"actionWarn", LogLevel::Warn, "Warn"},    {"actionInfo", LogLevel::Info, "Info"},
+        {"actionDebug", LogLevel::Debug, "Debug"}, {"actionTrace", LogLevel::Trace, "Trace"},
+    };
+    auto* bar = win.findChild<QToolBar*>(QStringLiteral("levelToolBar"));
+    LogViewWidget* tab = currentTab(win);
+    QStringList labels;
+    for (const auto& l : levels) {
+        auto* action = win.findChild<QAction*>(QLatin1String(l.action));
+        auto* button = bar && action ? qobject_cast<QToolButton*>(bar->widgetForAction(action)) : nullptr;
+        if (!button) {
+            check(false, QStringLiteral("level buttons, %1: no button for %2").arg(what, QLatin1String(l.name)));
+            continue;
+        }
+        const QString name = QLatin1String(l.name);
+        const qint64 n = tab ? tab->model()->levelCounts()[int(l.level)] : 0;
+        const QString expected = tab ? name + QLatin1Char(' ') + LevelButtons::countText(n) : name;
+        check(button->text() == expected && action->text() == name,
+              QStringLiteral("level buttons, %1: \"%2\" (expected \"%3\"), menu item \"%4\"")
+                  .arg(what, button->text(), expected, action->text()));
+        const bool muted = button->styleSheet().contains(
+            QStringLiteral("color: %1").arg(CardFrame::mutedTextColor(win.palette()).name()));
+        check(muted == (tab && n == 0),
+              QStringLiteral("level buttons, %1: %2 muted = %3 with %4 records").arg(what, name).arg(muted).arg(n));
+        if (tab)
+            check(action->toolTip().contains(LevelButtons::toolTipNote(name, n)),
+                  QStringLiteral("level buttons, %1: exact count in the tooltip of %2").arg(what, name));
+        labels << button->text();
+    }
+    return labels;
+}
+
 void scenarioTabSwitch(MainWindow& win, const Fixtures& fx)
 {
     section(QStringLiteral("tab switch"));
@@ -966,13 +1007,22 @@ void scenarioTabSwitch(MainWindow& win, const Fixtures& fx)
     auto* indicator = win.findChild<EncodingIndicator*>(QStringLiteral("encodingIndicator"));
 
     tabs(win)->setCurrentIndex(ia);
+    check(testdocs::settle(*a->model()) && testdocs::settle(*b->model()), QStringLiteral("alpha and beta settle"));
+    const QStringList alphaLevels = checkLevelButtons(win, QStringLiteral("alpha"));
     a->view()->setFocus();
     pressCommand(win, QStringLiteral("levelError"));
     check(testdocs::settle(*a->model()), QStringLiteral("level filter on alpha settles"));
+    // Фильтр уровня чисел не меняет: они — по всей вкладке.
+    check(checkLevelButtons(win, QStringLiteral("alpha, Error only")) == alphaLevels,
+          QStringLiteral("level buttons: the level filter does not change the numbers"));
     tabs(win)->setCurrentIndex(ib);
     b->view()->setFocus();
     pressCommand(win, QStringLiteral("followTail"));
     check(b->view()->followTail(), QStringLiteral("Shift+F5 turns follow tail on for beta"));
+    const QStringList betaLevels = checkLevelButtons(win, QStringLiteral("beta"));
+    check(betaLevels != alphaLevels,
+          QStringLiteral("level buttons follow the tab (%1 vs %2)").arg(alphaLevels.join(QLatin1Char(',')),
+                                                                        betaLevels.join(QLatin1Char(','))));
     check(!command(win, QStringLiteral("levelError"))->isChecked(), QStringLiteral("beta: Error button is not checked"));
     check(!command(win, QStringLiteral("navigateBack"))->isEnabled(), QStringLiteral("beta: no navigation history"));
     check(command(win, QStringLiteral("followTail"))->isChecked(), QStringLiteral("beta: Follow Tail checked"));
@@ -5815,6 +5865,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         checkShortcutsReachable(win);
         checkEveryShortcutFires(win, QStringLiteral("empty window"));
         checkTabCommands(win, QStringLiteral("empty window"));
+        checkLevelButtons(win, QStringLiteral("empty window"));
         scenarioMenuStructure(win);
         scenarioMenuSweep(win);
         check(tabs(win)->count() == 0, QStringLiteral("empty-window sweep opens no tab"));

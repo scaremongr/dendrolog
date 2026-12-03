@@ -3,6 +3,7 @@
 
 #include <QString>
 #include <QDateTime>
+#include <array>
 #include <limits>
 #include "logfile.h"
 #include "logfield.h"
@@ -23,6 +24,12 @@ enum class LogLevel {
 // сравнивает байт метаданных с маской, без QSet.
 using LogLevelMask = quint32;
 constexpr LogLevelMask levelBit(LogLevel level) { return LogLevelMask(1) << int(level); }
+
+// Число записей каждого уровня (U-48: числа на кнопках уровней), индекс —
+// int(LogLevel). Считается как в Statistics: запись — по её первой строке,
+// строка свободного текста — сама по себе (LogEntry::isPlainText).
+constexpr int kLogLevelCount = 7;
+using LogLevelCounts = std::array<qint64, kLogLevelCount>;
 
 // Момент метки в мс epoch и признак «метки нет» — один на всё хранилище:
 // индекс (блоки меток по id записи), снапшоты (LogEntryMeta), ключ строки

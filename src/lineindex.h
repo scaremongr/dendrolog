@@ -45,9 +45,15 @@ public:
     static constexpr quint8 kPrimaryBit      = 0x08; // первичная строка записи
     static constexpr quint8 kOwnTimestampBit = 0x10; // ts распознан в САМОЙ строке
     static constexpr quint8 kPlainTextBit    = 0x20; // аналог LogEntry::isPlainText
+    // Строка считается в числах уровней (U-48): первая строка своей записи
+    // (id записи сменился) или свободный текст — правило Statistics.
+    static constexpr quint8 kCountedBit      = 0x40;
 
     struct Block {
         qint64  baseOffset = 0;              // абс. смещение начала первой строки
+        // Записей каждого уровня в строках ДО этого блока (U-48): число по
+        // первым N строкам — база блока плюс проход не длиннее блока.
+        LogLevelCounts levelBase{};
         quint32 relStart[kBlockLines + 1];   // строка i: [relStart[i], relStart[i+1]) − eolSpan(eol)
         quint8  eolBytes[kBlockLines];       // код конца строки, см. kEolProvisionalCr
         quint8  meta[kBlockLines];
@@ -97,6 +103,9 @@ public:
     // первая и последняя — записи файла бывают не по порядку). false — меток
     // нет. O(1).
     bool    timeRangeMs(qint64* minMs, qint64* maxMs) const;
+    // Записей каждого уровня в первых `lines` опубликованных строках (U-48;
+    // больше опубликованного — по всем). Не больше kBlockLines шагов.
+    LogLevelCounts levelCounts(qint64 lines) const;
 
     LineIndexSnapshot snapshot() const;
 
@@ -134,6 +143,8 @@ private:
     qint64  m_nextOffset = 0;     // смещение начала следующей строки
     qint64  m_pendingMinMs = (std::numeric_limits<qint64>::max)();
     qint64  m_pendingMaxMs = kNoTimestampMs;
+    LogLevelCounts m_pendingLevels{}; // записей по уровням с учётом неопубликованных
+    qint64  m_prevLogical = -1;       // id записи предыдущей строки (-1 — строк нет)
 };
 
 // Снимок индекса для воркеров: копия векторов указателей на блоки + счётчики.

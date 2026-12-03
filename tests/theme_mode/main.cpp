@@ -37,6 +37,9 @@
 #include "directoryscannerpanel.h"
 #include "entrydetailspanel.h"
 #include "filelegend.h"
+#include "levelbuttons.h"
+#include <QToolBar>
+#include <QAction>
 #include "filterchipstrip.h"
 #include "filteremptynotice.h"
 #include <QListView>
@@ -610,6 +613,54 @@ static void checkScrollbarMarks(const QDir& dir)
     s.setThemeMode(ThemeMode::System);
 }
 
+// Тулбар кнопок уровней (U-48) для сравнения картинок: перекрашивается на
+// PaletteChange, как MainWindow::changeEvent.
+class LevelBar : public QWidget {
+public:
+    LevelBar()
+    {
+        auto* layout = new QVBoxLayout(this);
+        m_bar = new QToolBar(this);
+        m_bar->setIconSize(QSize(10, 10));
+        m_bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        layout->addWidget(m_bar);
+        layout->addStretch(1);
+        for (const auto& b : kButtons) {
+            auto* a = new QAction(QLatin1String(b.name), this);
+            a->setCheckable(true);
+            a->setChecked(b.active);
+            m_bar->addAction(a);
+            m_actions.append(a);
+        }
+        dress();
+    }
+
+protected:
+    void changeEvent(QEvent* e) override
+    {
+        QWidget::changeEvent(e);
+        if (e->type() == QEvent::PaletteChange && m_bar)
+            dress();
+    }
+
+private:
+    struct Button { const char* name; LogLevel level; bool active; qint64 count; };
+    static constexpr Button kButtons[] = {
+        {"Fatal", LogLevel::Fatal, false, 0}, {"Error", LogLevel::Error, true, 127},
+        {"Warn", LogLevel::Warn, true, 0},    {"Info", LogLevel::Info, false, 12345},
+    };
+    void dress()
+    {
+        for (int i = 0; i < m_actions.size(); ++i)
+            LevelButtons::dress(m_actions[i],
+                                qobject_cast<QToolButton*>(m_bar->widgetForAction(m_actions[i])),
+                                kButtons[i].level, QLatin1String(kButtons[i].name),
+                                kButtons[i].active, true, kButtons[i].count, palette());
+    }
+    QToolBar* m_bar = nullptr;
+    QList<QAction*> m_actions;
+};
+
 static void checkOpenPanels(const QDir& dir)
 {
     ColorSchemeController controller;
@@ -977,6 +1028,13 @@ static void checkOpenPanels(const QDir& dir)
         notice->setSummary(s);
         notice->show();
         return list;
+    });
+
+    // Кнопки уровней с числами (U-48): активная и неактивная, с записями и
+    // без (приглушённая). Окно перекрашивает их на PaletteChange тем же
+    // LevelButtons::dress — после смены темы как созданные в новой.
+    checkRepaintsOnThemeChange("Level buttons with counts", []() -> std::unique_ptr<QWidget> {
+        return std::make_unique<LevelBar>();
     });
 
     checkRepaintsOnThemeChange("Empty card list", []() -> std::unique_ptr<QWidget> {

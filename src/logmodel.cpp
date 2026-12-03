@@ -198,6 +198,15 @@ int LogModel::findRowOfFile(const LogFile* file, int from, bool forward) const
 void LogModel::refreshFileSet()
 {
     QVector<LogStore::FileLines> files = m_store->fileLineCounts();
+    // Числа уровней (U-48): по всем файлам вкладки, до фильтров.
+    LogLevelCounts levels{};
+    for (const LogStore::FileLines& f : std::as_const(files))
+        for (int i = 0; i < kLogLevelCount; ++i)
+            levels[i] += f.levels[i];
+    if (levels != m_levelCounts) {
+        m_levelCounts = levels;
+        emit levelCountsChanged();
+    }
     // Файл в наборе, пока подключён к вкладке (у резидентной — с первой
     // порции), даже без строк: полная перезагрузка сбрасывает его строки, и
     // колонка с легендой не должны мигать на каждую ротацию.

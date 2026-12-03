@@ -374,6 +374,13 @@ public:
     // фоне (QuickSearch::startFile, S-14).
     int findRowOfFile(const LogFile* file, int from, bool forward) const;
 
+    // Записей каждого уровня во ВСЕЙ вкладке (U-48: числа на кнопках
+    // уровней) — сумма LogStore::FileLines::levels по файлам, правило
+    // Statistics. Фильтры (уровни, время, текст, файлы) их не меняют.
+    // Пересчитывается вместе с labeledFiles — O(числа файлов) на события
+    // модели, без прохода по строкам; сменились — levelCountsChanged.
+    const LogLevelCounts& levelCounts() const { return m_levelCounts; }
+
 signals:
     void modelFiltered(int totalRowsAfterFilter);
     // Набор файлов со строками или их метки сменились (U-23): view меняет
@@ -383,6 +390,8 @@ signals:
     void bookmarkSourceChanged();
     // Число строк файлов могло смениться (легенда).
     void fileLinesChanged();
+    // Числа записей по уровням сменились (U-48, levelCounts).
+    void levelCountsChanged();
     // Настройки фильтров (уровни, время, текстовые правила) заданы заново —
     // любым из сеттеров, ДО перефильтрации. Маркеры строк сюда не входят.
     // Показ полного лога (FullLogController) по нему узнаёт о правке фильтра.
@@ -453,6 +462,7 @@ private:
     QHash<QString, int> m_fileOrdinals;
     int m_nextColorIndex;
     QVector<LabeledFile> m_labeledFiles;
+    LogLevelCounts m_levelCounts{};
     QHash<const LogFile*, int> m_labeledIndex;
     int m_fileLabelMaxChars = 16;
     QPointer<LogModel> m_labelSource;

@@ -393,6 +393,10 @@ void ResidentLogStore::countFileLines(const QVector<std::shared_ptr<LogEntry>>& 
             }
         }
         m_fileLines[last].lines += sign;
+        // Числа уровней (U-48) — правило Statistics: первая строка записи
+        // (recordHead пуст) или свободный текст.
+        if (e->isPlainText() || !e->recordHead())
+            m_fileLines[last].levels[qBound(0, int(e->level()), kLogLevelCount - 1)] += sign;
         if (sign > 0)
             m_fileLines[last].maxLine = qMax<qint64>(m_fileLines[last].maxLine, e->originalLineNumber());
     }
@@ -404,6 +408,7 @@ void ResidentLogStore::zeroFileLines(const QString& filePath)
         if (f.file && f.file->filePath == filePath) {
             f.lines = 0;
             f.maxLine = 0;
+            f.levels = {};
         }
 }
 

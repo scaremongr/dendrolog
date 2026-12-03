@@ -133,6 +133,7 @@ add_subdirectory(compressed_tabs)
 add_subdirectory(command_output)
 add_subdirectory(time_delta)
 add_subdirectory(filter_summary)
+add_subdirectory(level_counts)
 add_subdirectory(message_templates)
 add_subdirectory(mainwindow_smoke)
 
