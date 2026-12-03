@@ -52,6 +52,8 @@
 #include "statisticspanel.h"
 #include "timelinehistogramwidget.h"
 #include "welcomewidget.h"
+#include "logtabwidget.h"
+#include "logtabbar.h"
 #include "scrollbarmarks.h"
 #include "scrollbarmarksoverlay.h"
 #include <QScrollBar>
@@ -1177,6 +1179,60 @@ static void checkNotFoundColour()
 }
 
 // ---------------------------------------------------------------------------
+// Отметка активности на ярлыке (U-50): точка цветом уровня Error или акцента
+// палитры, ширина вкладки от неё не меняется; после смены темы — как
+// созданная в новой.
+// ---------------------------------------------------------------------------
+static std::unique_ptr<QWidget> markedTabs()
+{
+    auto tabs = std::make_unique<LogTabWidget>();
+    tabs->addTab(new QWidget, QStringLiteral("app.log"));
+    tabs->addTab(new QWidget, QStringLiteral("worker.log"));
+    tabs->addTab(new QWidget, QStringLiteral("db.log"));
+    tabs->logTabBar()->setTabActivity(1, LogTabBar::Activity::Errors);
+    tabs->logTabBar()->setTabActivity(2, LogTabBar::Activity::Lines);
+    return tabs;
+}
+
+static void checkTabActivityMarks()
+{
+    ColorSchemeController controller;
+    AppSettings& s = AppSettings::instance();
+    for (const ThemeMode mode : {ThemeMode::Light, ThemeMode::Dark}) {
+        s.setThemeMode(mode);
+        testdocs::pump(20);
+        std::unique_ptr<QWidget> w = shown(markedTabs);
+        auto* tabs = static_cast<LogTabWidget*>(w.get());
+        LogTabBar* bar = tabs->logTabBar();
+        const QString theme = mode == ThemeMode::Dark ? QStringLiteral("dark") : QStringLiteral("light");
+        const int widthBefore = bar->tabRect(1).width();
+        bar->setTabActivity(1, LogTabBar::Activity::None);
+        CHECK(bar->tabRect(1).width() == widthBefore && bar->activityMarkRect(1).isEmpty(),
+              QStringLiteral("tab mark, %1: the mark does not change the tab width (%2 vs %3)")
+                  .arg(theme).arg(bar->tabRect(1).width()).arg(widthBefore));
+        bar->setTabActivity(1, LogTabBar::Activity::Errors);
+        testdocs::pump(20);
+        const QImage image = bar->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const auto centreColour = [&](int index) {
+            return image.pixelColor(bar->activityMarkRect(index).center());
+        };
+        const QRect r1 = bar->activityMarkRect(1);
+        CHECK(bar->activityColor(LogTabBar::Activity::Errors) == AppTheme::instance().logError,
+              QStringLiteral("tab mark, %1: errors use the Error level colour").arg(theme));
+        CHECK(bar->activityColor(LogTabBar::Activity::Lines) == bar->palette().color(QPalette::Highlight),
+              QStringLiteral("tab mark, %1: new lines use the accent").arg(theme));
+        CHECK(centreColour(1) == bar->activityColor(LogTabBar::Activity::Errors),
+              QStringLiteral("tab mark, %1: the error dot is drawn: %2 at %3,%4 (rect %5x%6, image %7x%8)")
+                  .arg(theme, centreColour(1).name()).arg(r1.center().x()).arg(r1.center().y())
+                  .arg(r1.width()).arg(r1.height()).arg(image.width()).arg(image.height()));
+        CHECK(centreColour(2) == bar->activityColor(LogTabBar::Activity::Lines),
+              QStringLiteral("tab mark, %1: the calm dot is drawn: %2").arg(theme, centreColour(2).name()));
+        CHECK(bar->activityMarkRect(0).isEmpty(), QStringLiteral("tab mark, %1: no mark, no dot").arg(theme));
+    }
+    checkRepaintsOnThemeChange("Tab activity marks", markedTabs);
+}
+
+// ---------------------------------------------------------------------------
 // Таймлайн слитой вкладки (U-45): верхний график — части по файлам цветами
 // легенды (AppTheme::fileColor), у одного файла и в режиме меток Hidden —
 // одна серия; файл, скрытый фильтром по файлу, не рисуется; плашка колонки
@@ -1611,6 +1667,7 @@ int main(int argc, char** argv)
     checkScrollbarMarks(QDir(temporary.path()));
     checkTimelineFileColors(QDir(temporary.path()));
     checkMutedLabelInSplitter();
+    checkTabActivityMarks();
 
     QFile::remove(AppSettings::iniFilePath());
     if (failures) {

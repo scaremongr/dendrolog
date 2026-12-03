@@ -525,6 +525,145 @@ static void checkNewLinesIndicator(const QDir& dir, const QString& name, const Q
     CHECK(view.newLinesBelow() == 2, name + ": counting works after the rewrite");
 }
 
+// Активность вкладки (U-50): дописанное, пока вкладку не видят, —
+// строки и записи Error + Fatal против перебора дописанного; первая
+// загрузка, полная перезагрузка, смена кодировки и добавление файла — не
+// активность; «видят» — сброс; строка без '\n', дописанная потом, — одна.
+static void checkTabActivity(const QDir& dir, const QString& name, const QString& schema)
+{
+    // Записи с уровнем, продолжения — без метки (строка записи, не запись).
+    struct Expect { qint64 lines = 0; qint64 errors = 0; };
+    const auto expectOf = [](const QByteArray& bytes) {
+        Expect e;
+        for (const QByteArray& line : bytes.split('\n')) {
+            if (line.isEmpty())
+                continue;
+            ++e.lines;
+            if (line.startsWith("2026-") && (line.contains(" ERROR - ") || line.contains(" FATAL - ")))
+                ++e.errors;
+        }
+        return e;
+    };
+    QByteArray head;
+    for (int i = 0; i < 200; ++i)
+        head += record(i, i % 7 ? "INFO" : "ERROR", "start " + QByteArray::number(i));
+    const QString path = testdocs::writeFile(dir, name + "-activity.log", head);
+    LogViewWidget tab;
+    tab.resize(900, 400);
+    tab.setParserPattern(schema);
+    tab.setShowFields(true);
+    CHECK(tab.isActivityWatched() && tab.unseenActivity().isEmpty(),
+          name + ": activity: a tab without a window counts as seen");
+    tab.setActivityWatched(false);
+    int changes = 0;
+    qint64 signalledLines = 0, signalledErrors = 0;
+    QObject::connect(&tab, &LogViewWidget::activityChanged, [&] { ++changes; });
+    QObject::connect(&tab, &LogViewWidget::tailAppended, [&](qint64 l, qint64 e) {
+        signalledLines += l;
+        signalledErrors += e;
+    });
+    tab.addLogFile(path);
+    tab.show();
+    CHECK(settled(tab), name + ": activity: initial load");
+    CHECK(tab.unseenActivity().isEmpty() && changes == 0 && signalledLines == 0,
+          name + ": activity: the initial load is not activity");
+
+    Expect expected;
+    int second = 200;
+    const auto append = [&](const QString& file, const QByteArray& bytes, bool counted = true) {
+        CHECK(testdocs::appendToFile(file, bytes), name + ": activity: append");
+        tab.reloadChangedFiles(/*force=*/true);
+        CHECK(settled(tab), name + ": activity: reload settles");
+        if (counted) {
+            const Expect e = expectOf(bytes);
+            expected.lines += e.lines;
+            expected.errors += e.errors;
+        }
+    };
+    const auto matches = [&](const QString& what) {
+        const LogViewWidget::Activity a = tab.unseenActivity();
+        CHECK(a.lines == expected.lines && a.errors == expected.errors,
+              name + QStringLiteral(": activity: %1: %2 lines, %3 errors, expected %4, %5")
+                         .arg(what).arg(a.lines).arg(a.errors).arg(expected.lines).arg(expected.errors));
+    };
+
+    // --- Дозапись в фоне: строки и ошибки ---------------------------------
+    QByteArray tail;
+    for (int i = 0; i < 9; ++i, ++second)
+        tail += record(second, i % 4 == 0 ? "ERROR" : (i == 5 ? "FATAL" : "INFO"),
+                       "tail " + QByteArray::number(i));
+    append(path, tail);
+    matches(QStringLiteral("a tail in the background"));
+    CHECK(changes > 0, name + ": activity: activityChanged on the tail");
+    // Многострочная запись: строка продолжения — строка, но не ошибка.
+    append(path, record(second++, "ERROR", "with trace") + "    at Foo.bar(Foo.java:10)\n"
+                     + "    at Foo.main(Foo.java:3)\n");
+    matches(QStringLiteral("a multi-line record"));
+
+    // --- Строка без '\n', дописанная потом, не считается дважды ------------
+    const QByteArray partial = record(second++, "ERROR", "partial line");
+    append(path, partial.left(partial.size() - 1));
+    matches(QStringLiteral("a provisional line"));
+    CHECK(testdocs::appendToFile(path, QByteArray("\n") + record(second++, "INFO", "after partial")),
+          name + ": activity: finish the provisional line");
+    tab.reloadChangedFiles(/*force=*/true);
+    CHECK(settled(tab), name + ": activity: reload settles");
+    expected.lines += 1;
+    matches(QStringLiteral("the provisional line finished"));
+    CHECK(signalledLines == expected.lines && signalledErrors == expected.errors,
+          name + QStringLiteral(": activity: tailAppended sums to the tail: %1, %2")
+                     .arg(signalledLines).arg(signalledErrors));
+
+    // --- Полная перезагрузка (переписанный файл) — не активность -----------
+    {
+        QByteArray rewritten;
+        for (int i = 0; i < 150; ++i)
+            rewritten += record(i, i % 5 ? "INFO" : "FATAL", "rewritten " + QByteArray::number(i));
+        testdocs::writeFile(dir, name + "-activity.log", rewritten);
+        tab.reloadChangedFiles(/*force=*/true);
+        CHECK(settled(tab), name + ": activity: rewrite settles");
+        CHECK(tab.model()->totalLineCount() == 150, name + ": activity: the rewrite is reloaded");
+        matches(QStringLiteral("after a full reload"));
+        second = 150;
+    }
+
+    // --- Смена кодировки (перечитывание) — не активность -------------------
+    if (const LogFilePtr file = tab.loadedFiles().value(0)) {
+        tab.setFileEncoding(file, TextEncoding::Windows1251);
+        CHECK(settled(tab), name + ": activity: encoding switch settles");
+        matches(QStringLiteral("after an encoding switch"));
+    }
+
+    // --- Видят — сброс; дозапись на виду не копится -------------------------
+    const int before = changes;
+    tab.setActivityWatched(true);
+    CHECK(tab.unseenActivity().isEmpty() && changes == before + 1,
+          name + ": activity: seeing the tab clears the mark");
+    expected = {};
+    const qint64 signalledBefore = signalledLines;
+    append(path, record(second++, "ERROR", "seen"), /*counted=*/false);
+    CHECK(tab.unseenActivity().isEmpty(), name + ": activity: a watched tab does not count");
+    CHECK(signalledLines == signalledBefore + 1, name + ": activity: tailAppended still reports it");
+    tab.setActivityWatched(false);
+    CHECK(tab.unseenActivity().isEmpty(), name + ": activity: going to the background starts at zero");
+
+    // --- Слитая вкладка: добавление файла — не активность, его дозапись — да
+    QByteArray other;
+    for (int i = 0; i < 120; ++i)
+        other += record(i * 2, i % 3 ? "INFO" : "ERROR", "other " + QByteArray::number(i));
+    const QString otherPath = testdocs::writeFile(dir, name + "-activity-2.log", other);
+    tab.addLogFile(otherPath);
+    CHECK(settled(tab), name + ": activity: second file loads");
+    CHECK(tab.loadedFiles().size() == 2, name + ": activity: merged tab");
+    matches(QStringLiteral("after adding a file"));
+    append(otherPath, record(second++, "FATAL", "merged a") + record(second++, "INFO", "merged b"));
+    matches(QStringLiteral("a tail of the second file"));
+    append(path, record(second++, "ERROR", "first again"));
+    matches(QStringLiteral("a tail of the first file"));
+    tab.setActivityWatched(true);
+    CHECK(tab.unseenActivity().isEmpty(), name + ": activity: merged tab cleared");
+}
+
 // Текст в UTF-16/UTF-32 без BOM (BOM пишется один раз — в начале файла).
 static QByteArray encoded(QStringConverter::Encoding encoding, const QString& text)
 {
@@ -2973,6 +3112,7 @@ int main(int argc, char** argv)
     checkLineNumbers(dir, QStringLiteral("resident"), schema);
     checkJumps(dir, QStringLiteral("resident"), schema);
     checkNewLinesIndicator(dir, QStringLiteral("resident"), schema);
+    checkTabActivity(dir, QStringLiteral("resident"), schema);
     checkWideTail(dir, QStringLiteral("utf16le"), schema, QStringConverter::Utf16LE,
                   QByteArray("\xFF\xFE", 2));
     checkWideTail(dir, QStringLiteral("utf16be"), schema, QStringConverter::Utf16BE,
@@ -3003,6 +3143,7 @@ int main(int argc, char** argv)
     checkLineNumbers(dir, QStringLiteral("indexed"), schema);
     checkJumps(dir, QStringLiteral("indexed"), schema);
     checkNewLinesIndicator(dir, QStringLiteral("indexed"), schema);
+    checkTabActivity(dir, QStringLiteral("indexed"), schema);
     checkEncodingSwitch(dir, schema);
     checkLocatorLive(dir, schema);
     settings.setIndexedThresholdMB(512);

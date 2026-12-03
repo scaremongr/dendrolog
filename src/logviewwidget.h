@@ -228,6 +228,27 @@ public:
     // Сюда же входит фоновая сверка строк RecordLocator (R-1).
     bool isLoading() const { return m_loading; }
 
+    // Активность вкладки (U-50): строки, дописанные в её файлы, пока её не
+    // видят. Считается только дозапись (авто-обновление, F5 по выросшему
+    // файлу, stdin, вывод команды); первая загрузка, полная перезагрузка,
+    // перечитывание (кодировка, формат строк), переход порога и добавление
+    // файла — нет. Счёт — разность LogModel::contentTally до и после порции
+    // дозаписи: O(числа файлов), без прохода по строкам; дописанная потом
+    // строка без '\n' перечитывается и второй раз не считается. Ошибки —
+    // записи Error + Fatal, как на кнопках уровней (U-48).
+    struct Activity {
+        qint64 lines = 0;
+        qint64 errors = 0;
+        bool isEmpty() const { return lines <= 0 && errors <= 0; }
+        bool operator==(const Activity& o) const { return lines == o.lines && errors == o.errors; }
+    };
+    // Вкладку видят (активная в окне) — счёт сброшен и не копится; не видят
+    // — копится. Решает окно; без окна вкладку считают видимой.
+    void setActivityWatched(bool watched);
+    bool isActivityWatched() const { return m_activityWatched; }
+    // Дописано, пока вкладку не видели (с последнего setActivityWatched(true)).
+    Activity unseenActivity() const;
+
     // Задаёт схему извлечения блоков для парсера (применяется к следующим загрузкам).
     void setParserPattern(const QString& pattern);
     // «Show selected fields only» (F-17, шаг 3): только показ колонок.
@@ -435,6 +456,12 @@ signals: // Сигналы, которые LogViewWidget будет пробра
 
     // Началась/закончилась фоновая загрузка данных вкладки (см. isLoading()).
     void loadingChanged(bool loading);
+
+    // U-50: порция дозаписи — строк и записей Error + Fatal в ней; на каждую
+    // порцию, видят вкладку или нет (задел оповещений по правилу, F-16).
+    void tailAppended(qint64 lines, qint64 errors);
+    // unseenActivity() сменилась (копится или сброшена).
+    void activityChanged();
 
     // Новые сигналы для информации о строках
     void totalRowCountChanged(int totalRows);
@@ -860,6 +887,15 @@ private:
 
     // Кэш агрегата loadInFlight по всем файлам вкладки (см. updateLoadingState).
     bool m_loading = false;
+
+    // Активность (U-50): видят ли вкладку и сколько дописано без её глаз
+    // (со знаком: снятая предварительная строка — минус, её перечитывание —
+    // плюс; наружу — не меньше нуля).
+    bool m_activityWatched = true;
+    Activity m_unseen;
+    // Порция дозаписи: f() меняет строки хранилища, разность contentTally до
+    // и после — дописанное (tailAppended, счёт активности).
+    template <typename F> void countTailChange(F&& f);
 
     // ---- Состояние вкладки (R-4) ---------------------------------------------------
     // Фильтры снимка с привязкой к схеме вкладки (bindFields).

@@ -19,11 +19,26 @@
 // Собственный разбор мыши (а не встроенный setMovable) нужен именно чтобы в
 // одном жесте различать «переставить» и «объединить»: во время drag рисуется
 // либо линия-вставка (reorder), либо подсветка целевой вкладки (merge).
+//
+// Отметка активности (U-50): точка в левом верхнем углу ярлыка — в фоновую
+// вкладку дописаны строки (спокойный акцент, Highlight палитры) или среди
+// них есть Error / Fatal (цвет уровня Error, AppTheme). Рисуется поверх
+// ярлыка: ширина вкладки от неё не меняется; цвета берутся при отрисовке —
+// смена темы видна сразу. Что отмечать, решает окно (setTabActivity);
+// отметка хранится в tabData и переезжает вместе с вкладкой.
 class LogTabBar : public QTabBar
 {
     Q_OBJECT
 public:
     explicit LogTabBar(QWidget* parent = nullptr);
+
+    enum class Activity { None = 0, Lines = 1, Errors = 2 };
+    void setTabActivity(int index, Activity activity);
+    Activity tabActivity(int index) const;
+    // Где рисуется точка вкладки index (шов теста); пусто — отметки нет.
+    QRect activityMarkRect(int index) const;
+    // Цвет точки при нынешней палитре и теме.
+    QColor activityColor(Activity activity) const;
 
 signals:
     // Правый клик по вкладке index; globalPos — где показать меню.

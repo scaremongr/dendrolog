@@ -381,6 +381,16 @@ public:
     // модели, без прохода по строкам; сменились — levelCountsChanged.
     const LogLevelCounts& levelCounts() const { return m_levelCounts; }
 
+    // Строк и записей по уровням в хранилище ПРЯМО СЕЙЧАС (U-50: счёт
+    // дозаписи — разность до и после порции) — O(числа файлов), без прохода
+    // по строкам и без ожидания событий модели (levelCounts обновляется по
+    // rowsInserted, а строки, скрытые фильтром, его не шлют).
+    struct ContentTally {
+        qint64 lines = 0;
+        LogLevelCounts levels{};
+    };
+    ContentTally contentTally() const;
+
 signals:
     void modelFiltered(int totalRowsAfterFilter);
     // Набор файлов со строками или их метки сменились (U-23): view меняет

@@ -2164,6 +2164,45 @@ void LogViewWidget::startIndexedLoad(const LogFilePtr& logFile, FileEncoding enc
     updateLoadingState();
 }
 
+template <typename F>
+void LogViewWidget::countTailChange(F&& f)
+{
+    const LogModel::ContentTally before = m_model->contentTally();
+    f();
+    const LogModel::ContentTally after = m_model->contentTally();
+    const auto errorsOf = [](const LogModel::ContentTally& t) {
+        return t.levels[int(LogLevel::Error)] + t.levels[int(LogLevel::Fatal)];
+    };
+    const qint64 lines = after.lines - before.lines;
+    const qint64 errors = errorsOf(after) - errorsOf(before);
+    if (lines == 0 && errors == 0)
+        return;
+    emit tailAppended(lines, errors);
+    if (m_activityWatched)
+        return;
+    const Activity was = unseenActivity();
+    m_unseen.lines += lines;
+    m_unseen.errors += errors;
+    if (!(unseenActivity() == was))
+        emit activityChanged();
+}
+
+void LogViewWidget::setActivityWatched(bool watched)
+{
+    if (watched == m_activityWatched)
+        return;
+    m_activityWatched = watched;
+    const bool had = !unseenActivity().isEmpty();
+    m_unseen = Activity{};
+    if (had)
+        emit activityChanged();
+}
+
+LogViewWidget::Activity LogViewWidget::unseenActivity() const
+{
+    return {qMax<qint64>(0, m_unseen.lines), qMax<qint64>(0, m_unseen.errors)};
+}
+
 void LogViewWidget::handleIndexBatchReady(const LogFilePtr& logFile,
                                           qint64 firstLine, qint64 count)
 {
@@ -2174,7 +2213,10 @@ void LogViewWidget::handleIndexBatchReady(const LogFilePtr& logFile,
     // initialLoadDone) помечаются «новыми» (зелёный маркер гаттера).
     const bool tailAppend =
         m_fileReloadStates.value(logFile->filePath).initialLoadDone;
-    store->appendIndexedRows(logFile, firstLine, count, tailAppend);
+    if (tailAppend)
+        countTailChange([&] { store->appendIndexedRows(logFile, firstLine, count, true); });
+    else
+        store->appendIndexedRows(logFile, firstLine, count, false);
     // Строки показаны модели — локатор сверяет ожидающие идентификаторы
     // этого диапазона (O(log K + найденные), диапазон не просматривается).
     m_model->recordLocator().indexedRange(logFile, firstLine, count);
@@ -2522,7 +2564,9 @@ bool LogViewWidget::reloadChangedFiles(bool force)
                 if (partialStartedRecord)
                     context.nextLogicalEntryId = partial->logicalEntryId();
                 context.nextLineNumber = partial->originalLineNumber();
-                m_model->removeEntry(partial);
+                // Строка снова придёт порцией дозаписи — счёт активности
+                // (U-50) её снимает, чтобы не посчитать дважды.
+                countTailChange([&] { m_model->removeEntry(partial); });
                 st.lastEntry = st.prevEntry;
                 st.prevEntry.reset();
                 from = st.lastLineStart;
@@ -2572,7 +2616,7 @@ void LogViewWidget::handleIncrementalEntriesParsed(
     rememberLastLines(st, batch);
 
     // Append entries directly — no model reset, selection preserved.
-    m_model->appendEntries(batch);
+    countTailChange([&] { m_model->appendEntries(batch); });
     if (!m_model->isIndexedBackend())
         m_model->recordLocator().residentBatch(batch);
 }

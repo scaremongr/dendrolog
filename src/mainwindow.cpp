@@ -10,6 +10,7 @@
 #include "encodingindicator.h"
 #include "lineformatindicator.h"
 #include "logtabwidget.h"
+#include "logtabbar.h"
 #include "schemaeditorwindow.h"
 #include "fulllogcontroller.h"
 #include "gotodialog.h"
@@ -2266,6 +2267,10 @@ LogViewWidget* MainWindow::createLogViewWidget()
     // и флаг авто-обновления, который могла поставить память.
     view->setFileMemory(m_fileMemory.get());
     connect(view, &LogViewWidget::commandStateChanged, this, [this, view]() { updateTabLabel(view); });
+    // Отметка активности на ярлыке (U-50): копится, пока вкладка не
+    // активна; активной её делает onCurrentTabChanged.
+    view->setActivityWatched(false);
+    connect(view, &LogViewWidget::activityChanged, this, [this, view]() { updateTabLabel(view); });
     connect(view, &LogViewWidget::statusMessage, this,
             [this](const QString& text) { statusBar()->showMessage(text, 10000); });
     // Распаковка сжатого файла (F-2): строка состояния и кнопка отмены — по
@@ -3174,6 +3179,11 @@ void MainWindow::onCurrentTabChanged(int index)
     }
 
     LogViewWidget *currentView = qobject_cast<LogViewWidget *>(ui->tabWidget->widget(index));
+    // Видят только активную вкладку (U-50): её отметка гаснет, остальные
+    // копят дописанное.
+    for (int i = 0; i < ui->tabWidget->count(); ++i)
+        if (auto* tab = qobject_cast<LogViewWidget*>(ui->tabWidget->widget(i)))
+            tab->setActivityWatched(i == index);
     // Редактор схем (немодальный) описывает активную вкладку: Apply to Tab
     // ставит схему ей (FieldSchemaController — вкладке дока), образцы и
     // покрытие — её строки.
@@ -3304,6 +3314,20 @@ void MainWindow::updateTabLabel(LogViewWidget* view)
     }
     if (view->autoReload())
         tip += QStringLiteral("\n\n") + tr("Auto-reload is on for this tab.");
+    // Дописано, пока вкладку не видели (U-50): строка подсказки и точка.
+    const LogViewWidget::Activity activity = view->unseenActivity();
+    LogTabBar::Activity mark = LogTabBar::Activity::None;
+    if (!activity.isEmpty()) {
+        QString line = activity.lines == 1 ? tr("1 new line")
+                                           : tr("%1 new lines").arg(activity.lines);
+        if (activity.errors > 0)
+            line += QStringLiteral(", ") + (activity.errors == 1 ? tr("1 error")
+                                                                 : tr("%1 errors").arg(activity.errors));
+        tip += QStringLiteral("\n\n") + line;
+        mark = activity.errors > 0 ? LogTabBar::Activity::Errors : LogTabBar::Activity::Lines;
+    }
+    if (auto* bar = ui->tabWidget->logTabBar())
+        bar->setTabActivity(idx, mark);
     ui->tabWidget->setTabText(idx, text);
     ui->tabWidget->setTabToolTip(idx, tip);
     // Вкладки с авто-обновлением отмечены значком — видно, какие логи «живые».

@@ -46,6 +46,7 @@
 #include "patternspanel.h"
 #include "logmodel.h"
 #include "logtabwidget.h"
+#include "logtabbar.h"
 #include "logviewwidget.h"
 #include "mainwindow.h"
 #include "lineformatindicator.h"
@@ -5681,6 +5682,91 @@ void scenarioAutoReload(MainWindow& win, const QDir& dir)
     check(waitFor([&]() { return tabs(win)->count() == n - 1; }), QStringLiteral("grow.log closes"));
 }
 
+// Отметка активности на ярлыке (U-50): две вкладки с растущими файлами и
+// авто-обновлением — у фоновой после дозаписи точка и строка подсказки
+// «N new lines, K errors», у активной нет; переключение гасит; значок
+// авто-обновления и прежняя подсказка на месте.
+void scenarioTabActivity(MainWindow& win, const QDir& dir)
+{
+    section(QStringLiteral("activity mark on a background tab"));
+    const auto lines = [](const char* name, int from, int count, const char* level) {
+        QByteArray out;
+        for (int i = from; i < from + count; ++i)
+            out += QStringLiteral("2026-11-27 10:%1:%2.000 [main] %3 - %4 line %5\n")
+                       .arg((i / 60) % 60, 2, 10, QLatin1Char('0')).arg(i % 60, 2, 10, QLatin1Char('0'))
+                       .arg(QLatin1String(level), QLatin1String(name)).arg(i).toUtf8();
+        return out;
+    };
+    const QString pathA = testdocs::writeFile(dir, QStringLiteral("active-a.log"), lines("a", 0, 100, "INFO"));
+    const QString pathB = testdocs::writeFile(dir, QStringLiteral("active-b.log"), lines("b", 0, 100, "ERROR"));
+    const int tabsBefore = tabs(win)->count();
+    win.openCommandLine(OpenRouting::parseCommandLine({ pathA }));
+    win.openCommandLine(OpenRouting::parseCommandLine({ pathB }));
+    check(waitFor([&]() { return tabIndexForFile(win, pathA) >= 0 && tabIndexForFile(win, pathB) >= 0; }),
+          QStringLiteral("activity: both files open"));
+    auto* tabA = qobject_cast<LogViewWidget*>(tabs(win)->widget(tabIndexForFile(win, pathA)));
+    auto* tabB = qobject_cast<LogViewWidget*>(tabs(win)->widget(tabIndexForFile(win, pathB)));
+    if (!tabA || !tabB || tabA == tabB) {
+        check(false, QStringLiteral("activity: two separate tabs"));
+        return;
+    }
+    check(waitLoaded(tabA, 100) && waitLoaded(tabB, 100), QStringLiteral("activity: both load"));
+    LogTabBar* bar = tabs(win)->logTabBar();
+    const auto index = [&](LogViewWidget* t) { return tabs(win)->indexOf(t); };
+    const auto mark = [&](LogViewWidget* t) { return bar->tabActivity(index(t)); };
+    const auto tip = [&](LogViewWidget* t) { return tabs(win)->tabToolTip(index(t)); };
+    tabs(win)->setCurrentWidget(tabA);
+    tabA->setAutoReload(true);
+    tabB->setAutoReload(true);
+    check(mark(tabA) == LogTabBar::Activity::None && mark(tabB) == LogTabBar::Activity::None,
+          QStringLiteral("activity: loading is not activity"));
+    check(!tabs(win)->tabIcon(index(tabA)).isNull() && !tabs(win)->tabIcon(index(tabB)).isNull(),
+          QStringLiteral("activity: auto-reload icons on both tabs"));
+    const int widthB = bar->tabRect(index(tabB)).width();
+
+    // Фоновая B: 3 INFO + 2 ERROR. Активная A: дописано, отметки нет.
+    testdocs::appendToFile(pathB, lines("b", 100, 3, "INFO") + lines("b", 103, 2, "ERROR"));
+    testdocs::appendToFile(pathA, lines("a", 100, 4, "ERROR"));
+    check(waitFor([&]() { return tabB->model()->totalLineCount() == 105 && tabA->model()->totalLineCount() == 104
+                                 && !tabA->isLoading() && !tabB->isLoading(); }, 15000),
+          QStringLiteral("activity: the timer reads both tails (%1, %2)")
+              .arg(tabA->model()->totalLineCount()).arg(tabB->model()->totalLineCount()));
+    check(mark(tabB) == LogTabBar::Activity::Errors,
+          QStringLiteral("activity: the background tab has a red mark (%1)").arg(int(mark(tabB))));
+    check(tip(tabB).contains(QStringLiteral("5 new lines, 2 errors")),
+          QStringLiteral("activity: the tooltip counts lines and errors: %1").arg(tip(tabB)));
+    check(tip(tabB).contains(QDir::toNativeSeparators(pathB)) && tip(tabB).contains(QStringLiteral("Auto-reload")),
+          QStringLiteral("activity: the tooltip keeps the path and auto-reload: %1").arg(tip(tabB)));
+    check(!tabs(win)->tabIcon(index(tabB)).isNull(), QStringLiteral("activity: auto-reload icon stays"));
+    check(bar->tabRect(index(tabB)).width() == widthB, QStringLiteral("activity: the tab keeps its width"));
+    check(!bar->activityMarkRect(index(tabB)).isEmpty()
+              && bar->tabRect(index(tabB)).contains(bar->activityMarkRect(index(tabB))),
+          QStringLiteral("activity: the mark is drawn on its tab"));
+    check(mark(tabA) == LogTabBar::Activity::None && !tip(tabA).contains(QStringLiteral("new line")),
+          QStringLiteral("activity: the active tab has no mark: %1").arg(tip(tabA)));
+
+    // Открыли B — отметка гаснет; дописали в A, теперь фоновую, без ошибок.
+    tabs(win)->setCurrentWidget(tabB);
+    check(mark(tabB) == LogTabBar::Activity::None && !tip(tabB).contains(QStringLiteral("new line")),
+          QStringLiteral("activity: opening the tab clears the mark: %1").arg(tip(tabB)));
+    testdocs::appendToFile(pathA, lines("a", 104, 1, "INFO"));
+    check(waitFor([&]() { return mark(tabA) != LogTabBar::Activity::None && !tabA->isLoading(); }, 15000),
+          QStringLiteral("activity: the now background tab gets a mark"));
+    check(mark(tabA) == LogTabBar::Activity::Lines && tip(tabA).contains(QStringLiteral("1 new line"))
+              && !tip(tabA).contains(QStringLiteral("error")),
+          QStringLiteral("activity: no errors — the calm mark and only lines: %1").arg(tip(tabA)));
+    tabs(win)->setCurrentWidget(tabA);
+    check(mark(tabA) == LogTabBar::Activity::None, QStringLiteral("activity: switching back clears it"));
+
+    tabA->setAutoReload(false);
+    tabB->setAutoReload(false);
+    for (LogViewWidget* t : {tabA, tabB}) {
+        tabs(win)->setCurrentWidget(t);
+        command(win, QStringLiteral("closeTab"))->trigger();
+    }
+    check(waitFor([&]() { return tabs(win)->count() == tabsBefore; }), QStringLiteral("activity: tabs close"));
+}
+
 // Раскладка доков и тулбаров перед выходом — её должно восстановить
 // следующее окно (saveState / restoreState через ini).
 struct DockLayout {
@@ -5946,6 +6032,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         scenarioMakeField(win, dir);
         scenarioFileLabels(win);
         scenarioAutoReload(win, dir);
+        scenarioTabActivity(win, dir);
         scenarioTar(win, fx); // после сценариев, которым нужен alpha в Recent Files
         scenarioLineFormat(win, fx);
         scenarioFileSchemas(win, fx);

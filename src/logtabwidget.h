@@ -15,6 +15,7 @@ class LogTabWidget : public QTabWidget
     Q_OBJECT
 public:
     explicit LogTabWidget(QWidget* parent = nullptr);
+    LogTabBar* logTabBar() const { return m_bar; }
 
 signals:
     void tabContextMenuRequested(int index, const QPoint& globalPos);

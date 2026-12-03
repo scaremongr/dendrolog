@@ -1,5 +1,7 @@
 #include "logtabbar.h"
 
+#include "apptheme.h"
+
 #include <QApplication>
 #include <QMouseEvent>
 #include <QContextMenuEvent>
@@ -15,6 +17,38 @@ LogTabBar::LogTabBar(QWidget* parent)
     // можно тянуть.
     setMovable(false);
     setCursor(Qt::ArrowCursor);
+}
+
+void LogTabBar::setTabActivity(int index, Activity activity)
+{
+    if (index < 0 || index >= count() || tabActivity(index) == activity)
+        return;
+    setTabData(index, activity == Activity::None ? QVariant() : QVariant(int(activity)));
+    update(tabRect(index));
+}
+
+LogTabBar::Activity LogTabBar::tabActivity(int index) const
+{
+    if (index < 0 || index >= count())
+        return Activity::None;
+    const QVariant data = tabData(index);
+    return data.isValid() ? Activity(data.toInt()) : Activity::None;
+}
+
+QRect LogTabBar::activityMarkRect(int index) const
+{
+    if (tabActivity(index) == Activity::None)
+        return {};
+    const QRect tab = tabRect(index);
+    // Размер — от шрифта (Windows и Linux, HiDPI), не меньше 6 px.
+    const int d = qMax(6, fontMetrics().height() / 3);
+    return QRect(tab.left() + 3, tab.top() + 3, d, d);
+}
+
+QColor LogTabBar::activityColor(Activity activity) const
+{
+    return activity == Activity::Errors ? AppTheme::instance().forLevel(LogLevel::Error)
+                                        : palette().color(QPalette::Highlight);
 }
 
 void LogTabBar::resetDragState()
@@ -149,10 +183,24 @@ void LogTabBar::paintEvent(QPaintEvent* event)
 {
     QTabBar::paintEvent(event);
 
+    QPainter p(this);
+    // Отметки активности (U-50) — поверх ярлыков, с кольцом цвета фона:
+    // точка видна и на значке, и на тексте.
+    for (int i = 0; i < count(); ++i) {
+        const QRect r = activityMarkRect(i);
+        if (r.isEmpty() || !r.intersects(event->rect()))
+            continue;
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(palette().color(QPalette::Window), 1.5));
+        p.setBrush(activityColor(tabActivity(i)));
+        p.drawEllipse(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5));
+        p.restore();
+    }
+
     if (!m_dragging)
         return;
 
-    QPainter p(this);
     const QColor accent = palette().color(QPalette::Highlight);
 
     if (m_mergeTarget >= 0) {

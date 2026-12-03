@@ -24,6 +24,14 @@ All notable changes to DendroLog are documented here. The format follows
   only or across lines highlight nothing. **View → Highlight Selected Text**
   turns it off (on by default, `[View] highlightOccurrences`).
 
+- **Activity mark on background tabs** (U-50). A tab whose files grew while
+  you were on another one gets a dot in the corner of its label — red when
+  the new lines hold an Error or Fatal record. The tab tooltip says how much:
+  *12 new lines, 2 errors*. Open the tab and the mark goes away. Only lines
+  appended to the end count (auto-reload, F5, standard input, command
+  output); loading a file, reloading a rewritten one, a new encoding or line
+  format and adding a file to the tab do not. The auto-reload icon stays.
+
 ## [0.7.1] — 2026-12-03
 
 **The schema editor is graphical, and the window explains itself.** An

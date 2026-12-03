@@ -195,6 +195,17 @@ int LogModel::findRowOfFile(const LogFile* file, int from, bool forward) const
                                                                  /*wrapAround=*/true));
 }
 
+LogModel::ContentTally LogModel::contentTally() const
+{
+    ContentTally out;
+    for (const LogStore::FileLines& f : m_store->fileLineCounts()) {
+        out.lines += f.lines;
+        for (int i = 0; i < kLogLevelCount; ++i)
+            out.levels[i] += f.levels[i];
+    }
+    return out;
+}
+
 void LogModel::refreshFileSet()
 {
     QVector<LogStore::FileLines> files = m_store->fileLineCounts();
