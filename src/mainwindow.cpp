@@ -2596,6 +2596,14 @@ void MainWindow::setupTimelineDock()
     // что и кнопка Reset в доке Time Filter.
     connect(m_timelinePanel, &TimelineHistogramWidget::resetRequested,
             this, &MainWindow::onResetTimeFilterClicked);
+    // Флажок закладки на шкале (U-55) — переход, как из панели Bookmarks.
+    connect(m_timelinePanel, &TimelineHistogramWidget::bookmarkActivated, this, [this](int id) {
+        if (!m_activeLogView || m_activeLogView->goToBookmarkId(id))
+            return;
+        m_statusLabel->setText(m_activeLogView->bookmarks().status(id) == BookmarkStore::Status::Missing
+                                   ? tr("The bookmarked line was not found in the file.")
+                                   : tr("The bookmarked line is not shown."));
+    });
 
     {
         QAction* toggle = m_timelineDockWidget->toggleViewAction();

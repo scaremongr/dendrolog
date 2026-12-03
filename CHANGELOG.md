@@ -8,6 +8,16 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Bookmarks on the timeline** (U-55). Each bookmark of the active tab is a
+  small flag above the timeline bar of its line's time, in the colour of the
+  bookmark marks on the scroll bar: the story of your investigation on the
+  time axis, next to the bursts and errors. A bookmark hidden by the filters
+  has a pale flag; one without a timestamp has none; bookmarks of one bar
+  share a flag. Hover a flag for the time, note and start of each bookmarked
+  line; click it to go to the bookmark (again — to the next one of that bar),
+  `Alt+←` comes back. The right-click menu over a flag has Go to Bookmark and
+  Remove Bookmark.
+
 - **Numbers on the level buttons.** Each button of the Log Levels toolbar
   shows how many records of its level the active tab holds — in the whole
   log, before any filter: *Error 127*. A level the log does not have is greyed

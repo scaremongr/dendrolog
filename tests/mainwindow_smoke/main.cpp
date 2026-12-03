@@ -1632,6 +1632,48 @@ void scenarioGlue(MainWindow& win, const Fixtures& fx, const QDir& dir)
                       && model->rowCount() == allRows && !chipOn(win, QStringLiteral("Time")),
                   QStringLiteral("Reset Time Filter from the timeline menu clears the filter"));
         }
+
+        // Закладки на шкале (U-55): флажок над корзиной закладки, подсказка
+        // с заметкой, щелчок выбирает строку закладки на вкладке и пишет
+        // историю переходов.
+        section(QStringLiteral("timeline bookmarks"));
+        {
+            int target = -1;
+            for (int row = allRows * 3 / 4; row < allRows && target < 0; ++row) {
+                const auto e = model->entryAt(row);
+                if (e && hasTimestampMs(e->timestampMs()))
+                    target = row;
+            }
+            check(target >= 0, QStringLiteral("a timed row for a bookmark"));
+            const int id = target >= 0
+                ? model->bookmarks().add(target, QStringLiteral("timeline smoke note")) : -1;
+            const qint64 ms = target >= 0 ? model->entryAt(target)->timestampMs() : 0;
+            check(id >= 0 && waitFor([&]() {
+                      return timeline->bookmarkFlagBins().contains(timeline->grid().binOf(ms));
+                  }),
+                  QStringLiteral("the bookmark gets a flag over its bin"));
+            const int flagBin = timeline->grid().binOf(ms);
+            check(timeline->bookmarkFlagText(flagBin).join(QLatin1Char('\n'))
+                      .contains(QStringLiteral("timeline smoke note")),
+                  QStringLiteral("the flag tooltip has the note: «%1»")
+                      .arg(timeline->bookmarkFlagText(flagBin).join(QLatin1Char('|'))));
+            const QVector<int> ids = timeline->bookmarkFlagIds(flagBin);
+            a->view()->goToRow(0);
+            const int historyBefore = int(a->navHistory().entries().size());
+            const int posBefore = a->navHistory().position();
+            QTest::mouseClick(timeline, Qt::LeftButton, {}, timeline->bookmarkFlagRect(flagBin).center());
+            const int selected = a->view()->userSelectedRow();
+            check(!ids.isEmpty() && selected >= 0 && model->bookmarks().idAtRow(selected) == ids.first(),
+                  QStringLiteral("a click on the flag selects the bookmark's row (row %1, bookmark %2)")
+                      .arg(selected).arg(selected >= 0 ? model->bookmarks().idAtRow(selected) : -1));
+            check(a->navHistory().position() != posBefore
+                      || int(a->navHistory().entries().size()) != historyBefore,
+                  QStringLiteral("the flag click is recorded in the navigation history"));
+            check(a->navHistory().canGoBack(), QStringLiteral("Back is available after the flag click"));
+            model->bookmarks().remove(id);
+            check(waitFor([&]() { return !timeline->bookmarkFlagIds(flagBin).contains(id); }),
+                  QStringLiteral("a removed bookmark loses its flag"));
+        }
         if (timelineDock && !timelineShown)
             timelineDock->hide();
     }
