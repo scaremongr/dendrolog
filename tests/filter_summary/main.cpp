@@ -42,7 +42,59 @@ using Kind = FilterSummary::Kind;
 static bool settled(LogViewWidget& tab)
 {
     return testdocs::waitFor([&] { return !tab.isLoading(); }, 60000)
-        && testdocs::settleViews(*tab.model(), [&] { return tab.isLoading(); });
+        && testdocs::settleViews(*tab.model(), [&] { return tab.isLoading() || tab.hasPendingFilterSummary(); });
+}
+
+static void checkAgainstModel(LogViewWidget& tab, const QString& label);
+
+// Порция, вставленная многими сериями (слитая резидентная вкладка, дописанный
+// файл, чьи строки чередуются по времени со строками другого): сводка
+// обновляется единицы раз, а не на серию (инвариант 3), числа после покоя верны.
+static void checkSeries(const QDir& dir)
+{
+    AppSettings::instance().setIndexedThresholdMB(512);
+    const QDateTime base = testdocs::fixtureBaseTime();
+    const auto line = [&](int sec, const char* file) {
+        return base.addSecs(sec).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")).toUtf8()
+            + " [main] INFO - line of " + file + " at " + QByteArray::number(sec) + "\n";
+    };
+    // Серий до 64: больше — резидентный стор перестраивает видимый список
+    // reset-ом (insertFilteredSorted), а не вставками.
+    const int n = 60;
+    QByteArray even, odd;
+    for (int i = 0; i < n; ++i)
+        even += line(2 * i, "even");
+    odd += line(10 * n, "odd");
+    const QString a = testdocs::writeFile(dir, QStringLiteral("series-even.log"), even);
+    const QString b = testdocs::writeFile(dir, QStringLiteral("series-odd.log"), odd);
+
+    LogViewWidget tab;
+    tab.resize(900, 500);
+    tab.show();
+    tab.addLogFile(a);
+    tab.addLogFile(b);
+    CHECK(settled(tab), "series: loads");
+    LogModel& model = *tab.model();
+    CHECK(!model.isIndexedBackend() && model.rowCount() == n + 1, "series: a resident merged tab");
+
+    QByteArray more;
+    for (int i = 0; i < n; ++i)
+        more += line(2 * i + 1, "odd");
+    int series = 0, updates = 0;
+    auto c1 = QObject::connect(&model, &QAbstractItemModel::rowsInserted, [&]() { ++series; });
+    auto c2 = QObject::connect(&tab, &LogViewWidget::filterSummaryChanged, [&]() { ++updates; });
+    const int before = tab.filterSummaryUpdates();
+    CHECK(testdocs::appendToFile(b, more) && tab.reloadChangedFiles(true) && settled(tab), "series: append");
+    QObject::disconnect(c1);
+    QObject::disconnect(c2);
+    std::printf("series: %d insert series, %d summary updates\n", series, updates);
+    CHECK(series >= n, QStringLiteral("series: the portion went in %1 insert series (expected many)").arg(series));
+    CHECK(updates <= 5 && tab.filterSummaryUpdates() - before == updates && updates >= 1,
+          QStringLiteral("series: %1 summary updates for %2 insert series").arg(updates).arg(series));
+    const FilterSummary s = tab.filterSummary();
+    CHECK(model.rowCount() == 2 * n + 1 && s.shown == 2 * n + 1 && s.total == 2 * n + 1,
+          QStringLiteral("series: %1 of %2 after the append (expected %3)").arg(s.shown).arg(s.total).arg(2 * n + 1));
+    checkAgainstModel(tab, QStringLiteral("series"));
 }
 
 static int rowsOfFile(LogModel& model, const QString& path)
@@ -184,6 +236,31 @@ static void checkTab(const QDir& dir, bool indexed)
     // Все строки скрыты: надпись поверх лога с виновниками.
     FilterEmptyNotice* notice = tab.filterNotice();
     CHECK(notice && notice->isHidden(), label + ": no notice while lines are shown");
+    // Шрифт надписи — интерфейса, а не моноширинный шрифт лога (окно ставит его
+    // view, как Settings → Font), и смена шрифта лога его не трогает.
+    const auto interfaceFont = [&](const QString& step) {
+        if (!notice)
+            return;
+        const QString app = QApplication::font().family();
+        const QWidget* title = notice->findChild<QWidget*>(QStringLiteral("filterEmptyTitle"));
+        const QWidget* text = notice->findChild<QWidget*>(QStringLiteral("filterEmptyText"));
+        CHECK(notice->font().family() == app && title && title->font().family() == app && text
+                  && text->font().family() == app && notice->chips()->font().family() == app
+                  && notice->font().pointSizeF() == QApplication::font().pointSizeF()
+                  && tab.view()->font().family() != app,
+              QStringLiteral("%1: notice font %2 (%3 pt) — the interface %4, not the log %5 (%6)")
+                  .arg(label, notice->font().family()).arg(notice->font().pointSizeF())
+                  .arg(app, tab.view()->font().family(), step));
+    };
+    QFont logFont(QStringLiteral("DejaVu Sans Mono"), 13);
+    logFont.setStyleHint(QFont::TypeWriter);
+    logFont.setFamilies({QStringLiteral("DejaVu Sans Mono"), QStringLiteral("Courier New"), QStringLiteral("monospace")});
+    tab.view()->setFont(logFont);
+    interfaceFont(QStringLiteral("monospace log font"));
+    logFont.setFamilies({QStringLiteral("Courier New"), QStringLiteral("Liberation Mono")});
+    logFont.setPointSize(17);
+    tab.view()->setFont(logFont);
+    interfaceFont(QStringLiteral("after the log font changed"));
     model.setRowMarkers({});
     model.setHiddenFiles({});
     model.setLogLevelFilter({});
@@ -384,6 +461,7 @@ int main(int argc, char** argv)
     checkFlash();
     checkTab(dir, false);
     checkTab(dir, true);
+    checkSeries(dir);
 
     if (failures) {
         std::fprintf(stderr, "filter_summary: %d failure(s)\n", failures);

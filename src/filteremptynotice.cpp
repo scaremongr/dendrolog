@@ -4,6 +4,7 @@
 #include "filterchipstrip.h"
 
 #include <QAbstractScrollArea>
+#include <QApplication>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -18,6 +19,7 @@ FilterEmptyNotice::FilterEmptyNotice(QAbstractScrollArea* view)
 {
     setObjectName(QStringLiteral("filterEmptyNotice"));
     setAttribute(Qt::WA_NoSystemBackground);
+    applyInterfaceFont();
 
     auto* layout = new QVBoxLayout(this);
     m_title = new QLabel(tr("No lines match the filters of this tab"), this);
@@ -60,6 +62,24 @@ void FilterEmptyNotice::setSummary(const FilterSummary& summary)
         : tr("All %1 lines are hidden by:").arg(FilterSummary::number(hidden)));
     m_chips->setSummary(summary);
     place();
+}
+
+void FilterEmptyNotice::applyInterfaceFont()
+{
+    // Надпись — дочерний виджет view и унаследовала бы его МОНОШИРИННЫЙ шрифт
+    // лога (и его смену в Settings). Шрифт интерфейса ставится явно со всеми
+    // свойствами: QWidget::setFont дополняет неразрешённые свойства шрифтом
+    // родителя, а у QApplication::font() маска разрешения пустая.
+    QFont f = QApplication::font();
+    f.setResolveMask(QFont::AllPropertiesResolved);
+    setFont(f);
+}
+
+void FilterEmptyNotice::changeEvent(QEvent* event)
+{
+    if (event->type() == QEvent::ApplicationFontChange)
+        applyInterfaceFont();
+    QFrame::changeEvent(event);
 }
 
 bool FilterEmptyNotice::eventFilter(QObject* watched, QEvent* event)

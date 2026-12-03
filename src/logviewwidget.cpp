@@ -250,10 +250,11 @@ LogViewWidget::LogViewWidget(QWidget *parent)
     connect(m_filterNotice, &FilterEmptyNotice::chipClicked, this, &LogViewWidget::filterChipActivated);
     connect(m_filterNotice, &FilterEmptyNotice::closeClicked, this, &LogViewWidget::filterChipCloseRequested);
     connect(m_filterNotice, &FilterEmptyNotice::resetRequested, this, &LogViewWidget::resetFiltersRequested);
-    const auto summaryChanged = [this]() {
-        updateFilterNotice();
-        emit filterSummaryChanged();
-    };
+    // Одно обновление на проход цикла событий: резидентная порция вставляется
+    // сериями (mergeEntries — beginInsertRows на каждый разрыв, у чередующихся
+    // по времени файлов их тысячи), и сводка на каждую серию была бы линейной
+    // работой GUI-пути батча. Числа читаются из модели в момент обновления.
+    const auto summaryChanged = [this]() { scheduleFilterSummary(); };
     connect(m_model, &LogModel::modelFiltered, this, summaryChanged);
     connect(m_model, &LogModel::filterSettingsChanged, this, summaryChanged);
     connect(m_model, &LogModel::fileSetChanged, this, summaryChanged);
@@ -2827,6 +2828,19 @@ FilterSummary LogViewWidget::filterSummary() const
     paused.rules = suspended->rules;
     paused.hiddenFiles = suspended->hiddenFiles;
     return FilterSummary::of(m_model, &paused);
+}
+
+void LogViewWidget::scheduleFilterSummary()
+{
+    if (m_filterSummaryPending)
+        return;
+    m_filterSummaryPending = true;
+    QMetaObject::invokeMethod(this, [this]() {
+        m_filterSummaryPending = false;
+        ++m_filterSummaryUpdates;
+        updateFilterNotice();
+        emit filterSummaryChanged();
+    }, Qt::QueuedConnection);
 }
 
 void LogViewWidget::updateFilterNotice()

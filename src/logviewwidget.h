@@ -406,6 +406,11 @@ public:
     // Числа и чипы фильтров вкладки: во время показа полного лога —
     // приостановленные фильтры (summary.paused).
     FilterSummary filterSummary() const;
+    // Сводка (тулбар Filters, надпись «все строки скрыты») обновляется
+    // отложенно, одним вызовом на проход цикла событий; ожидающее обновление
+    // видно здесь (покой по состоянию в тестах), число обновлений — счётчик.
+    bool hasPendingFilterSummary() const { return m_filterSummaryPending; }
+    int filterSummaryUpdates() const { return m_filterSummaryUpdates; }
     // Надпись поверх лога, когда фильтры скрыли все строки.
     FilterEmptyNotice* filterNotice() const { return m_filterNotice; }
 
@@ -922,6 +927,9 @@ private:
     void updateFullLogBar();
     // ---- U-46 ----
     FilterEmptyNotice* m_filterNotice = nullptr;
+    bool m_filterSummaryPending = false;
+    int m_filterSummaryUpdates = 0;
+    void scheduleFilterSummary();
     void updateFilterNotice();
     // Закладка, к которой только что перешли, скрыта фильтром: следующий
     // показ полного лога выбирает её, если пользователь вид не трогал.

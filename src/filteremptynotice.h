@@ -19,6 +19,7 @@ class QPushButton;
 // Только вид: показывать ли, решает владелец (LogViewWidget —
 // FilterSummary::allHidden); что делать по щелчку — окно. Дочерний виджет
 // view, сам держится по центру его вьюпорта (фильтр событий на view).
+// Шрифт — интерфейса (QApplication::font), а не моноширинный шрифт лога view.
 // Цвета — роли палитры (Base / ToolTip-роли не нужны: рамка — CardFrame-
 // цвета при отрисовке), без style sheet.
 // ============================================================================
@@ -37,11 +38,13 @@ signals:
     void resetRequested();
 
 protected:
+    void changeEvent(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
 
 private:
     void place();
+    void applyInterfaceFont();
 
     QAbstractScrollArea* m_view;
     QLabel* m_title = nullptr;
