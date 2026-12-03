@@ -296,6 +296,11 @@ public:
     // вызывающий). Меню колонок — objectName «columnsMenu», строки — «rowMenu».
     // keyboard — вызвано клавишей меню: всегда меню строки.
     QMenu* createContextMenu(const QPoint& viewportPos, bool keyboard = false);
+    // Текст, по которому строится шаблон строки row (U-24) — как у дока
+    // Patterns (MessageTemplates::collect): первая строка её записи, у
+    // свободного текста — сама строка. Пусто — строки нет. Одна строка с
+    // диска на индексном бэкенде, без сканирования.
+    QString patternSourceText(int row) const;
     // Пункты колонок: File Labels ▸ Name / Color Only / Hidden, Line Numbers,
     // Time Delta — с отметками по AppSettings; выбор пишет AppSettings и ini.
     // Общие у view и легенды файлов (FileLegend).
@@ -503,7 +508,13 @@ public:
         FindAll,        // все строки с текстом — списком в панели Search
         FilterInclude,  // оставить только строки с текстом
         FilterExclude,  // скрыть строки с текстом
-        Highlight       // окрасить строки с текстом (Row Highlighters)
+        Highlight,      // окрасить строки с текстом (Row Highlighters)
+        // «Lines Like This ▸» (U-24): text — регекс шаблона записи строки
+        // (MessageTemplates::regexFor), тот же, что у дока Patterns.
+        PatternShowOnly,  // оставить только строки шаблона
+        PatternHide,      // скрыть строки шаблона
+        PatternHighlight, // окрасить строки шаблона
+        PatternGoToNext   // следующая строка шаблона (быстрый поиск регексом)
     };
     Q_ENUM(TextAction)
 

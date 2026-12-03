@@ -2768,28 +2768,17 @@ void MainWindow::setupPatternsDock()
     // «Только этот шаблон» / «скрыть шаблон» — правило Text Filters с
     // регексом шаблона; тот же путь, что у контекстного меню лога.
     connect(m_patternsPanel, &PatternsPanel::filterRequested, this, [this](const QString& regex, bool exclude) {
-        addQuickFilter(regex, exclude, QString(), /*regex=*/true);
+        onViewTextAction(exclude ? LogListView::TextAction::PatternHide
+                                 : LogListView::TextAction::PatternShowOnly, regex);
     });
     connect(m_patternsPanel, &PatternsPanel::highlightRequested, this, [this](const QString& regex) {
-        LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
-        if (!m_markerPanel || !model)
-            return;
-        m_markerPanel->addQuickMarker(regex, /*regex=*/true);
-        QVector<HighlightPattern> markers = model->rowMarkers();
-        markers.append(m_markerPanel->markers().constLast());
-        model->setRowMarkers(markers);
-        updateFilterStatusButtons();
-        m_markerDockWidget->show();
-        m_markerDockWidget->raise();
+        onViewTextAction(LogListView::TextAction::PatternHighlight, regex);
     });
     // Следующая строка шаблона — быстрый поиск регексом от выбранной строки
-    // (в фоне, через край, как F3).
+    // (в фоне, через край, как F3). Тот же путь — «Lines Like This ▸» меню
+    // строки (U-24).
     connect(m_patternsPanel, &PatternsPanel::goToNextRequested, this, [this](const QString& regex) {
-        if (!m_activeLogView)
-            return;
-        TextQuery query(regex, Qt::CaseSensitive);
-        query.regex = true;
-        m_activeLogView->searchTextNext(query);
+        onViewTextAction(LogListView::TextAction::PatternGoToNext, regex);
     });
     connect(m_patternsPanel, &PatternsPanel::statusMessage, this,
             [this](const QString& text) { statusBar()->showMessage(text, 4000); });
@@ -4972,19 +4961,34 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
     case LogListView::TextAction::FilterExclude:
         addQuickFilter(text, action == LogListView::TextAction::FilterExclude);
         break;
-    case LogListView::TextAction::Highlight: {
+    case LogListView::TextAction::Highlight:
+    case LogListView::TextAction::PatternHighlight: {
         LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
         if (!m_markerPanel || !model)
             return;
         // Маркер всегда попадает в панель (ничего не затирает), а к вкладке —
         // вдобавок к уже применённым к ней маркерам.
-        m_markerPanel->addQuickMarker(text);
+        m_markerPanel->addQuickMarker(text, action == LogListView::TextAction::PatternHighlight);
         QVector<HighlightPattern> markers = model->rowMarkers();
         markers.append(m_markerPanel->markers().constLast());
         model->setRowMarkers(markers);
         updateFilterStatusButtons();
         m_markerDockWidget->show();
         m_markerDockWidget->raise();
+        break;
+    }
+    // Шаблон строки (U-24, док Patterns — F-15): text — регекс шаблона,
+    // правило Text Filters вкладки, как у выделенного текста.
+    case LogListView::TextAction::PatternShowOnly:
+    case LogListView::TextAction::PatternHide:
+        addQuickFilter(text, action == LogListView::TextAction::PatternHide, QString(), /*regex=*/true);
+        break;
+    case LogListView::TextAction::PatternGoToNext: {
+        if (!m_activeLogView)
+            return;
+        TextQuery query(text, Qt::CaseSensitive);
+        query.regex = true;
+        m_activeLogView->searchTextNext(query);
         break;
     }
     }

@@ -18,6 +18,15 @@ All notable changes to DendroLog are documented here. The format follows
   `Alt+←` comes back. The right-click menu over a flag has Go to Bookmark and
   Remove Bookmark.
 
+- **Lines like this one.** Right-click a line of the log: **Lines Like This ▸**
+  shows its message pattern (numbers and ids replaced with `#`; for a line of
+  a stack trace — the pattern of its record) and offers **Show Only**,
+  **Hide**, **Highlight** and **Go to the Next Line Like This**. The most
+  common way to read a log — "remove the noise that looks like this" — is one
+  click, without opening the Patterns panel; the rule is the same as that
+  panel's **Hide This Pattern** (a regular expression in Text Filters, removed
+  with `Reset Filters`). Also in the results of the Search panel (U-24).
+
 - **How long the selection takes.** Select text across several lines with the
   mouse (or `Shift+→` past the end of a line) and the status bar says
   *31 lines selected · 3.412 s* next to the line count: how many lines and the
