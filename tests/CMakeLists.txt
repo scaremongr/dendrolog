@@ -31,6 +31,31 @@ elseif(DENDROLOG_SANITIZER STREQUAL "thread")
         "TSAN_OPTIONS=suppressions=${_supp_dir}/tsan.supp:print_suppressions=0:second_deadlock_stack=1")
 endif()
 
+# Варианты тестов без шрифтов (P-11). Ширина знака на раннере Windows другая,
+# чем на Linux, и проверка картинки, зависящая от неё, падала только в
+# `build / windows` (U-49). Без шрифтов (fontconfig с пустым каталогом) Qt
+# рисует знаки квадратами шириной в кегль — шире любого настоящего шрифта, и
+# такой прогон повторил провал Windows один в один. Тест из списка ниже
+# получает второй тест <имя>_nofonts: тот же код, своя копия exe в
+# <каталог теста>/nofonts/ (свой каталог настроек — маркер portable рядом —
+# поэтому оба идут параллельно и не делят ini, схемы и память файлов) и
+# FONTCONFIG_FILE на развёрнутый шаблон tests/common/nofonts.conf.in.
+# Только Linux и только обычная сборка: fontconfig есть лишь там, а под
+# санитайзерами вариант удвоил бы самые долгие тесты набора.
+# Список — тесты с картинками и геометрией текста; mainwindow_smoke (~90 с)
+# не в нём: полный ctest -j4 вырос бы больше чем на 40 с.
+set(DENDROLOG_NOFONTS_TESTS
+    theme_mode row_chrome schema_edit logview_state filter_summary
+    level_counts time_delta)
+set(DENDROLOG_NOFONTS OFF)
+if(UNIX AND NOT APPLE AND NOT DENDROLOG_SANITIZER)
+    set(DENDROLOG_NOFONTS ON)
+    set(DENDROLOG_NOFONTS_DIR "${CMAKE_CURRENT_BINARY_DIR}/nofonts")
+    file(MAKE_DIRECTORY "${DENDROLOG_NOFONTS_DIR}/empty" "${DENDROLOG_NOFONTS_DIR}/cache")
+    configure_file("${PROJECT_SOURCE_DIR}/tests/common/nofonts.conf.in"
+        "${DENDROLOG_NOFONTS_DIR}/fonts.conf" @ONLY)
+endif()
+
 # dendrolog_add_test(<имя теста> LIBRARIES <цели>...
 #                    [TARGET <имя exe>] [TIMEOUT <секунды>] [COST <секунды>])
 # Исходник — main.cpp в каталоге, откуда вызвана функция; имя exe по
@@ -91,6 +116,30 @@ function(dendrolog_add_test test_name)
     if(WIN32)
         set_tests_properties(${test_name} PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${DENDROLOG_QT_BIN_DIR}")
+    endif()
+
+    if(DENDROLOG_NOFONTS AND test_name IN_LIST DENDROLOG_NOFONTS_TESTS)
+        set(_nofonts_name ${test_name}_nofonts)
+        set(_nofonts_dir "${CMAKE_CURRENT_BINARY_DIR}/nofonts")
+        file(MAKE_DIRECTORY "${_nofonts_dir}")
+        file(TOUCH "${_nofonts_dir}/portable")
+        add_custom_command(TARGET ${ARG_TARGET} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_nofonts_dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:${ARG_TARGET}>" "${_nofonts_dir}/"
+            COMMAND ${CMAKE_COMMAND} -E touch "${_nofonts_dir}/portable"
+            VERBATIM)
+        add_test(NAME ${_nofonts_name}
+            COMMAND "${_nofonts_dir}/$<TARGET_FILE_NAME:${ARG_TARGET}>")
+        set_tests_properties(${_nofonts_name} PROPERTIES
+            ENVIRONMENT "FONTCONFIG_FILE=${DENDROLOG_NOFONTS_DIR}/fonts.conf"
+            LABELS nofonts)
+        if(ARG_TIMEOUT)
+            set_tests_properties(${_nofonts_name} PROPERTIES TIMEOUT ${_timeout})
+        endif()
+        if(ARG_COST)
+            set_tests_properties(${_nofonts_name} PROPERTIES COST ${ARG_COST})
+        endif()
     endif()
 endfunction()
 

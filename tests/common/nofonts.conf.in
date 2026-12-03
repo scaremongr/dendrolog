@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<!--
+  Fontconfig без единого шрифта (P-11): шаблон, CMake разворачивает его в
+  каталог сборки (tests/nofonts/fonts.conf) с путями туда же. Варианты тестов
+  <имя>_nofonts идут с FONTCONFIG_FILE на этот файл: Qt рисует знаки
+  квадратами шириной в кегль — шире, чем шрифты раннера Windows, и проверки
+  картинок, зависящие от ширины знака, падают на Linux раньше, чем в
+  `build / windows`.
+-->
+<fontconfig>
+  <dir>@DENDROLOG_NOFONTS_DIR@/empty</dir>
+  <cachedir>@DENDROLOG_NOFONTS_DIR@/cache</cachedir>
+</fontconfig>
