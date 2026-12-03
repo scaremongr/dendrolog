@@ -163,6 +163,8 @@ set(DENDROLOG_CORE_SOURCES
     src/textmatchhighlighter.cpp
     src/viewexport.h
     src/viewexport.cpp
+    src/rowcopy.h
+    src/rowcopy.cpp
     src/searchresultscontroller.h
     src/searchresultscontroller.cpp
     src/fieldlayout.h

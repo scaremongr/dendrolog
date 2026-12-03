@@ -2597,6 +2597,8 @@ void MainWindow::setupSearchDock()
 
     // Тот же шрифт, что и у основных view, но на пункт мельче (searchResultsFont).
     m_searchResultsView->setFont(searchResultsFont());
+    connect(m_searchResultsView, &LogListView::statusMessage, this,
+            [this](const QString& text) { statusBar()->showMessage(text, 10000); });
     // Контекстное меню и Ctrl+колесо работают и здесь — над активной вкладкой.
     connect(m_searchResultsView, &LogListView::textActionRequested,
             this, &MainWindow::onViewTextAction);

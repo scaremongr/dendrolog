@@ -6,6 +6,7 @@
 #include "highlightpalette.h"
 #include "lineclassifier.h"
 #include "newlinesindicator.h"
+#include "rowcopy.h"
 #include "scrollbarmarks.h"
 #include "scrollbarmarksoverlay.h"
 #include "shortcutmanager.h"
@@ -47,6 +48,13 @@ LogListView::LogListView(QWidget *parent)
     setSelectionMode(QAbstractItemView::SingleSelection);
     setSelectionBehavior(QAbstractItemView::SelectRows);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+    // Фоновое копирование строк (S-28): буфер обмена — по доставке итога.
+    m_copyJob = new RowCopyJob(this);
+    connect(m_copyJob, &RowCopyJob::finished, this, [this](const QString& text, int rows) {
+        QApplication::clipboard()->setText(text);
+        emit statusMessage(tr("Copied %n line(s)", nullptr, rows));
+    });
     // Предотвращаем O(N) обход всех строк внутри QListView при resize/layout
     setUniformItemSizes(true);
     
@@ -3363,10 +3371,85 @@ QString LogListView::selectedText() const {
 }
 
 // Копирование выделения в буфер обмена (многострочное).
-void LogListView::copySelectionToClipboard() const {
-    const QString text = selectedText();
-    if (!text.isEmpty())
-        QApplication::clipboard()->setText(text);
+void LogListView::copySelectionToClipboard() {
+    if (m_selection.isEmpty() || !model())
+        return;
+    const auto* logModel = qobject_cast<const LogModel*>(model());
+    if (!logModel || !RowCopy::needsBackground(*logModel)) {
+        const QString text = selectedText();
+        if (!text.isEmpty())
+            QApplication::clipboard()->setText(text);
+        return;
+    }
+    // Поля считаются в фоне (S-28): фрагменты строк у краёв выделения — как
+    // показаны сейчас (позиции выделения — в показанном тексте), целые
+    // строки — текстом с полями из воркера. Полей у FieldSource не просим:
+    // очередь показа — для экрана.
+    const int top = m_selection.topRow();
+    const int bottom = m_selection.bottomRow();
+    if (top < 0 || bottom >= model()->rowCount())
+        return;
+    if (top == bottom) {
+        const QString shown = logModel->shownTextNoRequest(top);
+        int selStart = 0, selEnd = 0;
+        m_selection.rangeForRow(top, shown.length(), selStart, selEnd);
+        const QString text = shown.mid(selStart, selEnd - selStart);
+        if (!text.isEmpty())
+            QApplication::clipboard()->setText(text);
+        return;
+    }
+    QHash<int, QString> fixed;
+    if (const int start = m_selection.firstPos(); start > 0)
+        fixed.insert(top, logModel->shownTextNoRequest(top).mid(start));
+    const QString bottomText = logModel->shownTextNoRequest(bottom);
+    if (const int end = m_selection.lastPos(); end < bottomText.length())
+        fixed.insert(bottom, bottomText.left(end));
+    startRowCopy(top, bottom, fixed);
+}
+
+void LogListView::copyRowsToClipboard(int firstRow, int lastRow) {
+    if (!model())
+        return;
+    const int rows = model()->rowCount();
+    firstRow = qMax(0, firstRow);
+    lastRow = qMin(lastRow, rows - 1);
+    if (firstRow > lastRow)
+        return;
+    const auto* logModel = qobject_cast<const LogModel*>(model());
+    if (logModel && RowCopy::needsBackground(*logModel)) {
+        startRowCopy(firstRow, lastRow, {});
+        return;
+    }
+    QStringList lines;
+    for (int row = firstRow; row <= lastRow; ++row)
+        lines.append(model()->data(model()->index(row, 0), Qt::DisplayRole).toString());
+    QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+}
+
+void LogListView::startRowCopy(int firstRow, int lastRow, const QHash<int, QString>& fixed) {
+    const auto* logModel = qobject_cast<const LogModel*>(model());
+    if (!logModel)
+        return;
+    m_copyJob->start(*logModel, firstRow, lastRow, fixed);
+    emit statusMessage(tr("Copying %n line(s)…", nullptr, lastRow - firstRow + 1));
+}
+
+bool LogListView::isCopying() const {
+    return m_copyJob && m_copyJob->isRunning();
+}
+
+void LogListView::setTextSelection(int anchorRow, int anchorPos, int activeRow, int activePos) {
+    m_selection.start(anchorRow, anchorPos);
+    m_selection.moveTo(activeRow, activePos);
+    m_selection.finish();
+    updateBracketMatch();
+    viewport()->update();
+}
+
+void LogListView::clearTextSelection() {
+    m_selection.clear();
+    updateBracketMatch();
+    viewport()->update();
 }
 
 // Граница следующего токена справа от pos (для Ctrl+Shift+Right).
@@ -3776,6 +3859,28 @@ void LogListView::onFieldsArrived(int first, int last)
     first = qMax(0, first);
     last = qMin(last, rows - 1);
 
+    // Выделение мышью внутри строки (S-28): позиции — в тексте, показанном
+    // при выделении. Пришли поля строки края выделения и текст строки
+    // сменился (сырой → колонки) — позиции указывали бы на другие символы;
+    // выделение текста снимается, выбор строки и её место на экране — нет.
+    // Во время протяжки активный край пересчитает следующее движение мыши.
+    if (!m_selection.isEmpty()) {
+        const auto changed = [&](int row) {
+            if (row < first || row > last)
+                return false;
+            const auto cached = m_rowStateCache.constFind(row);
+            if (cached == m_rowStateCache.constEnd())
+                return true;
+            return cached->text != model()->data(model()->index(row, 0), Qt::DisplayRole).toString();
+        };
+        const bool anchorChanged = changed(m_selection.anchorRow);
+        const bool activeChanged = !m_selection.isDragging && changed(m_selection.activeRow);
+        if (anchorChanged || activeChanged) {
+            m_selection.clear();
+            updateBracketMatch();
+        }
+    }
+
     QScrollBar* bar = verticalScrollBar();
     const bool atBottom = bar->maximum() > 0 && bar->value() == bar->maximum();
     int anchorRow = -1;
@@ -3902,8 +4007,14 @@ void LogListView::keyPressEvent(QKeyEvent *event) {
         }
     }
 
-    if (event->matches(QKeySequence::Copy) && !m_selection.isEmpty()) {
-        copySelectionToClipboard();
+    if (event->matches(QKeySequence::Copy)) {
+        // Выделение мышью — его текст; без него — текущая строка (как
+        // QAbstractItemView, но с полями из воркера при Background-схеме, S-28).
+        if (!m_selection.isEmpty())
+            copySelectionToClipboard();
+        else if (currentIndex().isValid())
+            copyRowsToClipboard(currentIndex().row(), currentIndex().row());
+        event->accept();
         return;
     }
 
@@ -4122,9 +4233,7 @@ QMenu* LogListView::createContextMenu(const QPoint& vpPos, bool keyboard)
         QAction* copyLineAct = menu.addAction(tr("Copy Whole Line"));
         const int copyRow = row;
         connect(copyLineAct, &QAction::triggered, this, [this, copyRow]() {
-            if (model() && copyRow >= 0 && copyRow < model()->rowCount())
-                QApplication::clipboard()->setText(
-                    model()->data(model()->index(copyRow, 0), Qt::DisplayRole).toString());
+            copyRowsToClipboard(copyRow, copyRow);
         });
     }
 

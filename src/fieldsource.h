@@ -226,6 +226,10 @@ public:
     // либо Pending и строка в очереди фонового расчёта, по готовности —
     // fieldsReady.
     FieldLookup fieldsFor(const RecordKey& key, QStringView text);
+    // То же без постановки в очередь (S-28): Background — из кэша, иначе
+    // Pending, строка в очередь показа НЕ идёт; Inline — как fieldsFor.
+    // Текст строки «как показан сейчас» — копирование фрагмента выделения.
+    FieldLookup peekFieldsFor(const RecordKey& key, QStringView text);
 
     // Снимок схем для воркера.
     FieldScanner scanner() const { return FieldScanner(m_schemas, m_counters); }

@@ -894,6 +894,25 @@ QString LogModel::formatDisplayMessage(const LogEntry& entry) const
                              m_visibleFieldIndexes, m_fileSchemas.forFile(entry.sourceFile().get()));
 }
 
+QString LogModel::shownTextNoRequest(int row) const
+{
+    const auto entry = m_store->entryAt(row);
+    if (!entry)
+        return QString();
+    if (!m_fieldFilterEnabled)
+        return entry->message();
+    RecordKey key;
+    key.file = entry->sourceFile();
+    key.line = entry->originalLineNumber();
+    key.logicalEntryId = entry->logicalEntryId();
+    key.timestampMs = entry->timestampMs();
+    const FieldLookup lookup = m_fieldSource->peekFieldsFor(key, entry->message());
+    if (!lookup.isReady() || lookup.fields.isEmpty())
+        return entry->message();
+    return formatDisplayText(entry->message(), lookup.fields, true, m_visibleFieldIndexes,
+                             m_fileSchemas.forFile(entry->sourceFile().get()));
+}
+
 QString LogModel::formatDisplayText(const QString& message, const LogEntryFields& fields,
                                     bool fieldsShown, const QVector<int>& visibleIndexes,
                                     const FileSchema* schema)

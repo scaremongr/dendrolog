@@ -118,6 +118,7 @@ LogViewWidget::LogViewWidget(QWidget *parent)
     m_view->setFullLogActionEnabled(true);
     connect(returnButton, &QPushButton::clicked, this, [this]() { m_fullLog->returnToFiltered(); });
     connect(m_view, &LogListView::fullLogToggleRequested, this, [this](int row) { toggleFullLog(row); });
+    connect(m_view, &LogListView::statusMessage, this, &LogViewWidget::statusMessage);
     connect(m_fullLog, &FullLogController::activeChanged, this, [this](bool shown) {
         m_view->setFullLogShown(shown);
         updateFullLogBar();

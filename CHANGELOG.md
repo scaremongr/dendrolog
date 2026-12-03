@@ -145,6 +145,14 @@ All notable changes to DendroLog are documented here. The format follows
   one file (re-reading only it) no longer moves the selected line of another
   file off the screen: lines inserted above the screen keep the selected line
   — or the top line — at its place.
+- Copying lines (`Ctrl+C`, **Copy Whole Line**) while the log shows selected
+  fields of a schema whose fields are computed in the background (a template
+  with a regular expression) now copies every line with its fields: the text
+  is computed in the background and the status bar says “Copying N lines…”
+  and then “Copied N lines”. It used to copy the lines not yet computed raw
+  among the others in columns, and copying thousands of lines delayed the
+  fields of the lines on screen. A text selection made inside a raw line is
+  cleared when its fields arrive, the selected line stays selected.
 - The Find a Schema window no longer hangs on a variant whose fields are slow
   to compute (a template with a regular expression): its sample table and the
   reasons of the lines that did not match are computed in the background, and

@@ -49,6 +49,8 @@
 #include "viewidle.h"
 
 #include <QApplication>
+#include <QClipboard>
+#include <QKeyEvent>
 #include <QScrollBar>
 #include <QDir>
 #include <QElapsedTimer>
@@ -896,6 +898,196 @@ void testDiscardMidJob(Backend b, const QDir& dir)
     CHECK(d.gate->guiCalls.load() == 0, label + ": 0 extract calls on the GUI thread");
 }
 
+// ---------------------------------------------------------------------------
+// Копирование строк, чьи поля считаются в фоне (S-28)
+// ---------------------------------------------------------------------------
+
+QString clipboardText()
+{
+    return QApplication::clipboard()->text();
+}
+
+void pressCopy(LogListView& view)
+{
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+    QApplication::sendEvent(&view, &press);
+}
+
+// Эталон: строки first..last текстом показа с полями (Inline-шаблон).
+QString expectedRows(const SlowDoc& d, int first, int last)
+{
+    QStringList lines;
+    for (int r = first; r <= last; ++r)
+        lines << expectedText(d, r);
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString rawText(const SlowDoc& d, int row)
+{
+    const auto e = d.doc.model->entryAt(row);
+    return e ? e->message() : QString();
+}
+
+void testBackgroundCopy(Backend b, const QDir& dir)
+{
+    const QString label = name(b) + QStringLiteral(" / background copy");
+    const QString path = writeFile(dir, QStringLiteral("bg-copy-%1.log").arg(name(b)),
+                                   makeLogBytes(4000, 13, "\n", fixtureBaseTime(), false, true, true));
+    SlowDoc d = slowDoc(b, path);
+    LogModel& m = *d.doc.model;
+    FieldSource& source = m.fieldSource();
+    QClipboard* clipboard = QApplication::clipboard();
+    int clipboardChanges = 0;
+    // Отключить в конце: буфер обмена переживает тест (оба бэкенда).
+    const QMetaObject::Connection counter =
+        QObject::connect(clipboard, &QClipboard::dataChanged, [&] { ++clipboardChanges; });
+    const QString sentinel = QStringLiteral("sentinel before copy");
+
+    d.gate->close();
+    auto view = showView(m);
+    CHECK(jobBlocked(d), label + ": the display job waits at the gate");
+    QCoreApplication::processEvents();
+    const int top = qMax(0, firstShownRow(*view));
+    const int first = top + 1;
+    const int last = qMin(m.rowCount() - 1, top + 2500);
+    CHECK(m.data(m.index(first), Qt::DisplayRole).toString() == rawText(d, first),
+          label + ": the screen is raw while the fields are pending");
+
+    // 1. Выделение мышью через тысячи строк, края — фрагментами: фрагменты
+    //    как показаны (сырые), целые строки — с полями из воркера.
+    const FieldSource::Stats before = source.stats();
+    clipboard->setText(sentinel);
+    view->setTextSelection(first, 4, last, 6);
+    pressCopy(*view);
+    CHECK(view->isCopying(), label + ": the copy runs in the background");
+    for (int i = 0; i < 20; ++i)
+        QCoreApplication::processEvents();
+    CHECK(clipboardText() == sentinel, label + ": the clipboard waits for the result");
+    CHECK(view->isCopying(), label + ": still copying while the gate is closed");
+    const FieldSource::Stats during = source.stats();
+    CHECK(during.queued == before.queued && during.dropped == before.dropped,
+          QStringLiteral("%1: the copy does not touch the display queue (queued %2 -> %3, dropped %4 -> %5)")
+              .arg(label).arg(before.queued).arg(during.queued).arg(before.dropped).arg(during.dropped));
+    CHECK(d.gate->guiCalls.load() == 0, label + ": 0 extract calls on the GUI thread (copy)");
+    {
+        QStringList lines;
+        lines << rawText(d, first).mid(4);
+        for (int r = first + 1; r < last; ++r)
+            lines << expectedText(d, r);
+        lines << rawText(d, last).left(6);
+        const QString expected = lines.join(QLatin1Char('\n'));
+        d.gate->release();
+        CHECK(waitFor([&] { return !view->isCopying(); }), label + ": the copy finishes");
+        CHECK(clipboardText() == expected,
+              QStringLiteral("%1: the copied text — shown fragments at the edges, fields in between (%2 chars, want %3)")
+                  .arg(label).arg(clipboardText().size()).arg(expected.size()));
+    }
+    CHECK(waitFor([&] { return !source.hasPendingWork(); }) && idleViews(), label + ": settles");
+
+    // 2. Выделение мышью на сыром тексте строки экрана, затем пришли поля:
+    //    выделение внутри строки снято, выбор строки — на месте.
+    {
+        FileSchemaSet again;
+        again.fallback = blockingSchema(d.doc.layout, d.gate);
+        d.gate->close();
+        m.setFileSchemas(again);
+        view->viewport()->repaint();
+        CHECK(jobBlocked(d), label + ": the display job waits again");
+        const int row = qMax(0, firstShownRow(*view)) + 2;
+        view->selectionModel()->setCurrentIndex(m.index(row), QItemSelectionModel::ClearAndSelect
+                                                                  | QItemSelectionModel::Rows);
+        view->setTextSelection(row, 2, row, 9);
+        CHECK(view->hasTextSelection(), label + ": text selected on the raw line");
+        d.gate->release();
+        CHECK(waitFor([&] { return !source.hasPendingWork(); }) && idleViews(), label + ": fields arrive");
+        CHECK(m.data(m.index(row), Qt::DisplayRole).toString() == expectedText(d, row),
+              label + ": the line shows its fields");
+        CHECK(!view->hasTextSelection(), label + ": the in-line selection is dropped when the fields arrive");
+        CHECK(view->userSelectedRow() == row, label + ": the selected line stays selected");
+    }
+
+    // 3. Ctrl+C без выделения текста — текущая строка вне экрана.
+    {
+        d.gate->close();
+        const int row = qMin(m.rowCount() - 1, 3000);
+        view->selectionModel()->setCurrentIndex(m.index(row), QItemSelectionModel::NoUpdate);
+        view->clearTextSelection();
+        clipboard->setText(sentinel);
+        const FieldSource::Stats b2 = source.stats();
+        pressCopy(*view);
+        CHECK(view->isCopying() && clipboardText() == sentinel,
+              label + ": Ctrl+C on a line copies in the background");
+        CHECK(source.stats().queued == b2.queued, label + ": the line is not queued for display");
+        d.gate->release();
+        CHECK(waitFor([&] { return !view->isCopying(); }) && clipboardText() == expectedText(d, row),
+              QStringLiteral("%1: Ctrl+C copies the line with its fields ('%2')").arg(label, clipboardText()));
+    }
+
+    // 4. Повторное копирование заменяет идущее: в буфере — только второе.
+    {
+        d.gate->close();
+        clipboard->setText(sentinel);
+        clipboardChanges = 0;
+        view->copyRowsToClipboard(10, 900);
+        view->copyRowsToClipboard(1500, 1600);
+        CHECK(view->isCopying(), label + ": the second copy runs");
+        d.gate->release();
+        CHECK(waitFor([&] { return !view->isCopying(); }), label + ": the second copy finishes");
+        for (int i = 0; i < 20; ++i)
+            QCoreApplication::processEvents();
+        CHECK(clipboardText() == expectedRows(d, 1500, 1600) && clipboardChanges == 1,
+              QStringLiteral("%1: only the second copy reaches the clipboard (%2 changes)")
+                  .arg(label).arg(clipboardChanges));
+    }
+
+    // 5. Закрытие view посреди копирования: итог никуда не приходит.
+    {
+        d.gate->close();
+        clipboard->setText(sentinel);
+        view->copyRowsToClipboard(0, 2000);
+        CHECK(view->isCopying(), label + ": copying before close");
+        view.reset();
+        d.gate->release();
+        CHECK(waitFor([&] { return d.gate->waiting.load() == 0 && !source.hasPendingWork(); }),
+              label + ": workers end after close");
+        for (int i = 0; i < 20; ++i)
+            QCoreApplication::processEvents();
+        CHECK(clipboardText() == sentinel, label + ": a closed view does not fill the clipboard");
+    }
+
+    // 6. «Whole line» и Inline-схема — сразу, без задания.
+    {
+        auto plain = showView(m);
+        d.gate->close();
+        m.setFieldDisplaySelection(false, d.shown);
+        clipboard->setText(sentinel);
+        plain->copyRowsToClipboard(20, 40);
+        QStringList raw;
+        for (int r = 20; r <= 40; ++r)
+            raw << rawText(d, r);
+        CHECK(!plain->isCopying() && clipboardText() == raw.join(QLatin1Char('\n')),
+              label + ": Whole line — copied at once, raw");
+        d.gate->release();
+        m.setFieldDisplaySelection(true, d.shown);
+        FileSchemaSet fastSet;
+        fastSet.fallback = d.fast;
+        m.setFileSchemas(fastSet);
+        clipboard->setText(sentinel);
+        plain->copyRowsToClipboard(20, 40);
+        CHECK(!plain->isCopying() && clipboardText() == expectedRows(d, 20, 40),
+              label + ": Inline schema — copied at once with fields");
+        plain->setTextSelection(20, 0, 22, 5);
+        clipboard->setText(sentinel);
+        pressCopy(*plain);
+        CHECK(!plain->isCopying() && clipboardText().startsWith(expectedText(d, 20)),
+              label + ": Inline schema — the mouse selection at once");
+        CHECK(waitFor([&] { return !source.hasPendingWork(); }) && idleViews(), label + ": settles at the end");
+    }
+    QObject::disconnect(counter);
+    CHECK(d.gate->guiCalls.load() == 0,
+          QStringLiteral("%1: 0 extract calls on the GUI thread (%2)").arg(label).arg(d.gate->guiCalls.load()));
+}
+
 void testBackgroundFilter(Backend b, const QDir& dir)
 {
     const QString label = name(b) + QStringLiteral(" / background field filter");
@@ -1132,6 +1324,7 @@ int main(int argc, char** argv)
         testScrollPrunesQueue(b, dir);
         testDiscardMidJob(b, dir);
         testBackgroundFilter(b, dir);
+        testBackgroundCopy(b, dir);
         testGuiEventBudget(app, b, dir);
     }
 

@@ -197,6 +197,25 @@ FieldLookup FieldSource::fieldsFor(const RecordKey& recordKey, QStringView text)
     return lookup;
 }
 
+FieldLookup FieldSource::peekFieldsFor(const RecordKey& recordKey, QStringView text)
+{
+    const LogFile* file = recordKey.file.get();
+    const FileSchema* schema = m_schemas.forFile(file);
+    if (!schema || !schema->isValid())
+        return FieldLookup();
+    if (schema->extractor->cost() != FieldExtractor::Cost::Background)
+        return fieldsFor(recordKey, text);
+    const CacheKey key{ file, recordKey.line };
+    for (const auto* cache : { &m_recent, &m_old }) {
+        const auto it = cache->constFind(key);
+        if (it != cache->constEnd() && QStringView(it->text) == text)
+            return it->lookup;
+    }
+    FieldLookup pending;
+    pending.state = FieldLookup::State::Pending;
+    return pending;
+}
+
 void FieldSource::enqueue(const CacheKey& key, const RecordKey& recordKey, QStringView text,
                           const FileSchemaPtr& schema)
 {

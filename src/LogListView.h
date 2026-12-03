@@ -160,6 +160,7 @@ struct TextSelection {
 };
 
 class NewLinesIndicator;
+class RowCopyJob;
 class ScrollbarMarks;
 class ScrollbarMarksOverlay;
 
@@ -448,6 +449,22 @@ public:
     // который держит извлекатель заблокированным.
     bool hasPendingGeometry() const;
 
+    // Копирование строк (S-28). Ctrl+C без выделения текста — текущая
+    // строка, «Copy Whole Line» — строка под курсором, выделение мышью —
+    // его строки. Целые строки копируются текстом показа с полями: у схемы с
+    // Background-извлекателем при показе выбранных полей он считается в
+    // воркере (RowCopyJob), буфер обмена заполняется по доставке итога;
+    // иначе — сразу, по DisplayRole. Фрагмент строки у края выделения —
+    // как показан сейчас (без запроса полей).
+    void copyRowsToClipboard(int firstRow, int lastRow);
+    // Идёт фоновое копирование (до доставки итога).
+    bool isCopying() const;
+    // Текстовое выделение внутри строк (выделение мышью): есть ли и задать
+    // программно (тестам; строки и позиции — в показанном тексте).
+    bool hasTextSelection() const { return !m_selection.isEmpty(); }
+    void setTextSelection(int anchorRow, int anchorPos, int activeRow, int activePos);
+    void clearTextSelection();
+
     // Действия контекстного меню над выделенным (однострочным) текстом.
     // Сам view их не исполняет: правила фильтров, маркеры и быстрый поиск
     // живут в окне.
@@ -499,6 +516,9 @@ signals:
     // Ctrl+колесо: крупнее (steps > 0) или мельче шрифт. Размер шрифта —
     // общая настройка, поэтому меняет его окно, а не сам view.
     void fontZoomRequested(int steps);
+
+    // Сообщение для строки статуса (фоновое копирование строк, S-28).
+    void statusMessage(const QString& text);
 
 protected:
     // Кастомная отрисовка элементов
@@ -998,7 +1018,9 @@ private:
 
     // Copies the current text selection to the clipboard (multi-row aware).
     // No-op when the selection is empty.
-    void copySelectionToClipboard() const;
+    void copySelectionToClipboard();
+    void startRowCopy(int firstRow, int lastRow, const QHash<int, QString>& fixed);
+    RowCopyJob* m_copyJob = nullptr;
 
     // Returns the currently selected text (rows joined with '\n'), or empty.
     QString selectedText() const;

@@ -423,6 +423,10 @@ private:
     QString formatDisplayMessage(const LogEntry& entry) const;
 
 public:
+    // Текст строки row, как он показан СЕЙЧАС, без запроса полей у
+    // FieldSource: Background-поля, которых нет в кэше, — сырой текст, и
+    // строка в очередь показа не ставится (S-28, копирование фрагмента).
+    QString shownTextNoRequest(int row) const;
     // The display text itself, shared with background export so a saved view
     // is exactly what the view shows. fields are spans into message.
     // schema — схема файла строки (F-5): строка, в схеме которой нет ни одной
