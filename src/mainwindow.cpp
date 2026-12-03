@@ -2552,7 +2552,7 @@ void MainWindow::setupTimelineDock()
             this, &MainWindow::onTimelineTimeClicked);
     connect(m_timelinePanel, &TimelineHistogramWidget::timeRangeSelected,
             this, &MainWindow::onTimelineRangeSelected);
-    // «Reset time filter» из контекстного меню таймлайна — тот же сброс,
+    // «Reset Time Filter» из контекстного меню таймлайна — тот же сброс,
     // что и кнопка Reset в доке Time Filter.
     connect(m_timelinePanel, &TimelineHistogramWidget::resetRequested,
             this, &MainWindow::onResetTimeFilterClicked);
@@ -4101,7 +4101,8 @@ void MainWindow::onTimelineTimeClicked(const QDateTime& time, bool preferErrors)
 
 void MainWindow::onTimelineRangeSelected(const QDateTime& from, const QDateTime& to)
 {
-    if (!from.isValid() || !to.isValid() || from >= to
+    // from == to — корзина в 1 мс (U-53): фильтр включает обе границы.
+    if (!from.isValid() || !to.isValid() || from > to
         || !m_activeLogView || !m_activeLogView->model())
         return;
 

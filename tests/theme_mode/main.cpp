@@ -55,6 +55,10 @@
 #include "testdocuments.h"
 
 #include <QApplication>
+#include <QClipboard>
+#include <QMenu>
+#include <QTest>
+#include <functional>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
@@ -1060,6 +1064,190 @@ static int pixelsOfColor(const QImage& image, const QColor& color)
     return n;
 }
 
+// Действия со столбиком (U-53): двойной щелчок и «Show Only This Interval» —
+// фильтр времени границами корзины под курсором (запись ровно на границе
+// следующей корзины в фильтр не попадает), «Copy Interval» — текст плашки,
+// «Reset Time Filter» — только при фильтре; вне графика и без данных
+// пункты интервала недоступны; Esc и правая кнопка отменяют протяжку.
+static void checkTimelineBarActions(TimelineHistogramWidget& timeline, LogModel* model,
+                                    const std::function<void()>& settled)
+{
+    const TimeBins::Grid grid = timeline.grid();
+    QVector<QPair<QDateTime, QDateTime>> ranges;
+    int clicks = 0;
+    const QMetaObject::Connection c1 = QObject::connect(
+        &timeline, &TimelineHistogramWidget::timeRangeSelected,
+        [&](const QDateTime& from, const QDateTime& to) { ranges.append({ from, to }); });
+    const QMetaObject::Connection c2 = QObject::connect(
+        &timeline, &TimelineHistogramWidget::timeClicked, [&](const QDateTime&, bool) { ++clicks; });
+
+    // Корзина с записью alpha (метки :00 — начало корзины; beta в :30 — начало
+    // следующей): одна запись в корзине, одна — ровно на её правой границе.
+    int bin = -1;
+    for (int b = 0; b < grid.count && bin < 0; ++b) {
+        const QDateTime start = QDateTime::fromMSecsSinceEpoch(grid.binStartMs(b));
+        if (start.time().second() == 0
+            && timeline.hoverText(timeline.binRect(b).center().x() - 8).value(0).endsWith(QStringLiteral("· 1 entry"))
+            && b > 0 && b + 2 < grid.count)
+            bin = b;
+    }
+    CHECK(bin >= 0, QStringLiteral("timeline actions: no :00 bin with one entry"));
+    if (bin < 0)
+        return;
+    const QRect r = timeline.binRect(bin);
+    const QPoint at(r.center().x(), r.top() + 4);
+    const QString interval = timeline.hoverText(at.x() - 8).value(0).section(QStringLiteral(" · "), 0, 0);
+    const qint64 binFrom = grid.binStartMs(bin);
+    const qint64 binTo = binFrom + grid.stepMs - 1;
+    const auto hhmm = [](qint64 ms) {
+        return QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("HH:mm:ss.zzz"));
+    };
+
+    // Двойной щелчок по верхней дорожке, затем по нижней (дорожка ошибок).
+    for (const QPoint p : { at, QPoint(r.center().x(), r.bottom() - 2) }) {
+        ranges.clear();
+        clicks = 0;
+        // Как от оконной системы: щелчок, затем нажатие-двойной щелчок
+        // (QTest::mouseDClick шлёт нажатие и MouseButtonDblClick без
+        // отпускания между ними).
+        QTest::mouseClick(&timeline, Qt::LeftButton, {}, p);
+        QTest::mouseDClick(&timeline, Qt::LeftButton, {}, p);
+        CHECK(ranges.size() == 1 && ranges[0].first.toMSecsSinceEpoch() == binFrom
+                  && ranges[0].second.toMSecsSinceEpoch() == binTo,
+              QStringLiteral("timeline actions: double click at (%1, %2) gave %3 range(s) %4 – %5, expected the bin %6 – %7")
+                  .arg(p.x()).arg(p.y()).arg(ranges.size())
+                  .arg(ranges.isEmpty() ? QString() : hhmm(ranges[0].first.toMSecsSinceEpoch()),
+                       ranges.isEmpty() ? QString() : hhmm(ranges[0].second.toMSecsSinceEpoch()),
+                       hhmm(binFrom), hhmm(binTo)));
+        CHECK(clicks == 1, QStringLiteral("timeline actions: the double click made %1 jump(s), expected the first click's one")
+                               .arg(clicks));
+        CHECK(timeline.binAtColumn(p.x() - 8) == bin, QStringLiteral("timeline actions: the bin under the cursor"));
+    }
+    CHECK(!timeline.isDragging(),
+          QStringLiteral("timeline actions: a double click leaves a drag"));
+
+    // Меню без фильтра: интервал доступен, Reset — нет.
+    {
+        std::unique_ptr<QMenu> menu(timeline.createContextMenu(at));
+        auto* show = menu->findChild<QAction*>(QStringLiteral("timelineShowInterval"));
+        auto* copy = menu->findChild<QAction*>(QStringLiteral("timelineCopyInterval"));
+        auto* reset = menu->findChild<QAction*>(QStringLiteral("timelineResetTimeFilter"));
+        CHECK(show && copy && reset, QStringLiteral("timeline menu: the three actions"));
+        if (show && copy && reset) {
+            const QList<QAction*> order = menu->actions();
+            CHECK(order.size() == 4 && order[0] == show && order[1] == copy && order[2]->isSeparator()
+                      && order[3] == reset,
+                  QStringLiteral("timeline menu: order Show, Copy, —, Reset"));
+            CHECK(show->isEnabled() && copy->isEnabled() && !reset->isEnabled(),
+                  QStringLiteral("timeline menu without a time filter: show %1, copy %2, reset %3")
+                      .arg(show->isEnabled()).arg(copy->isEnabled()).arg(reset->isEnabled()));
+            CHECK(show->text().contains(interval) && reset->text() == QStringLiteral("Reset Time Filter"),
+                  QStringLiteral("timeline menu texts «%1», «%2»; interval «%3»").arg(show->text(), reset->text(), interval));
+            QGuiApplication::clipboard()->clear();
+            copy->trigger();
+            CHECK(QGuiApplication::clipboard()->text() == interval,
+                  QStringLiteral("timeline menu: copied «%1», expected «%2»")
+                      .arg(QGuiApplication::clipboard()->text(), interval));
+            ranges.clear();
+            show->trigger();
+            CHECK(ranges.size() == 1 && ranges[0].first.toMSecsSinceEpoch() == binFrom
+                      && ranges[0].second.toMSecsSinceEpoch() == binTo,
+                  QStringLiteral("timeline menu: Show Only This Interval — the bin's range"));
+        }
+    }
+
+    // Фильтр границами корзины: ровно запись корзины, запись на границе
+    // следующей (beta в :30) — нет.
+    if (!ranges.isEmpty()) {
+        model->setTimeRangeFilter(ranges[0].first, ranges[0].second);
+        settled();
+        const auto entry = model->rowCount() == 1 ? model->entryAt(0) : nullptr;
+        CHECK(entry && entry->timestampMs() == binFrom,
+              QStringLiteral("timeline actions: the bin filter shows %1 row(s), expected only the entry at the bin start")
+                  .arg(model->rowCount()));
+        std::unique_ptr<QMenu> menu(timeline.createContextMenu(at));
+        auto* reset = menu->findChild<QAction*>(QStringLiteral("timelineResetTimeFilter"));
+        int resets = 0;
+        QObject::connect(&timeline, &TimelineHistogramWidget::resetRequested, menu.get(), [&]() { ++resets; });
+        CHECK(reset && reset->isEnabled(), QStringLiteral("timeline menu: Reset with a time filter"));
+        if (reset)
+            reset->trigger();
+        CHECK(resets == 1, QStringLiteral("timeline menu: Reset asks for the reset"));
+        model->setTimeRangeFilter(QDateTime(), QDateTime());
+        settled();
+    }
+
+    // Вне графика (поле слева, ось) — пункты интервала недоступны.
+    for (const QPoint p : { QPoint(2, at.y()), QPoint(at.x(), timeline.height() - 2) }) {
+        std::unique_ptr<QMenu> menu(timeline.createContextMenu(p));
+        auto* show = menu->findChild<QAction*>(QStringLiteral("timelineShowInterval"));
+        auto* copy = menu->findChild<QAction*>(QStringLiteral("timelineCopyInterval"));
+        CHECK(show && copy && !show->isEnabled() && !copy->isEnabled(),
+              QStringLiteral("timeline menu outside the plot at (%1, %2): interval actions enabled")
+                  .arg(p.x()).arg(p.y()));
+    }
+    // Без модели — тоже, и Reset недоступен.
+    {
+        TimelineHistogramWidget empty;
+        empty.resize(520, 160);
+        std::unique_ptr<QMenu> menu(empty.createContextMenu(at));
+        const QList<QAction*> actions = menu->actions();
+        bool anyEnabled = false;
+        for (QAction* a : actions)
+            anyEnabled = anyEnabled || (!a->isSeparator() && a->isEnabled());
+        CHECK(actions.size() == 4 && !anyEnabled, QStringLiteral("timeline menu without a model has enabled actions"));
+    }
+
+    // Esc во время протяжки: фильтр не меняется, выделение исчезает.
+    const auto send = [&](QEvent::Type type, const QPoint& p, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent e(type, QPointF(p), timeline.mapToGlobal(QPointF(p)), button, buttons, Qt::NoModifier);
+        QCoreApplication::sendEvent(&timeline, &e);
+    };
+    QEvent leave(QEvent::Leave);
+    QCoreApplication::sendEvent(&timeline, &leave);
+    const QImage before = grabOf(timeline);
+    ranges.clear();
+    clicks = 0;
+    send(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+    send(QEvent::MouseMove, at + QPoint(60, 0), Qt::NoButton, Qt::LeftButton);
+    CHECK(timeline.isDragging(), QStringLiteral("timeline actions: the drag did not start"));
+    const QImage dragged = grabOf(timeline);
+    // Клавиатура — у другого виджета (фокус у лога, а не у графика).
+    QLineEdit elsewhere;
+    QTest::keyClick(&elsewhere, Qt::Key_Escape);
+    CHECK(!timeline.isDragging(), QStringLiteral("timeline actions: Esc leaves the drag"));
+    send(QEvent::MouseMove, at + QPoint(80, 0), Qt::NoButton, Qt::LeftButton);
+    send(QEvent::MouseButtonRelease, at + QPoint(80, 0), Qt::LeftButton, Qt::NoButton);
+    QCoreApplication::sendEvent(&timeline, &leave);
+    QString where;
+    CHECK(differingPixels(dragged, before, &where) > 0, QStringLiteral("timeline actions: the drag is not drawn"));
+    CHECK(differingPixels(grabOf(timeline), before, &where) == 0,
+          QStringLiteral("timeline actions: the selection stays after Esc: ") + where);
+    CHECK(ranges.isEmpty() && clicks == 0,
+          QStringLiteral("timeline actions: after Esc the release sent %1 range(s), %2 click(s)").arg(ranges.size()).arg(clicks));
+
+    // Правая кнопка по-прежнему отменяет протяжку; следующая протяжка работает.
+    send(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+    send(QEvent::MouseMove, at + QPoint(60, 0), Qt::NoButton, Qt::LeftButton);
+    send(QEvent::MouseButtonPress, at + QPoint(60, 0), Qt::RightButton, Qt::LeftButton | Qt::RightButton);
+    send(QEvent::MouseButtonRelease, at + QPoint(60, 0), Qt::LeftButton, Qt::RightButton);
+    CHECK(ranges.isEmpty() && !timeline.isDragging(),
+          QStringLiteral("timeline actions: the right button no longer cancels a drag"));
+    send(QEvent::MouseButtonRelease, at + QPoint(60, 0), Qt::RightButton, Qt::NoButton);
+    QContextMenuEvent swallowed(QContextMenuEvent::Mouse, at + QPoint(60, 0));
+    QCoreApplication::sendEvent(&timeline, &swallowed); // подавлено — меню не показывается
+    send(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+    send(QEvent::MouseMove, at + QPoint(60, 0), Qt::NoButton, Qt::LeftButton);
+    send(QEvent::MouseButtonRelease, at + QPoint(60, 0), Qt::LeftButton, Qt::NoButton);
+    CHECK(ranges.size() == 1,
+          QStringLiteral("timeline actions: a drag after Esc sent %1 range(s)").arg(ranges.size()));
+    QCoreApplication::sendEvent(&timeline, &leave);
+
+    QObject::disconnect(c1);
+    QObject::disconnect(c2);
+    settled();
+}
+
 static void checkTimelineFileColors(const QDir& dir)
 {
     ColorSchemeController controller;
@@ -1216,6 +1404,8 @@ static void checkTimelineFileColors(const QDir& dir)
         settled();
         CHECK(timeline.grid() == grid, QStringLiteral("timeline: the grid after widening back"));
     }
+
+    checkTimelineBarActions(timeline, model, settled);
 
     // Файл скрыт фильтром по файлу: его цвета нет, часть одна.
     model->setHiddenFiles({ files[1].file->filePath });

@@ -7,6 +7,14 @@ All notable changes to DendroLog are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Act on a timeline bar.** A double click on a bar of the timeline sets
+  the tab's time filter to exactly its interval (a line stamped on the
+  boundary belongs to the next bar and is not shown); the line selected by
+  the first click stays selected. The timeline's right-click menu has
+  **Show Only This Interval**, **Copy Interval** (the hover box's interval
+  text) and **Reset Time Filter** (only when a time filter is set; the item
+  was spelled “Reset time filter”). `Esc` cancels a drag on the timeline,
+  as a right click already did.
 - **The timeline shows which file made a burst.** In a tab of several
   files each bar of the upper timeline lane is stacked from parts per file
   in the colours and order of the file legend; files beyond the legend's ten

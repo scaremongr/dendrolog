@@ -16,6 +16,7 @@
 
 class LogModel;
 class LogScanSnapshot;
+class QMenu;
 class QTimer;
 enum class LogLevel;
 
@@ -44,6 +45,18 @@ enum class LogLevel;
 // дорожки) и плашка с интервалом корзины и точными счётчиками; клик — сигнал timeClicked (клик по дорожке
 // ошибок просит перейти к ближайшей ошибке). setCurrentTime() рисует
 // маркер позиции текущей строки списка.
+//
+// Действия со столбиком (U-53): двойной щелчок по корзине (любая дорожка) и
+// пункт меню «Show Only This Interval» шлют timeRangeSelected с границами
+// корзины — тот же путь, что протяжка. Первый щелчок двойного, как и
+// одиночный, — timeClicked (переход к строке). Фильтр времени включает обе
+// границы (LogStore: отсекается ts > To), поэтому To корзины — начало
+// следующей минус 1 мс: запись ровно на границе следующей корзины в фильтр
+// не попадает (binFilterRange). Меню собирает createContextMenu без показа:
+// «Show Only This Interval» и «Copy Interval» (текст интервала плашки) —
+// только над корзиной графика с данными, «Reset Time Filter» — только при
+// действующем фильтре времени модели. Протяжку отменяют Esc (фильтр событий
+// приложения на время нажатой кнопки) и правая кнопка — фильтр не меняется.
 //
 // Данные берутся из видимых строк модели активной вкладки (обход
 // метаданных scanSnapshot(true), без текста), поэтому гистограмма всегда
@@ -95,6 +108,15 @@ public:
     QStringList hoverText(int column) const;
     // Файлы — части столбика (U-45), в порядке частей; пусто — одна серия.
     QStringList filePartLabels() const;
+    // Границы фильтра времени для корзины bin (U-53): начало корзины и
+    // начало следующей минус 1 мс (фильтр включает обе границы).
+    QPair<QDateTime, QDateTime> binFilterRange(int bin) const;
+    // Контекстное меню для точки pos виджета (U-53), без показа; владелец —
+    // вызывающий. Пункты: timelineShowInterval, timelineCopyInterval,
+    // timelineResetTimeFilter (objectName).
+    QMenu* createContextMenu(const QPoint& pos);
+    // Идёт протяжка выделения (кнопка зажата и сдвинута за порог).
+    bool isDragging() const { return m_dragging; }
 
 signals:
     // Клик по гистограмме. preferErrors — клик пришёлся в дорожку ошибок:
@@ -109,7 +131,7 @@ signals:
     // (тики накапливаются и коммитятся одним сигналом после паузы).
     void timeRangeSelected(const QDateTime& from, const QDateTime& to);
 
-    // Контекстное меню «Reset time filter»: снять фильтр по времени
+    // Контекстное меню «Reset Time Filter»: снять фильтр по времени
     // (отменить зум), не открывая док Time Filter.
     void resetRequested();
 
@@ -120,6 +142,9 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void leaveEvent(QEvent* event) override;
@@ -141,6 +166,11 @@ private:
         int   plotX = 0, plotW = 1;
     };
     Layout layoutForSize(const QSize& size) const;
+    // Корзина под точкой pos графика (любая дорожка); −1 — вне графика или
+    // данных нет.
+    int binAtPoint(const QPoint& pos) const;
+    // Снять нажатие и протяжку, отпустить клавиатуру.
+    void endPress();
 
     void scheduleRebuild();
     void rebuildHistogram();
@@ -245,6 +275,7 @@ private:
     int    m_dragCurX = -1;
     bool   m_dragging = false;
     bool   m_suppressContextMenu = false; // ПКМ отменила протяжку — меню не показывать
+    bool   m_escFilterInstalled = false;  // фильтр Esc на приложении, пока кнопка зажата
 
     // Ctrl+колесо: накопленный, ещё не применённый диапазон зума. Тики
     // мультипликативно сужают/расширяют pending-границы вокруг курсора,

@@ -5,7 +5,11 @@
 #include "logmodel.h"
 #include "logscan.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QContextMenuEvent>
+#include <QGuiApplication>
+#include <QKeyEvent>
 #include <QFutureWatcher>
 #include <QLocale>
 #include <QMenu>
@@ -111,6 +115,7 @@ TimelineHistogramWidget::~TimelineHistogramWidget()
     // Воркер добежит по cancel-флагу; снапшот самодостаточен, результат
     // никому не нужен (watcher умирает вместе с виджетом).
     cancelRebuildJob();
+    endPress();
 }
 
 void TimelineHistogramWidget::setModel(LogModel* model)
@@ -121,6 +126,8 @@ void TimelineHistogramWidget::setModel(LogModel* model)
     if (m_model)
         disconnect(m_model, nullptr, this, nullptr);
 
+    // Протяжка прежней вкладки не переносится на новую.
+    endPress();
     m_model = model;
     m_currentTime = QDateTime();
 
@@ -412,6 +419,56 @@ QRect TimelineHistogramWidget::binRect(int bin) const
     const int x0 = binLeft(bin, l.plotW);
     const int x1 = binLeft(bin + 1, l.plotW);
     return QRect(l.plotX + x0, l.plot1.top(), qMax(1, x1 - x0), l.plot2.bottom() - l.plot1.top() + 1);
+}
+
+int TimelineHistogramWidget::binAtPoint(const QPoint& pos) const
+{
+    if (!m_hasData || !m_model)
+        return -1;
+    const Layout l = layoutForSize(size());
+    if (pos.x() < l.plotX || pos.x() >= l.plotX + l.plotW
+        || pos.y() < l.plot1.top() || pos.y() > l.plot2.bottom())
+        return -1;
+    return binAtX(pos.x() - l.plotX, l.plotW);
+}
+
+QPair<QDateTime, QDateTime> TimelineHistogramWidget::binFilterRange(int bin) const
+{
+    // Фильтр времени включает обе границы (отсекается ts > To): To — начало
+    // следующей корзины минус 1 мс, запись ровно на границе следующей
+    // корзины остаётся ей. Метки — с точностью до мс, так что корзина
+    // покрыта целиком.
+    const qint64 from = m_grid.binStartMs(bin);
+    const qint64 to = from + qMax<qint64>(0, m_grid.stepMs - 1);
+    return { QDateTime::fromMSecsSinceEpoch(from), QDateTime::fromMSecsSinceEpoch(to) };
+}
+
+void TimelineHistogramWidget::endPress()
+{
+    m_pressPos = QPoint(-1, -1);
+    m_dragging = false;
+    if (m_escFilterInstalled) {
+        qApp->removeEventFilter(this);
+        m_escFilterInstalled = false;
+    }
+}
+
+bool TimelineHistogramWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    // Фильтр приложения стоит только на время нажатой кнопки (U-53): Esc,
+    // куда бы ни шла клавиатура, отменяет протяжку. ShortcutOverride
+    // принимаем, чтобы сочетание на Esc не перехватило клавишу раньше.
+    if (m_pressPos.x() >= 0
+        && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)
+        && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        event->accept();
+        if (event->type() == QEvent::KeyPress) {
+            endPress();
+            update();
+        }
+        return true;
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 qint64 TimelineHistogramWidget::timeAtX(int x, const Layout& l) const
@@ -989,8 +1046,7 @@ void TimelineHistogramWidget::mousePressEvent(QMouseEvent* event)
     // Правая кнопка во время протяжки — отмена выделения (и не показывать
     // контекстное меню по этому же клику).
     if (event->button() == Qt::RightButton && m_pressPos.x() >= 0) {
-        m_pressPos = QPoint(-1, -1);
-        m_dragging = false;
+        endPress();
         m_suppressContextMenu = true;
         update();
         event->accept();
@@ -1004,6 +1060,14 @@ void TimelineHistogramWidget::mousePressEvent(QMouseEvent* event)
             m_pressPos = event->pos();
             m_dragCurX = x;
             m_dragging = false;
+            // Esc отменяет протяжку (U-53): фокуса у графика нет (он не
+            // отнимает его у лога), поэтому клавишу ловит фильтр приложения
+            // на время нажатой кнопки (захват клавиатуры есть не у всех
+            // платформ).
+            if (!m_escFilterInstalled) {
+                qApp->installEventFilter(this);
+                m_escFilterInstalled = true;
+            }
             event->accept();
             return;
         }
@@ -1016,8 +1080,7 @@ void TimelineHistogramWidget::mouseReleaseEvent(QMouseEvent* event)
     if (event->button() == Qt::LeftButton && m_pressPos.x() >= 0) {
         const QPoint press = m_pressPos;
         const bool wasDragging = m_dragging;
-        m_pressPos = QPoint(-1, -1);
-        m_dragging = false;
+        endPress();
 
         if (m_hasData) {
             const Layout l = layoutForSize(size());
@@ -1042,6 +1105,38 @@ void TimelineHistogramWidget::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
     QWidget::mouseReleaseEvent(event);
+}
+
+void TimelineHistogramWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    // Двойной щелчок по столбику — фильтр времени на его корзину (U-53).
+    // Первый щелчок пары уже перешёл к строке (timeClicked); второй нажатием
+    // не считается — протяжка не начинается, отпускание ничего не шлёт.
+    if (event->button() == Qt::LeftButton) {
+        const int bin = binAtPoint(event->pos());
+        if (bin >= 0) {
+            endPress();
+            const auto range = binFilterRange(bin);
+            emit timeRangeSelected(range.first, range.second);
+            update();
+            event->accept();
+            return;
+        }
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
+void TimelineHistogramWidget::keyPressEvent(QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Escape && m_pressPos.x() >= 0) {
+        // Отмена протяжки: фильтр не меняется, выделение исчезает, а
+        // отпускание кнопки ничего не шлёт (нажатия больше нет).
+        endPress();
+        update();
+        event->accept();
+        return;
+    }
+    QWidget::keyPressEvent(event);
 }
 
 void TimelineHistogramWidget::wheelEvent(QWheelEvent* event)
@@ -1100,13 +1195,50 @@ void TimelineHistogramWidget::contextMenuEvent(QContextMenuEvent* event)
         return;
     }
 
-    QMenu menu(this);
-    QAction* resetAction = menu.addAction(tr("Reset time filter"));
-    resetAction->setEnabled(m_model != nullptr);
-    connect(resetAction, &QAction::triggered,
-            this, &TimelineHistogramWidget::resetRequested);
-    menu.exec(event->globalPos());
+    std::unique_ptr<QMenu> menu(createContextMenu(event->pos()));
+    menu->exec(event->globalPos());
     event->accept();
+}
+
+QMenu* TimelineHistogramWidget::createContextMenu(const QPoint& pos)
+{
+    auto* menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("timelineMenu"));
+    menu->setToolTipsVisible(true);
+
+    // Корзина под точкой: границы снимаются сейчас — пока меню открыто,
+    // гистограмма может пересобраться.
+    const int bin = binAtPoint(pos);
+    const bool haveBin = bin >= 0;
+    const QString interval = haveBin ? binIntervalText(bin) : QString();
+    const auto range = haveBin ? binFilterRange(bin) : QPair<QDateTime, QDateTime>();
+
+    QAction* show = menu->addAction(haveBin ? tr("Show Only This Interval (%1)").arg(interval)
+                                            : tr("Show Only This Interval"));
+    show->setObjectName(QStringLiteral("timelineShowInterval"));
+    show->setEnabled(haveBin);
+    show->setToolTip(haveBin ? tr("Set the time filter of the tab to %1").arg(interval)
+                             : tr("Right-click a bar to filter by its interval"));
+    connect(show, &QAction::triggered, this, [this, range]() {
+        emit timeRangeSelected(range.first, range.second);
+    });
+
+    QAction* copy = menu->addAction(tr("Copy Interval"));
+    copy->setObjectName(QStringLiteral("timelineCopyInterval"));
+    copy->setEnabled(haveBin);
+    if (haveBin)
+        copy->setToolTip(interval);
+    connect(copy, &QAction::triggered, this, [interval]() {
+        QGuiApplication::clipboard()->setText(interval);
+    });
+
+    menu->addSeparator();
+    QAction* reset = menu->addAction(tr("Reset Time Filter"));
+    reset->setObjectName(QStringLiteral("timelineResetTimeFilter"));
+    reset->setEnabled(m_model && (m_model->startTimeFilter().isValid()
+                                  || m_model->endTimeFilter().isValid()));
+    connect(reset, &QAction::triggered, this, &TimelineHistogramWidget::resetRequested);
+    return menu;
 }
 
 void TimelineHistogramWidget::leaveEvent(QEvent* event)

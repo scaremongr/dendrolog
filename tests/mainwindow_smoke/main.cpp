@@ -1507,6 +1507,65 @@ void scenarioGlue(MainWindow& win, const Fixtures& fx, const QDir& dir)
         check(!model->startTimeFilter().isValid() && model->rowCount() == allRows,
               QStringLiteral("Filters → Time off resets the time filter"));
         check(!chipOn(win, QStringLiteral("Time")), QStringLiteral("Filters → Time unchecked after reset"));
+
+        // Действия со столбиком (U-53): двойной щелчок — фильтр времени
+        // вкладки границами корзины (чип Time, док Time Filter, строки —
+        // против перебора), первый щелчок выбрал строку — она под фильтром;
+        // Reset Time Filter из меню графика снимает фильтр.
+        section(QStringLiteral("timeline bar actions"));
+        auto* timelineDock = win.findChild<QDockWidget*>(QStringLiteral("timelineDockWidget"));
+        const bool timelineShown = timelineDock && timelineDock->isVisible();
+        if (timelineDock && !timelineShown)
+            timelineDock->show();
+        check(waitFor([&]() { return timeline->isVisible() && !timeline->isRebuildPending() && timeline->width() > 100; }),
+              QStringLiteral("timeline is shown and built"));
+        int bin = -1;
+        const int middle = timeline->grid().count / 2;
+        for (int b = middle; b < timeline->grid().count && bin < 0; ++b) {
+            const QStringList hover = timeline->hoverText(timeline->binRect(b).center().x() - 8);
+            if (!hover.isEmpty() && !hover.first().endsWith(QStringLiteral("· 0 entries")))
+                bin = b;
+        }
+        check(bin >= 0, QStringLiteral("timeline has a bar with entries"));
+        if (bin >= 0) {
+            const auto range = timeline->binFilterRange(bin);
+            int expected = 0;
+            for (int row = 0; row < allRows; ++row) {
+                const auto e = model->entryAt(row);
+                const qint64 ms = e ? e->timestampMs() : kNoTimestampMs;
+                expected += hasTimestampMs(ms) && ms >= range.first.toMSecsSinceEpoch()
+                                && ms <= range.second.toMSecsSinceEpoch() ? 1 : 0;
+            }
+            const QPoint at(timeline->binRect(bin).center().x(), timeline->binRect(bin).top() + 4);
+            QTest::mouseClick(timeline, Qt::LeftButton, {}, at);
+            QTest::mouseDClick(timeline, Qt::LeftButton, {}, at);
+            check(testdocs::settle(*model), QStringLiteral("bar filter settles"));
+            check(model->startTimeFilter() == range.first && model->endTimeFilter() == range.second,
+                  QStringLiteral("double click on a bar sets the tab's time filter to its bin (%1 – %2)")
+                      .arg(model->startTimeFilter().toString(QStringLiteral("HH:mm:ss.zzz")),
+                           model->endTimeFilter().toString(QStringLiteral("HH:mm:ss.zzz"))));
+            check(expected > 0 && model->rowCount() == expected,
+                  QStringLiteral("bar filter shows %1 rows, the bin has %2").arg(model->rowCount()).arg(expected));
+            check(chipOn(win, QStringLiteral("Time")), QStringLiteral("Filters → Time is on after a double click"));
+            auto* fromEdit = win.findChild<QDateTimeEdit*>(QStringLiteral("timeFilterFrom"));
+            check(!fromEdit || fromEdit->dateTime() == range.first,
+                  QStringLiteral("Time Filter shows the bin start"));
+            const auto chosen = selectedEntry(a);
+            check(chosen && chosen->timestampMs() >= range.first.toMSecsSinceEpoch()
+                      && chosen->timestampMs() <= range.second.toMSecsSinceEpoch(),
+                  QStringLiteral("the row of the first click stays selected under the filter"));
+            std::unique_ptr<QMenu> menu(timeline->createContextMenu(at));
+            auto* reset = menu->findChild<QAction*>(QStringLiteral("timelineResetTimeFilter"));
+            check(reset && reset->isEnabled(), QStringLiteral("timeline menu offers Reset Time Filter"));
+            if (reset)
+                reset->trigger();
+            check(testdocs::settle(*model), QStringLiteral("timeline reset settles"));
+            check(!model->startTimeFilter().isValid() && !model->endTimeFilter().isValid()
+                      && model->rowCount() == allRows && !chipOn(win, QStringLiteral("Time")),
+                  QStringLiteral("Reset Time Filter from the timeline menu clears the filter"));
+        }
+        if (timelineDock && !timelineShown)
+            timelineDock->hide();
     }
 
     section(QStringLiteral("entry details"));
