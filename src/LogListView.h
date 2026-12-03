@@ -305,6 +305,28 @@ public:
     // токенов; общая настройка [View] ansiColors. Коды сняты в любом случае.
     void setAnsiColorsEnabled(bool enabled);
     bool ansiColorsEnabled() const { return m_ansiColors; }
+
+    // ---- Выделенное слово во всех видимых строках (U-49) ----------------------
+    // Законченное выделение внутри одной строки (двойной щелчок по слову,
+    // выделение мышью) мягко подсвечивает те же вхождения в видимых строках:
+    // с учётом регистра, по показанному тексту строки. Только отрисовка
+    // видимых строк поверх растров (O(видимых), модель и кэши строк не
+    // трогаются); выделение короче kOccurrenceMinChars, длиннее
+    // kOccurrenceMaxChars, из одних пробелов или через строки — не
+    // подсвечивает. Снятие выделения (в том числе S-28: пришли поля строки
+    // края) гасит подсветку. Общая настройка [View] highlightOccurrences —
+    // view следуют за AppSettings сами. Цвета — AppTheme::occurrenceFill /
+    // occurrenceBorder из палитры.
+    static constexpr int kOccurrenceMinChars = 2;
+    static constexpr int kOccurrenceMaxChars = 200;
+    void setOccurrenceHighlightEnabled(bool enabled);
+    bool occurrenceHighlightEnabled() const { return m_occurrenceHighlight; }
+    // Текст, вхождения которого подсвечиваются; пусто — подсветки нет.
+    QString highlightedOccurrence() const;
+    // Вхождения в строке row — (начало, длина) в показанном тексте, слева
+    // направо без перекрытий, кроме самого выделенного участка. Отрисовка
+    // рисует их же (в видимой части строки); тестам.
+    QVector<QPair<int, int>> occurrenceSpans(int row) const;
     int lineNumberWidth() const { return m_lineNumberWidth; }
     QString lineNumberText(int row) const;
     QRect lineNumberRect(int row) const;   // экранный, с прилипанием; пусто — колонки нет
@@ -621,6 +643,14 @@ private:
     static constexpr int kLineNumberPadX = 4;
     bool m_lineNumbersVisible = false;
     bool m_ansiColors = true;
+    bool m_occurrenceHighlight = true;
+    // Текст подсветки, с которым рисовалась последняя отрисовка: сменился —
+    // перерисовать весь вьюпорт (выделение могло обновить только свои строки).
+    QString m_paintedOccurrence;
+    QVector<QPair<int, int>> occurrencesIn(int row, const QString& text, const QString& word,
+                                           int from, int to) const;
+    void drawOccurrences(QPainter& painter, const QRect& textRect, const RowState& state,
+                         const QString& word, const QRect& clip) const;
     int m_lineNumberWidth = 0;
     int m_leftColumnRelayouts = 0;
     int fileColumnLeft() const { return timeDeltaLeft() + m_timeDeltaWidth; }
@@ -890,7 +920,8 @@ private:
     void drawMatchTextOverlay(QPainter& painter, const QRect& rect, const QString& text,
                               const RowState& state, const QVector<HighlightSpan>& spans,
                               const QList<HighlightToken>& tokens) const;
-    void drawSelectionHighlight(QPainter& painter, const QRect& rect, const QString& text, int selStart, int selEnd, const RowState& state);
+    void drawSelectionHighlight(QPainter& painter, const QRect& rect, const QString& text, int selStart, int selEnd, const RowState& state,
+                                const QColor& fill = QColor(), const QColor& border = QColor()) const;
     void drawBracketHighlight(QPainter& painter, const QRect& textRect, const RowState& state) const;
     qint64 estimateTotalHeightForDirtyCache(int rows) const;
     void updateScrollbar();

@@ -75,6 +75,7 @@ LogListView::LogListView(QWidget *parent)
     m_lineNumbersVisible = AppSettings::instance().lineNumbers();
     m_timeDeltaVisible = AppSettings::instance().timeDelta();
     m_ansiColors = AppSettings::instance().ansiColors();
+    m_occurrenceHighlight = AppSettings::instance().highlightOccurrences();
     // Движение мыши без кнопок — только курсор над границей колонки файла.
     viewport()->setMouseTracking(true);
     connect(&AppSettings::instance(), &AppSettings::settingsChanged, this, [this]() {
@@ -84,6 +85,7 @@ LogListView::LogListView(QWidget *parent)
         setLineNumbersVisible(AppSettings::instance().lineNumbers());
         setTimeDeltaVisible(AppSettings::instance().timeDelta());
         setAnsiColorsEnabled(AppSettings::instance().ansiColors());
+        setOccurrenceHighlightEnabled(AppSettings::instance().highlightOccurrences());
     });
     
     // Отметки на полосе прокрутки (R-6): расчёт по модели и оверлей поверх
@@ -2532,7 +2534,21 @@ void LogListView::drawLogLine(QPainter& painter, const QRect& rect, const QStrin
 
 // Подсветка выделенного текста внутри строки
 // Использует кэшированные фрагменты из RowState
-void LogListView::drawSelectionHighlight(QPainter& painter, const QRect& rect, const QString& text, int selStart, int selEnd, const RowState& state) {
+void LogListView::drawSelectionHighlight(QPainter& painter, const QRect& rect, const QString& text, int selStart, int selEnd, const RowState& state,
+                                         const QColor& fill, const QColor& border) const {
+    const QColor fillColor = fill.isValid() ? fill : AppTheme::instance().selectionFill;
+    // Заливка и (если задана) рамка в 1 px по краю участка (U-49).
+    const auto paintRect = [&](const QRect& r) {
+        painter.fillRect(r, fillColor);
+        if (border.isValid() && r.width() > 1 && r.height() > 1) {
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing, false);
+            painter.setPen(QPen(border, 1));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(r.adjusted(0, 0, -1, -1));
+            painter.restore();
+        }
+    };
     int selBegin = std::min(selStart, selEnd);
     int selFinish = std::max(selStart, selEnd);
 
@@ -2546,7 +2562,7 @@ void LogListView::drawSelectionHighlight(QPainter& painter, const QRect& rect, c
         int x1 = textWidthUntil(textView, selBegin) + kTextPaddingX;
         int x2 = textWidthUntil(textView, selFinish) + kTextPaddingX;
         QRect selRect(rect.left() + x1, rect.top() + 1, x2 - x1, rect.height() - 2);
-        painter.fillRect(selRect, AppTheme::instance().selectionFill);
+        paintRect(selRect);
         return;
     }
 
@@ -2582,7 +2598,7 @@ void LogListView::drawSelectionHighlight(QPainter& painter, const QRect& rect, c
             int x2 = rect.left() + textWidthUntil(fragment.text, fragSelEnd) + fragment.rect.left();
             int fragY = rect.top() + fragment.rect.top();
             QRect selRect(x1, fragY, x2 - x1, fragment.rect.height());
-            painter.fillRect(selRect, AppTheme::instance().selectionFill);
+            paintRect(selRect);
         }
     }
 }
@@ -2684,6 +2700,102 @@ void LogListView::updateBracketMatch()
             }
         }
     }
+}
+
+// ---- Выделенное слово во всех видимых строках (U-49) -----------------------
+
+void LogListView::setOccurrenceHighlightEnabled(bool enabled)
+{
+    if (m_occurrenceHighlight == enabled)
+        return;
+    m_occurrenceHighlight = enabled;
+    viewport()->update();   // подсветка не в растрах строк — кэш цел
+}
+
+QString LogListView::highlightedOccurrence() const
+{
+    if (!m_occurrenceHighlight || m_selection.isEmpty() || m_selection.isMultiRow()
+        || m_selection.isDragging || !model())
+        return {};
+    const int row = m_selection.anchorRow;
+    if (row < 0 || row >= model()->rowCount())
+        return {};
+    const QString text = getRowState(row).text;
+    const int start = qBound(0, m_selection.firstPos(), int(text.size()));
+    const int end = qBound(0, m_selection.lastPos(), int(text.size()));
+    const int length = end - start;
+    if (length < kOccurrenceMinChars || length > kOccurrenceMaxChars)
+        return {};
+    const QString word = text.mid(start, length);
+    if (word.trimmed().isEmpty())
+        return {};
+    return word;
+}
+
+QVector<QPair<int, int>> LogListView::occurrencesIn(int row, const QString& text, const QString& word,
+                                                    int from, int to) const
+{
+    QVector<QPair<int, int>> spans;
+    const int length = int(word.size());
+    if (length == 0)
+        return spans;
+    const bool selectionRow = row == m_selection.anchorRow;
+    const int selectedAt = m_selection.firstPos();
+    for (qsizetype pos = text.indexOf(word, qMax(0, from), Qt::CaseSensitive);
+         pos >= 0 && pos + length <= to;
+         pos = text.indexOf(word, pos + length, Qt::CaseSensitive)) {
+        if (selectionRow && pos == selectedAt)
+            continue;   // сам выделенный участок рисует выделение
+        spans.append({int(pos), length});
+    }
+    return spans;
+}
+
+QVector<QPair<int, int>> LogListView::occurrenceSpans(int row) const
+{
+    const QString word = highlightedOccurrence();
+    if (word.isEmpty() || row < 0 || row >= model()->rowCount())
+        return {};
+    const QString text = getRowState(row).text;
+    return occurrencesIn(row, text, word, 0, int(text.size()));
+}
+
+// Вхождения ищутся только в видимой части строки: у свёрнутой — до
+// visibleChars, у развёрнутой — во фрагментах, пересекающих область
+// отрисовки (гигантская строка не просматривается целиком на каждый кадр).
+void LogListView::drawOccurrences(QPainter& painter, const QRect& textRect, const RowState& state,
+                                  const QString& word, const QRect& clip) const
+{
+    const int length = int(word.size());
+    const int textSize = int(state.text.size());
+    int from = 0;
+    int to = 0;
+    if (!state.multiLine) {
+        to = qMin(textSize, state.visibleChars + length);
+    } else {
+        int lo = -1;
+        int hi = -1;
+        for (const auto& fragment : state.fragments) {
+            const int fragTop = textRect.top() + fragment.rect.top();
+            if (fragTop + fragment.rect.height() < clip.top() || fragTop > clip.bottom())
+                continue;
+            if (lo < 0)
+                lo = fragment.startPos;
+            hi = fragment.startPos + fragment.length;
+        }
+        if (lo < 0)
+            return;
+        from = qMax(0, lo - length + 1);
+        to = qMin(textSize, hi + length - 1);
+    }
+    const QVector<QPair<int, int>> spans = occurrencesIn(state.row, state.text, word, from, to);
+    if (spans.isEmpty())
+        return;
+    const QColor fill = AppTheme::occurrenceFill(palette());
+    const QColor border = AppTheme::occurrenceBorder(palette());
+    for (const auto& span : spans)
+        drawSelectionHighlight(painter, textRect, state.text, span.first, span.first + span.second,
+                               state, fill, border);
 }
 
 // Байтовый размер растра (для учёта бюджета кэша)
@@ -2862,6 +2974,16 @@ void LogListView::paintEvent(QPaintEvent *event) {
     const qint64 scrollY = scrollContentY();
     QRect visibleRect = event->rect();
 
+    // Выделенное слово во всех видимых строках (U-49). Выделение обновляет
+    // только свои строки (invalidateSelectionRange); сменился текст
+    // подсветки — перерисовать весь вьюпорт следующим кадром.
+    const QString occurrence = highlightedOccurrence();
+    if (occurrence != m_paintedOccurrence) {
+        m_paintedOccurrence = occurrence;
+        if (!visibleRect.contains(viewport()->rect()))
+            viewport()->update();
+    }
+
     // O(log N) поиск первой строки, попадающей в ОБЛАСТЬ ОБНОВЛЕНИЯ (не только
     // вьюпорта): при частичной перерисовке (точечная инвалидация выделения)
     // не гоняем цикл по строкам выше области.
@@ -2932,7 +3054,16 @@ void LogListView::paintEvent(QPaintEvent *event) {
                 drawLogLine(painter, textRect, state.text, state);
                 painter.restore();
             }
-            
+
+            // Вхождения выделенного слова (U-49) — поверх растра, не в нём:
+            // смена выделения не трогает кэш строк.
+            if (!occurrence.isEmpty()) {
+                painter.save();
+                painter.setClipRect(textRect.intersected(visibleRect));
+                drawOccurrences(painter, textRect, state, occurrence, visibleRect);
+                painter.restore();
+            }
+
             // Если есть выделение текста - рисуем его поверх
             if (m_selection.containsRow(row) && !m_selection.isEmpty()) {
                 int selStart = 0, selEnd = 0;

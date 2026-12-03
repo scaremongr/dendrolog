@@ -51,6 +51,7 @@ filtering, highlighting and live reload.
 ## Selection, copy & context actions
 
 - **Drag** to select text; **double-click** selects a smart token.
+- **The selected word in every visible line.** Double-click a word (say, a `requestId`) or select text inside one line with the mouse, and the same text is softly boxed in grey in all the other lines on the screen — you see where else it occurs without searching. The match is case-sensitive and uses the text as shown. A selection shorter than 2 characters, longer than 200, of spaces only or across several lines highlights nothing; clearing the selection clears the boxes. Turn it off with **View → Highlight Selected Text** (on by default; applies to every tab and the Search panel).
 - **Double-click recognises:** quoted strings, timestamps, URLs, file paths, hex literals, IP addresses, filenames, numbers, words. Consecutive separators are selected as a group; clicking whitespace selects only the whitespace (no jump to the next word).
 - **Extend selection with the keyboard:** `Shift+←/→` by character, `Ctrl+Shift+←/→` by token/block.
 - **Copy** — `Ctrl+C`: the selected text, or without a text selection the current line. The lines are copied as they are shown — with the selected fields when the log shows them. When the fields of a schema are computed in the background (a template with a regular expression), the copy is prepared in the background too: the status bar says **Copying N lines…** and then **Copied N lines**.
@@ -377,7 +378,7 @@ A session is a snapshot of the whole window in a `*.dlsession` file: open it lat
 
 ## Panels & layout
 
-- **Window menus:** **File** — files, sessions, saving the view; **View** — how the log is shown (wrap, file labels, line numbers, ANSI, time delta, Follow tail) and the font, with the **Panels** submenu — the panels and resetting their layout; **Go** — jumps (to a line or time, to new lines, back / forward, errors and warnings, bookmarks, time zero); **Filters** — levels, resetting the filters and **Show in Full Log**; **Tools** — field schemas (**Apply Schema to All Tabs** among them) and Settings. Commands that act on a tab are greyed out while no tab is open.
+- **Window menus:** **File** — files, sessions, saving the view; **View** — how the log is shown (wrap, file labels, line numbers, ANSI, the selected text in visible lines, time delta, Follow tail) and the font, with the **Panels** submenu — the panels and resetting their layout; **Go** — jumps (to a line or time, to new lines, back / forward, errors and warnings, bookmarks, time zero); **Filters** — levels, resetting the filters and **Show in Full Log**; **Tools** — field schemas (**Apply Schema to All Tabs** among them) and Settings. Commands that act on a tab are greyed out while no tab is open.
 - Toggle docks from the **View → Panels** submenu or with `Ctrl+F1`, `Ctrl+F3…F12` (Text Filters `Ctrl+F1`, Time Filter `F3`, Log Fields `F4`, Row Highlighters `F5`, Timeline `F6`, Search `F7`, Entry Details `F8`, Statistics `F9`, Directory Scanner `F10`, Bookmarks `F11`, Patterns `F12`; `Ctrl+F2` is the bookmark key). Dock positions are remembered between sessions; `View → Panels → Reset Panel Layout` restores the default arrangement.
 - Long lists in the Text Filters, Row Highlighters and Log Fields panels scroll instead of stretching the panel past the window.
 - The **Search** panel shows its rules and results side by side when docked at the bottom and stacked when docked at a side.
@@ -429,6 +430,7 @@ A session is a snapshot of the whole window in a `*.dlsession` file: open it lat
 | File labels: Name / Color Only / Hidden | — (menu View → File Labels; right-click the margin or a column) |
 | Show / hide line numbers | — (menu View → Line Numbers; right-click the margin or a column) |
 | Show / hide the time delta column | — (menu View → Time Delta; right-click the margin or a column) |
+| Highlight selected text in visible lines | — (menu View → Highlight Selected Text) |
 | Set / clear time zero | `Ctrl+Shift+D` |
 | Extend selection by character | `Shift+←/→` |
 | Extend selection by token | `Ctrl+Shift+←/→` |

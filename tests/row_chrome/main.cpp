@@ -1713,6 +1713,232 @@ static void checkColumnMenus(const QDir& dir, bool indexed)
     settings.setIndexedThresholdMB(512);
 }
 
+// ---------------------------------------------------------------------------
+// Выделенное слово во всех видимых строках (U-49): спаны подсветки видимых
+// строк против независимого перебора вхождений в показанном тексте; двойной
+// щелчок и выделение мышью, пороги 2 и 200 знаков, пробелы, выделение через
+// строки, снятие и настройка; индексная вкладка — hugeRowMode, резидентная —
+// с переносом строк.
+// ---------------------------------------------------------------------------
+using Spans = QVector<QPair<int, int>>;
+
+// Эталон: вхождения слева направо без перекрытий, кроме выделенного участка.
+static Spans expectedOccurrences(const QString& text, const QString& word, int skipAt)
+{
+    Spans spans;
+    if (word.isEmpty())
+        return spans;
+    int pos = 0;
+    while (pos + word.size() <= text.size()) {
+        if (QStringView(text).mid(pos, word.size()) == word) {
+            if (pos != skipAt)
+                spans.append({pos, int(word.size())});
+            pos += word.size();
+        } else {
+            ++pos;
+        }
+    }
+    return spans;
+}
+
+static QList<int> rowsOnScreen(LogListView& view)
+{
+    QList<int> rows;
+    const QRect vp = view.viewport()->rect();
+    for (int r = 0; r < view.model()->rowCount(); ++r)
+        if (view.visualRect(view.model()->index(r, 0)).intersects(vp))
+            rows << r;
+    return rows;
+}
+
+// Все строки экрана: спаны view = эталон; число строк с вхождениями.
+static bool occurrencesMatch(LogListView& view, const QString& word, int selRow, int selAt,
+                             int* rowsWithSpans, QString* why)
+{
+    *rowsWithSpans = 0;
+    for (int r : rowsOnScreen(view)) {
+        const QString text = view.model()->index(r, 0).data(Qt::DisplayRole).toString();
+        const Spans want = expectedOccurrences(text, word, r == selRow ? selAt : -1);
+        const Spans got = view.occurrenceSpans(r);
+        if (got != want) {
+            *why = QStringLiteral("row %1: %2 spans, want %3").arg(r).arg(got.size()).arg(want.size());
+            return false;
+        }
+        *rowsWithSpans += !got.isEmpty();
+    }
+    return true;
+}
+
+static bool noOccurrences(LogListView& view)
+{
+    if (!view.highlightedOccurrence().isEmpty())
+        return false;
+    for (int r : rowsOnScreen(view))
+        if (!view.occurrenceSpans(r).isEmpty())
+            return false;
+    return true;
+}
+
+// Двойной щелчок по символу pos строки row: x подбирается по ширине текста
+// (отступ текста — несколько пикселей), пока не выделится ожидаемое слово.
+static bool doubleClickWord(LogListView& view, int row, int pos, const QString& word)
+{
+    const QString text = view.model()->index(row, 0).data(Qt::DisplayRole).toString();
+    const QRect r = view.visualRect(view.model()->index(row, 0));
+    const int base = view.textLeft() + view.fontMetrics().horizontalAdvance(text.left(pos + 1));
+    for (int dx = 0; dx <= 16; dx += 2) {
+        const QPoint p(base + dx, r.top() + qMin(r.height(), view.fontMetrics().height()) / 2);
+        QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, p);
+        testdocs::pump(10);
+        if (view.highlightedOccurrence() == word)
+            return true;
+    }
+    return false;
+}
+
+static void checkOccurrences(const QDir& dir, bool indexed)
+{
+    const QString label = indexed ? QStringLiteral("occurrences, indexed") : QStringLiteral("occurrences, resident");
+    section(indexed ? "selected text in visible lines, indexed" : "selected text in visible lines, resident");
+    AppSettings& settings = AppSettings::instance();
+    CHECK(settings.highlightOccurrences(), label + ": on by default");
+    settings.setIndexedThresholdMB(indexed ? 0 : 512);
+    QStringList lines;
+    for (int i = 0; i < 60; ++i) {
+        QString tail;
+        switch (i % 5) {
+        case 0: tail = QStringLiteral("requestId=req7f3a done req7f3a again"); break;
+        case 1: tail = QStringLiteral("REQ7F3A upper case only"); break;
+        case 2: tail = QStringLiteral("other requestId=req9 x"); break;
+        case 3: tail = QStringLiteral("long ") + words(260) + QStringLiteral(" req7f3a"); break;
+        default: tail = QStringLiteral("plain   spaced   text"); break;
+        }
+        lines << prefix(i) + tail;
+    }
+    const QString path = writeLines(dir, QStringLiteral("occurrences-%1.log").arg(indexed), lines);
+    LogViewWidget tab;
+    tab.setParserPattern(testdocs::buildSchema());
+    tab.resize(900, 500);
+    tab.show();
+    tab.addLogFile(path);
+    CHECK(settledTab(tab), label + ": loads");
+    LogListView& view = *tab.view();
+    LogModel& model = *tab.model();
+    CHECK(model.isIndexedBackend() == indexed, label + ": backend");
+    if (!indexed) {
+        view.setWordWrap(true);
+        testdocs::waitFor([&] { return !view.hasPendingLayout(); }, 5000);
+    }
+    testdocs::pump(30);
+    CHECK(noOccurrences(view), label + ": nothing without a selection");
+
+    const auto textOf = [&](int r) { return model.index(r, 0).data(Qt::DisplayRole).toString(); };
+    const QString word = QStringLiteral("req7f3a");
+    const int row = 5;   // i % 5 == 0
+    const int at = int(textOf(row).indexOf(QStringLiteral(" req7f3a again"))) + 1;
+    int withSpans = 0;
+    QString why;
+
+    // Двойной щелчок по слову.
+    CHECK(doubleClickWord(view, row, at + 2, word), label + ": a double click selects the word");
+    CHECK(occurrencesMatch(view, word, row, at, &withSpans, &why), label + ": double click — " + why);
+    CHECK(withSpans >= 6, QStringLiteral("%1: occurrences on several lines (%2)").arg(label).arg(withSpans));
+    CHECK(!view.occurrenceSpans(row).contains(qMakePair(at, int(word.size())))
+              && view.occurrenceSpans(row).size() == 1,
+          label + ": in the selected line the other occurrence, not the selection itself");
+    CHECK(view.occurrenceSpans(6).isEmpty(), label + ": case-sensitive (REQ7F3A is not req7f3a)");
+
+    // Выделение мышью внутри строки: «requestId» строки 2.
+    {
+        const int r2 = 2;
+        const int from = int(textOf(r2).indexOf(QStringLiteral("requestId")));
+        view.clearTextSelection();
+        const QRect rr = view.visualRect(model.index(r2, 0));
+        const int y = rr.top() + qMin(rr.height(), view.fontMetrics().height()) / 2;
+        const int x1 = view.textLeft() + view.fontMetrics().horizontalAdvance(textOf(r2).left(from)) + 2;
+        const int x2 = view.textLeft() + view.fontMetrics().horizontalAdvance(textOf(r2).left(from + 9)) + 2;
+        QTest::mousePress(view.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(x1, y));
+        QTest::mouseMove(view.viewport(), QPoint(x2, y));
+        CHECK(view.highlightedOccurrence().isEmpty(), label + ": no highlight while dragging");
+        QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(x2, y));
+        testdocs::pump(10);
+        const QString dragged = view.highlightedOccurrence();
+        CHECK(dragged.size() >= 7 && textOf(r2).contains(dragged),
+              QStringLiteral("%1: a mouse selection inside a line ('%2')").arg(label, dragged));
+        const int selAt = int(textOf(r2).indexOf(dragged, from - 2));
+        CHECK(occurrencesMatch(view, dragged, r2, selAt, &withSpans, &why), label + ": mouse selection — " + why);
+        CHECK(withSpans >= 4, QStringLiteral("%1: mouse selection found on several lines (%2)").arg(label).arg(withSpans));
+    }
+
+    // Пороги и границы — программным выделением.
+    view.setTextSelection(row, at, row, at + 1);
+    CHECK(noOccurrences(view), label + ": one character — no highlight");
+    view.setTextSelection(row, at, row, at + 2);
+    CHECK(view.highlightedOccurrence() == QStringLiteral("re")
+              && occurrencesMatch(view, QStringLiteral("re"), row, at, &withSpans, &why) && withSpans > 0,
+          label + ": two characters — highlighted " + why);
+    {
+        const int r4 = 4;   // «plain   spaced   text»
+        const int sp = int(textOf(r4).indexOf(QStringLiteral("   ")));
+        view.setTextSelection(r4, sp, r4, sp + 3);
+        CHECK(noOccurrences(view), label + ": spaces only — no highlight");
+    }
+    {
+        const int r3 = 3;   // длинная строка
+        const QString t = textOf(r3);
+        const int s = int(t.indexOf(QStringLiteral("long ")));
+        view.setTextSelection(r3, s, r3, s + 200);
+        CHECK(view.highlightedOccurrence().size() == 200
+                  && occurrencesMatch(view, t.mid(s, 200), r3, s, &withSpans, &why),
+              label + ": 200 characters — highlighted " + why);
+        view.setTextSelection(r3, s, r3, s + 201);
+        CHECK(noOccurrences(view), label + ": 201 characters — no highlight");
+    }
+    view.setTextSelection(row, at, row + 1, 3);
+    CHECK(noOccurrences(view), label + ": a selection across lines — no highlight");
+
+    view.setTextSelection(row, at, row, at + int(word.size()));
+    CHECK(view.highlightedOccurrence() == word, label + ": selected again");
+    view.clearTextSelection();
+    CHECK(noOccurrences(view), label + ": clearing the selection clears the highlight");
+
+    view.setTextSelection(row, at, row, at + int(word.size()));
+    settings.setHighlightOccurrences(false);
+    CHECK(!view.occurrenceHighlightEnabled() && noOccurrences(view), label + ": the setting turns it off");
+    settings.setHighlightOccurrences(true);
+    CHECK(view.occurrenceHighlightEnabled() && view.highlightedOccurrence() == word,
+          label + ": and back on");
+
+    // Отрисовка: заливка рамкой видна в строках экрана и гаснет со снятием —
+    // без сброса растров строк (подсветка поверх них).
+    {
+        const QColor border = AppTheme::occurrenceBorder(view.palette());
+        const auto borderPixels = [&] {
+            const QImage image = view.viewport()->grab().toImage();
+            int n = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    n += image.pixelColor(x, y) == border;
+            return n;
+        };
+        // Сглаженные буквы дают тот же цвет в отдельных пикселях — эталон
+        // числа — тот же вид без выделения.
+        const int on = borderPixels();
+        view.clearTextSelection();
+        testdocs::pump(10);
+        const int off = borderPixels();
+        view.setTextSelection(row, at, row, at + int(word.size()));
+        testdocs::pump(10);
+        const int again = borderPixels();
+        view.clearTextSelection();
+        testdocs::pump(10);
+        CHECK(on > off + 40 && again == on && borderPixels() == off,
+              QStringLiteral("%1: the frame is painted (%2 px, without a selection %3, again %4)")
+                  .arg(label).arg(on).arg(off).arg(again));
+    }
+    settings.setIndexedThresholdMB(512);
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1742,6 +1968,8 @@ int main(int argc, char** argv)
     checkFileFilter(dir, true);
     checkColumnMenus(dir, false);
     checkColumnMenus(dir, true);
+    checkOccurrences(dir, false);
+    checkOccurrences(dir, true);
 
     if (failures) {
         std::fprintf(stderr, "row_chrome: %d failure(s)\n", failures);

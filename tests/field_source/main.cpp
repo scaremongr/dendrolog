@@ -998,11 +998,17 @@ void testBackgroundCopy(Backend b, const QDir& dir)
                                                                   | QItemSelectionModel::Rows);
         view->setTextSelection(row, 2, row, 9);
         CHECK(view->hasTextSelection(), label + ": text selected on the raw line");
+        const QString raw = rawText(d, row).mid(2, 7);
+        CHECK(raw.trimmed().isEmpty() || view->highlightedOccurrence() == raw,
+              label + ": the selected text is highlighted in visible lines (U-49)");
         d.gate->release();
         CHECK(waitFor([&] { return !source.hasPendingWork(); }) && idleViews(), label + ": fields arrive");
         CHECK(m.data(m.index(row), Qt::DisplayRole).toString() == expectedText(d, row),
               label + ": the line shows its fields");
         CHECK(!view->hasTextSelection(), label + ": the in-line selection is dropped when the fields arrive");
+        CHECK(view->highlightedOccurrence().isEmpty() && view->occurrenceSpans(row).isEmpty()
+                  && view->occurrenceSpans(row + 1).isEmpty(),
+              label + ": and its highlight in visible lines goes with it (U-49)");
         CHECK(view->userSelectedRow() == row, label + ": the selected line stays selected");
     }
 

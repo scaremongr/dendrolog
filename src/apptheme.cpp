@@ -121,6 +121,18 @@ QColor AppTheme::lineNumberFg(const QPalette& palette)
     return CardFrame::mixedColor(palette.color(QPalette::Text), palette.color(QPalette::Base), 0.55);
 }
 
+QColor AppTheme::occurrenceFill(const QPalette& palette)
+{
+    QColor c = palette.color(QPalette::Text);
+    c.setAlpha(palette.color(QPalette::Base).lightness() < 128 ? 52 : 34);
+    return c;
+}
+
+QColor AppTheme::occurrenceBorder(const QPalette& palette)
+{
+    return CardFrame::mixedColor(palette.color(QPalette::Text), palette.color(QPalette::Base), 0.38);
+}
+
 QColor AppTheme::wrapRail(const QPalette& palette)
 {
     return CardFrame::mixedColor(palette.color(QPalette::Text), palette.color(QPalette::Base), 0.70);

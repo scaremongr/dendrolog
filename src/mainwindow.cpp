@@ -767,6 +767,30 @@ MainWindow::MainWindow(QWidget *parent)
             ui->menuView->insertAction(after, ansi);
         else
             ui->menuView->addAction(ansi);
+
+        // Выделенное слово во всех видимых строках (U-49): View → Highlight
+        // Selected Text, общая настройка за ANSI Colors; команда без сочетания.
+        QAction* occurrences = new QAction(tr("Highlight Selected Text"), this);
+        occurrences->setObjectName(QStringLiteral("highlightOccurrencesAction"));
+        occurrences->setCheckable(true);
+        occurrences->setChecked(AppSettings::instance().highlightOccurrences());
+        connect(occurrences, &QAction::toggled, this, [](bool on) {
+            if (AppSettings::instance().highlightOccurrences() == on)
+                return;
+            AppSettings::instance().setHighlightOccurrences(on);
+            AppSettings::instance().save();
+        });
+        connect(&AppSettings::instance(), &AppSettings::settingsChanged, occurrences, [occurrences]() {
+            occurrences->setChecked(AppSettings::instance().highlightOccurrences());
+        });
+        const QList<QAction*> afterAnsi = ui->menuView->actions();
+        const int ansiAt = afterAnsi.indexOf(ansi);
+        QAction* next = ansiAt >= 0 && ansiAt + 1 < afterAnsi.size() ? afterAnsi[ansiAt + 1] : nullptr;
+        if (next)
+            ui->menuView->insertAction(next, occurrences);
+        else
+            ui->menuView->addAction(occurrences);
+        m_shortcutActions.insert(QStringLiteral("highlightOccurrences"), occurrences);
     }
 
     // Меню Go (U-43): все переходы — к строке и времени, история, ошибки и
