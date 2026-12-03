@@ -148,10 +148,22 @@ public:
     static QColor occurrenceBorder(const QPalette& palette);
 
     // Цвета файлов слитой вкладки (U-23): по кругу в порядке добавления
-    // файлов (ordinal — LogModel::LabeledFile::colorOrdinal). Цвет читается и
-    // как полоса на фоне лога, и как подложка метки с текстом badgeFg; на
-    // тёмной теме палитра светлее. Тема — по яркости Base палитры.
+    // файлов (ordinal — LogModel::LabeledFile::colorOrdinal). Цвет читается
+    // как полоса на фоне лога, точка чипа легенды и часть столбика
+    // таймлайна; на тёмной теме палитра светлее. Тема — по яркости Base палитры.
     static QColor fileColor(int ordinal, const QPalette& palette);
+    // Метка файла в строке LogListView (U-54) — спокойная: полоса у края
+    // остаётся насыщенной (fileColor), а метка — фон строки с примесью цвета
+    // файла (около пятой части) и текст цвета файла, сдвинутый к цвету
+    // текста палитры ровно до читаемого контраста (kFileLabelContrast, WCAG).
+    // rowBackground — фон строки под меткой: Base или, у выбранной строки,
+    // selectionRowBg поверх Base. Чистые функции, считаются при отрисовке.
+    static constexpr double kFileLabelContrast = 4.5;
+    static QColor rowBackground(const QPalette& palette, bool selected);
+    static QColor fileLabelBg(const QColor& fileColor, const QColor& rowBg);
+    static QColor fileLabelFg(const QColor& fileColor, const QColor& labelBg, const QPalette& palette);
+    // Контраст двух непрозрачных цветов по WCAG 2: 1 … 21.
+    static double contrastRatio(const QColor& a, const QColor& b);
 
     // Палитра ANSI (F-3): index 0–255. 0–15 — свои для светлой и тёмной темы
     // (белый в светлой и чёрный в тёмной — читаемые серые), 16–231 — кубик

@@ -678,7 +678,7 @@ private:
     QTimer* m_leftColumnsTimer = nullptr;
     const LogModel::LabeledFile* rowFile(int row) const;
     QRect fileLabelScreenRect(const QStringList& lines, qint64 rowTop, int rowHeight) const;
-    void paintFileColumn(QPainter& painter, int row, int rowTop, int rowHeight);
+    void paintFileColumn(QPainter& painter, int row, int rowTop, int rowHeight, bool selected);
 
     // ========== Константы геометрии и отрисовки ==========
     // Именование устраняет magic numbers и делает связи между функциями явными.

@@ -39,6 +39,7 @@
 
 #include "LogListView.h"
 #include "appsettings.h"
+#include "colorschemecontroller.h"
 #include "apptheme.h"
 #include "filelabels.h"
 #include "filelegend.h"
@@ -530,6 +531,44 @@ static void checkFileLabelWrap()
           "a name without boundaries breaks by width");
 }
 
+// Цвета метки файла (U-54) — таблица по всем цветам файлов в обеих темах:
+// текст читается на фоне метки (WCAG, не меньше 4,5:1), в том числе у
+// выбранной строки; фон метки ближе к фону строки, чем к цвету файла.
+static void checkFileLabelColors()
+{
+    section("File label colours");
+    const auto distance = [](const QColor& a, const QColor& b) {
+        return std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue());
+    };
+    for (const bool dark : {false, true}) {
+        const QPalette pal = dark ? ColorSchemeController::darkPalette() : ColorSchemeController::lightPalette();
+        const char* theme = dark ? "dark" : "light";
+        CHECK((pal.color(QPalette::Base).lightness() < 128) == dark, QStringLiteral("%1 palette").arg(theme));
+        for (int i = 0; i < AppTheme::fileColorCount(); ++i) {
+            const QColor fc = AppTheme::fileColor(i, pal);
+            for (const bool selected : {false, true}) {
+                const QColor rowBg = AppTheme::rowBackground(pal, selected);
+                const QColor bg = AppTheme::fileLabelBg(fc, rowBg);
+                const QColor fg = AppTheme::fileLabelFg(fc, bg, pal);
+                const double ratio = AppTheme::contrastRatio(fg, bg);
+                const QString what = QStringLiteral("%1, colour %2 (%3)%4: text %5 on %6")
+                                         .arg(theme).arg(i).arg(fc.name(), selected ? " selected" : "",
+                                                                fg.name(), bg.name());
+                CHECK(ratio >= AppTheme::kFileLabelContrast,
+                      QStringLiteral("%1 — contrast %2").arg(what).arg(ratio, 0, 'f', 2));
+                CHECK(distance(bg, rowBg) < distance(bg, fc),
+                      QStringLiteral("%1 — the label is closer to the line background %2 than to the file colour")
+                          .arg(what, rowBg.name()));
+                CHECK(AppTheme::fileLabelBg(fc, rowBg) == bg && AppTheme::fileLabelFg(fc, bg, pal) == fg,
+                      QStringLiteral("%1 — the same colours every time").arg(what));
+            }
+        }
+    }
+    CHECK(qFuzzyCompare(AppTheme::contrastRatio(Qt::black, Qt::white), 21.0)
+              && qFuzzyCompare(AppTheme::contrastRatio(Qt::white, Qt::white), 1.0),
+          "contrast ratio: black on white is 21, white on white is 1");
+}
+
 static void checkFileLabelsTable()
 {
     section("FileLabels::build");
@@ -883,6 +922,38 @@ static void checkMergedTab(const QDir& dir, bool indexed, int fontSize = 0)
         CHECK(colors && checked >= 2, QStringLiteral("%1: stripes are painted in the file colours (%2 rows)").arg(label).arg(checked));
     }
 
+    // Метка спокойная (U-54): под текстом — фон строки с примесью цвета
+    // файла (у выбранной строки — по цвету выделения), не цвет файла.
+    {
+        view.selectionModel()->setCurrentIndex(model.index(1, 0),
+                                               QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        testdocs::waitFor([&] { return !view.hasPendingLayout(); }, 5000);
+        testdocs::pump(40);
+        const QImage image = view.viewport()->grab().toImage();
+        const QPalette& pal = view.viewport()->palette();
+        int checked = 0, selectedChecked = 0;
+        QStringList wrong;
+        for (int r = 0; r < 8; ++r) {
+            const QRect lr = view.fileLabelRect(r);
+            if (lr.isEmpty() || lr.center().y() >= image.height() / int(image.devicePixelRatio()))
+                break;
+            const bool selected = view.selectionModel()->isSelected(model.index(r, 0));
+            const LogModel::LabeledFile* f = model.labeledFile(model.keyAt(r).file.get());
+            const QColor fc = AppTheme::fileColor(f ? f->colorOrdinal : -1, pal);
+            const QColor expected = AppTheme::fileLabelBg(fc, AppTheme::rowBackground(pal, selected));
+            // Левый отступ метки — до текста: там только фон.
+            const QColor got = image.pixelColor(lr.left() + 1, lr.center().y());
+            ++checked;
+            selectedChecked += selected;
+            if (got.rgb() != expected.rgb() || got.rgb() == fc.rgb())
+                wrong << QStringLiteral("row %1%2: %3 (expected %4, file %5)")
+                             .arg(r).arg(selected ? " selected" : "", got.name(), expected.name(), fc.name());
+        }
+        CHECK(wrong.isEmpty() && checked >= 2 && selectedChecked == 1,
+              QStringLiteral("%1: the label is a tint of the line background, not the file colour (%2 rows, %3 selected) %4")
+                  .arg(label).arg(checked).arg(selectedChecked).arg(wrong.join(QLatin1String("; "))));
+    }
+
     // Колонка появляется и уходит — текущая строка и её место на экране
     // остаются (тот же пересчёт, что при смене ширины вьюпорта).
     {
@@ -1056,11 +1127,16 @@ static void checkMergedTab(const QDir& dir, bool indexed, int fontSize = 0)
                   && block.right() < view.textLeft(),
               QStringLiteral("resident: the name block sticks to the viewport top (%1, %2 px high)").arg(block.top()).arg(block.height()));
         const QImage image = view.viewport()->grab().toImage();
-        const QColor color = AppTheme::fileColor(model.labeledFile(legend->chipFile(1))->colorOrdinal,
-                                                 view.viewport()->palette());
-        CHECK(image.pixelColor(block.right() - 1, block.top() + 1) == color
-                  && image.pixelColor(block.right() - 1, block.bottom() - 1) == color,
-              "resident: the block is painted in the file colour over all its lines");
+        // Фон блока — спокойный фон метки (U-54) по всем линиям.
+        const QPalette& pal = view.viewport()->palette();
+        const QColor color = AppTheme::fileLabelBg(
+            AppTheme::fileColor(model.labeledFile(legend->chipFile(1))->colorOrdinal, pal),
+            AppTheme::rowBackground(pal, view.selectionModel()->isSelected(model.index(tall, 0))));
+        CHECK(image.pixelColor(block.right() - 1, block.top() + 1).rgb() == color.rgb()
+                  && image.pixelColor(block.right() - 1, block.bottom() - 1).rgb() == color.rgb(),
+              QStringLiteral("resident: the block is painted in the label colour over all its lines (%1, %2, expected %3)")
+                  .arg(image.pixelColor(block.right() - 1, block.top() + 1).name(),
+                       image.pixelColor(block.right() - 1, block.bottom() - 1).name(), color.name()));
         view.setWordWrap(false);
         testdocs::waitFor([&] { return !view.hasPendingLayout(); }, 5000);
         // Однострочная строка — короткая метка на одной линии.
@@ -1955,6 +2031,7 @@ int main(int argc, char** argv)
     checkHugeRowMode(dir);
     checkScrollRepaint(dir);
     checkFileLabelWrap();
+    checkFileLabelColors();
     checkFileLabelsTable();
     checkReversedPortions(dir);
     checkAddOrder(dir, false);
