@@ -7,6 +7,16 @@ All notable changes to DendroLog are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Right-click a column to show or hide the columns.** Right-clicking the
+  margin, the line numbers, the time delta or the file label column opens a
+  menu of these columns instead of the line's menu: **File Labels** (Name /
+  Color Only / Hidden), **Line Numbers**, **Time Delta**, and on the time
+  delta column **Set as Time Zero** / **Clear Time Zero** for the line under
+  the cursor. A hidden column comes back from the menu of any column left —
+  the margin is always there. The file legend's menu has the same items.
+  They are the View menu settings: every tab and the Search panel follow,
+  and the View menu shows the same ticks. Right-clicking the text of a line
+  opens the line's menu as before.
 - **The Filters toolbar says why the log is not shown in full.** It has its
   own row above the log: **Shown 5,000 of 116,384** while filters hide lines
   (a quiet line count when nothing is hidden), then a chip per filter with

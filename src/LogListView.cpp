@@ -17,6 +17,8 @@
 #include <QClipboard>
 #include <QApplication>
 #include <QMenu>
+#include <QActionGroup>
+#include <memory>
 #include <QContextMenuEvent>
 #include <QDesktopServices>
 #include <QUrl>
@@ -3824,14 +3826,133 @@ static QDateTime parseTimestampText(const QString& raw,
 // блока (открыть ссылку / файл). Граница фильтра по времени — выделенный
 // таймстамп или метка строки под курсором.
 void LogListView::contextMenuEvent(QContextMenuEvent *event) {
-    const QPoint vpPos    = viewport()->mapFromGlobal(event->globalPos());
+    const QPoint vpPos = viewport()->mapFromGlobal(event->globalPos());
+    std::unique_ptr<QMenu> menu(
+        createContextMenu(vpPos, event->reason() == QContextMenuEvent::Keyboard));
+    menu->exec(event->globalPos());
+}
+
+// ---------------------------------------------------------------------------
+// Меню служебных колонок (U-44).
+// ---------------------------------------------------------------------------
+LogListView::ColumnZone LogListView::columnZoneAt(const QPoint& pos) const
+{
+    if (!viewport()->rect().contains(pos))
+        return ColumnZone::Text;
+    const int x = pos.x();
+    if (x < kLeftMarginWidth)
+        return ColumnZone::Gutter;
+    if (m_lineNumberWidth > 0 && x < timeDeltaLeft())
+        return ColumnZone::LineNumbers;
+    if (m_timeDeltaWidth > 0 && x >= timeDeltaLeft() && x < fileColumnLeft())
+        return ColumnZone::TimeDelta;
+    if (m_fileColumnWidth > 0 && x >= fileColumnLeft() && x < textAreaLeft())
+        return ColumnZone::FileLabels;
+    return ColumnZone::Text;
+}
+
+void LogListView::addColumnActions(QMenu* menu)
+{
+    AppSettings& settings = AppSettings::instance();
+    QMenu* labels = menu->addMenu(tr("File Labels"));
+    labels->setObjectName(QStringLiteral("columnFileLabelsMenu"));
+    auto* group = new QActionGroup(labels);
+    const struct { FileLabelMode mode; const char* text; const char* id; } modes[] = {
+        {FileLabelMode::Name, QT_TR_NOOP("Name"), "columnFileLabelsName"},
+        {FileLabelMode::ColorOnly, QT_TR_NOOP("Color Only"), "columnFileLabelsColorOnly"},
+        {FileLabelMode::Hidden, QT_TR_NOOP("Hidden"), "columnFileLabelsHidden"},
+    };
+    for (const auto& m : modes) {
+        QAction* a = labels->addAction(tr(m.text));
+        a->setObjectName(QString::fromLatin1(m.id));
+        a->setCheckable(true);
+        a->setActionGroup(group);
+        a->setChecked(settings.fileLabelMode() == m.mode);
+        const FileLabelMode mode = m.mode;
+        QObject::connect(a, &QAction::triggered, a, [mode]() {
+            AppSettings::instance().setFileLabelMode(mode);
+            AppSettings::instance().save();
+        });
+    }
+    QAction* numbers = menu->addAction(tr("Line Numbers"));
+    numbers->setObjectName(QStringLiteral("columnLineNumbers"));
+    numbers->setCheckable(true);
+    numbers->setChecked(settings.lineNumbers());
+    QObject::connect(numbers, &QAction::triggered, numbers, [](bool on) {
+        AppSettings::instance().setLineNumbers(on);
+        AppSettings::instance().save();
+    });
+    QAction* delta = menu->addAction(tr("Time Delta"));
+    delta->setObjectName(QStringLiteral("columnTimeDelta"));
+    delta->setCheckable(true);
+    delta->setChecked(settings.timeDelta());
+    QObject::connect(delta, &QAction::triggered, delta, [](bool on) {
+        AppSettings::instance().setTimeDelta(on);
+        AppSettings::instance().save();
+    });
+}
+
+// «Нулевая» дельты времени (F-8): поставить на строку под курсором, снять
+// повтором; строка без метки «нулевой» не становится. Только view вкладки.
+void LogListView::addTimeZeroActions(QMenu* menu, int row)
+{
+    auto* logModel = qobject_cast<LogModel*>(model());
+    if (!logModel || !m_timeZeroActions || row < 0 || row >= logModel->rowCount())
+        return;
+    const bool zero = logModel->isTimeZeroRow(row);
+    const bool timed = hasTimestampMs(logModel->visibleMetaAt(row).timestampMs);
+    if ((zero || timed || logModel->hasTimeZero()) && !menu->isEmpty())
+        menu->addSeparator();
+    const RecordKey key = logModel->keyAt(row);
+    const auto addClear = [this, menu]() {
+        QAction* clear = menu->addAction(tr("Clear Time Zero"));
+        clear->setObjectName(QStringLiteral("clearTimeZeroAction"));
+        connect(clear, &QAction::triggered, this, [this]() {
+            if (auto* m = qobject_cast<LogModel*>(model()))
+                m->clearTimeZero();
+        });
+    };
+    if (zero) {
+        addClear();
+        return;
+    }
+    if (timed) {
+        QAction* set = menu->addAction(tr("Set as Time Zero"));
+        set->setObjectName(QStringLiteral("setTimeZeroAction"));
+        // Пока меню открыто, строки могли сдвинуться — по ключу.
+        connect(set, &QAction::triggered, this, [this, key]() {
+            auto* m = qobject_cast<LogModel*>(model());
+            const int now = m && key.isValid() ? m->rowForKey(key) : -1;
+            if (now >= 0)
+                m->setTimeZero(now);
+        });
+    }
+    if (logModel->hasTimeZero())
+        addClear();
+}
+
+QMenu* LogListView::createContextMenu(const QPoint& vpPos, bool keyboard)
+{
     const qint64 contentY = vpPos.y() + scrollContentY();
 
     int row = -1;
     qint64 rowTop = 0;
     const bool haveRow = getRowAtContentY(contentY, row, rowTop);
 
-    QMenu menu(this);
+    // Служебные колонки (U-44): меню колонок, а не текста строки.
+    const ColumnZone zone = keyboard ? ColumnZone::Text : columnZoneAt(vpPos);
+    if (zone != ColumnZone::Text) {
+        auto* columns = new QMenu(this);
+        columns->setObjectName(QStringLiteral("columnsMenu"));
+        addColumnActions(columns);
+        if (zone == ColumnZone::TimeDelta && haveRow)
+            addTimeZeroActions(columns, row);
+        return columns;
+    }
+
+    auto* menuPtr = new QMenu(this);
+    menuPtr->setObjectName(QStringLiteral("rowMenu"));
+    QMenu& menu = *menuPtr;
 
     if (!m_selection.isEmpty()) {
         QAction* copyAct = menu.addAction(tr("Copy"));
@@ -3969,45 +4090,9 @@ void LogListView::contextMenuEvent(QContextMenuEvent *event) {
         }
     }
 
-    // «Нулевая» дельты времени (F-8): поставить на строку под курсором,
-    // снять повтором; строка без метки «нулевой» не становится.
-    if (haveRow && m_timeZeroActions) {
-        if (auto* logModel = qobject_cast<LogModel*>(model())) {
-            const bool zero = logModel->isTimeZeroRow(row);
-            const bool timed = hasTimestampMs(logModel->visibleMetaAt(row).timestampMs);
-            if (zero || timed || logModel->hasTimeZero())
-                menu.addSeparator();
-            const RecordKey key = logModel->keyAt(row);
-            if (zero) {
-                QAction* clear = menu.addAction(tr("Clear Time Zero"));
-                clear->setObjectName(QStringLiteral("clearTimeZeroAction"));
-                connect(clear, &QAction::triggered, this, [this]() {
-                    if (auto* m = qobject_cast<LogModel*>(model()))
-                        m->clearTimeZero();
-                });
-            } else {
-                if (timed) {
-                    QAction* set = menu.addAction(tr("Set as Time Zero"));
-                    set->setObjectName(QStringLiteral("setTimeZeroAction"));
-                    // Пока меню открыто, строки могли сдвинуться — по ключу.
-                    connect(set, &QAction::triggered, this, [this, key]() {
-                        auto* m = qobject_cast<LogModel*>(model());
-                        const int now = m && key.isValid() ? m->rowForKey(key) : -1;
-                        if (now >= 0)
-                            m->setTimeZero(now);
-                    });
-                }
-                if (logModel->hasTimeZero()) {
-                    QAction* clear = menu.addAction(tr("Clear Time Zero"));
-                    clear->setObjectName(QStringLiteral("clearTimeZeroAction"));
-                    connect(clear, &QAction::triggered, this, [this]() {
-                        if (auto* m = qobject_cast<LogModel*>(model()))
-                            m->clearTimeZero();
-                    });
-                }
-            }
-        }
-    }
+    // «Нулевая» дельты времени (F-8).
+    if (haveRow)
+        addTimeZeroActions(&menu, row);
 
     if (haveRow && rowHasWrapToggle(row) && !hugeRowMode()) {
         menu.addSeparator();
@@ -4017,7 +4102,7 @@ void LogListView::contextMenuEvent(QContextMenuEvent *event) {
         connect(wrapAct, &QAction::triggered, this, [this, row]() { toggleRowMultiLine(row); });
     }
 
-    menu.exec(event->globalPos());
+    return menuPtr;
 }
 
 void LogListView::focusInEvent(QFocusEvent* event) {

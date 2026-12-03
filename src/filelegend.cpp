@@ -7,6 +7,7 @@
 #include "quicksearch.h"
 #include "shortcount.h"
 
+#include <memory>
 #include <utility>
 #include <QApplication>
 #include <QClipboard>
@@ -412,26 +413,36 @@ void FileLegend::finishFileJump(int row, bool background)
 
 void FileLegend::contextMenuEvent(QContextMenuEvent* event)
 {
-    const int i = chipAt(event->pos());
-    if (i < 0)
-        return;
-    const QString path = m_chips[i].path;
-    // Пока меню открыто, чипы могли перестроиться (догрузка файла) — чип
-    // ищется заново по файлу.
-    const LogFile* file = m_chips[i].file;
-    const auto go = [this, file](bool forward) {
-        for (int c = 0; c < m_chips.size(); ++c)
-            if (m_chips[c].file == file)
-                goToFileLine(c, forward);
-    };
-    QMenu menu(this);
-    menu.addAction(tr("Go to Next Line of This File"), this, [go]() { go(true); });
-    menu.addAction(tr("Go to Previous Line of This File"), this, [go]() { go(false); });
-    menu.addSeparator();
-    menu.addAction(tr("Copy Path"), this, [path]() { QApplication::clipboard()->setText(path); });
-    QAction* folder = menu.addAction(tr("Show in Folder"), this, [path]() {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
-    });
-    folder->setEnabled(QFileInfo::exists(path));
-    menu.exec(event->globalPos());
+    std::unique_ptr<QMenu> menu(createContextMenu(event->pos()));
+    menu->exec(event->globalPos());
+}
+
+QMenu* FileLegend::createContextMenu(const QPoint& pos)
+{
+    auto* menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("fileLegendMenu"));
+    const int i = chipAt(pos);
+    if (i >= 0) {
+        const QString path = m_chips[i].path;
+        // Пока меню открыто, чипы могли перестроиться (догрузка файла) — чип
+        // ищется заново по файлу.
+        const LogFile* file = m_chips[i].file;
+        const auto go = [this, file](bool forward) {
+            for (int c = 0; c < m_chips.size(); ++c)
+                if (m_chips[c].file == file)
+                    goToFileLine(c, forward);
+        };
+        menu->addAction(tr("Go to Next Line of This File"), this, [go]() { go(true); });
+        menu->addAction(tr("Go to Previous Line of This File"), this, [go]() { go(false); });
+        menu->addSeparator();
+        menu->addAction(tr("Copy Path"), this, [path]() { QApplication::clipboard()->setText(path); });
+        QAction* folder = menu->addAction(tr("Show in Folder"), this, [path]() {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+        });
+        folder->setEnabled(QFileInfo::exists(path));
+        menu->addSeparator();
+    }
+    // Служебные колонки лога (U-44): те же пункты, что у меню колонок view.
+    LogListView::addColumnActions(menu);
+    return menu;
 }

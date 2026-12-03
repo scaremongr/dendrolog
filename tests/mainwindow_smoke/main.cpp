@@ -34,6 +34,7 @@
 #include "entrydetailspanel.h"
 #include "filelegend.h"
 #include "filememorystore.h"
+#include "searchpanelwidget.h"
 #include "filterchipstrip.h"
 #include "filteremptynotice.h"
 #include "panelflash.h"
@@ -2367,6 +2368,41 @@ void scenarioFileLabels(MainWindow& win)
         settledViews();
         check(!AppSettings::instance().lineNumbers() && currentTab(win)->view()->lineNumberWidth() == 0,
               QStringLiteral("and hides them again"));
+
+        // U-44: меню колонок (правый щелчок по жёлобу) и View → Line Numbers —
+        // одно состояние: пункт одного виден отметкой в другом.
+        LogListView* view = currentTab(win)->view();
+        const QPoint gutter(3, 5);
+        std::unique_ptr<QMenu> menu(view->createContextMenu(gutter));
+        QAction* columnNumbers = menu->findChild<QAction*>(QStringLiteral("columnLineNumbers"));
+        check(menu->objectName() == QStringLiteral("columnsMenu") && columnNumbers && !columnNumbers->isChecked(),
+              QStringLiteral("the gutter opens the columns menu, Line Numbers unchecked"));
+        if (columnNumbers)
+            columnNumbers->trigger();
+        settledViews();
+        bool everyView = true;
+        for (LogListView* v : win.findChildren<LogListView*>())
+            everyView = everyView && v->lineNumbersVisible();
+        check(numbers->isChecked() && everyView, QStringLiteral("the columns menu checks View → Line Numbers and reaches every view"));
+        numbers->trigger();
+        settledViews();
+        std::unique_ptr<QMenu> again(view->createContextMenu(gutter));
+        QAction* againNumbers = again->findChild<QAction*>(QStringLiteral("columnLineNumbers"));
+        check(againNumbers && !againNumbers->isChecked() && !view->lineNumbersVisible(),
+              QStringLiteral("View → Line Numbers is seen in the columns menu"));
+        QAction* timeDelta = command(win, QStringLiteral("timeDelta"));
+        QAction* columnDelta = again->findChild<QAction*>(QStringLiteral("columnTimeDelta"));
+        check(timeDelta && columnDelta && timeDelta->isChecked() == columnDelta->isChecked(),
+              QStringLiteral("View → Time Delta and the columns menu agree"));
+        // Выдача Search: меню колонок есть, «нулевой» нет (только у вкладки).
+        if (auto* panel = win.findChild<SearchPanelWidget*>()) {
+            LogListView* results = panel->resultsView();
+            std::unique_ptr<QMenu> resultsMenu(results->createContextMenu(gutter));
+            check(resultsMenu->objectName() == QStringLiteral("columnsMenu")
+                      && resultsMenu->findChild<QAction*>(QStringLiteral("columnLineNumbers"))
+                      && !resultsMenu->findChild<QAction*>(QStringLiteral("setTimeZeroAction")),
+                  QStringLiteral("Search results: the columns menu without time zero"));
+        }
     }
 }
 

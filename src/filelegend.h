@@ -4,6 +4,8 @@
 #include <QVector>
 #include <QWidget>
 
+class QMenu;
+
 class LogModel;
 class LogListView;
 class QuickSearch;
@@ -22,7 +24,7 @@ struct LogFile;
 // в поле постоянной ширины: чипы не меняют размер и легенда не «скачет».
 // Контекстное меню чипа: следующая / предыдущая строка файла (от выбранной
 // строки, через LogListView::goToRow — в историю переходов), Copy Path,
-// Show in Folder. Строка файла ищется по снапшоту видимых строк
+// Show in Folder, ниже — пункты служебных колонок (U-44). Строка файла ищется по снапшоту видимых строк
 // (LogScanSnapshot::findRowOfFile): до fileJumpSyncRows видимых строк —
 // сразу, больше — в пуле (QuickSearch::startFile, S-14), как F8: на слитой
 // вкладке в сотни миллионов строк проход на GUI-потоке был бы фризом.
@@ -61,6 +63,10 @@ public:
     // ничего не изменилось.
     bool toggleFile(int chip, bool only);
     bool isChipHidden(int chip) const;
+    // Контекстное меню в точке (без показа — тестам; владелец — вызывающий):
+    // над чипом — переходы к строкам файла, путь, папка; всегда — пункты
+    // служебных колонок (U-44, LogListView::addColumnActions).
+    QMenu* createContextMenu(const QPoint& pos);
 
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int width) const override;

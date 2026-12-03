@@ -20,6 +20,7 @@
 #include "logmodel.h"
 
 struct LogFile;
+class QMenu;
 
 // Структура для хранения информации о фрагменте текста (одной строке в режиме word wrap)
 struct TextFragment {
@@ -280,6 +281,23 @@ public:
     QRect timeDeltaRect(int row) const;   // экранный, с прилипанием; пусто — колонки нет
     // Пункты «нулевой» в контекстном меню строки (только view вкладки).
     void setTimeZeroActionsEnabled(bool enabled) { m_timeZeroActions = enabled; }
+
+    // ---- Меню служебных колонок (U-44) -----------------------------------------
+    // Правый щелчок по жёлобу, колонке номеров, дельты или метки файла
+    // открывает меню КОЛОНОК, а не меню текста строки. Пункты — общие
+    // настройки [View] (AppSettings — единственная правда: view, легенды и
+    // пункты меню View следуют за ней сами), поэтому скрытую колонку
+    // возвращает меню любой оставшейся и жёлоба, который есть всегда.
+    enum class ColumnZone { Text, Gutter, LineNumbers, TimeDelta, FileLabels };
+    ColumnZone columnZoneAt(const QPoint& viewportPos) const;
+    // Меню правого щелчка в точке вьюпорта (без показа — тестам; владелец —
+    // вызывающий). Меню колонок — objectName «columnsMenu», строки — «rowMenu».
+    // keyboard — вызвано клавишей меню: всегда меню строки.
+    QMenu* createContextMenu(const QPoint& viewportPos, bool keyboard = false);
+    // Пункты колонок: File Labels ▸ Name / Color Only / Hidden, Line Numbers,
+    // Time Delta — с отметками по AppSettings; выбор пишет AppSettings и ini.
+    // Общие у view и легенды файлов (FileLegend).
+    static void addColumnActions(QMenu* menu);
 
     // ---- Цвета ANSI (F-3) ---------------------------------------------------
     // Раскраска по стилю ANSI строки (LogModel::AnsiStyleRole) поверх
@@ -544,6 +562,7 @@ private:
     };
     PendingChromeClick m_pendingChromeClick;
     void activateRowChrome(int row, RowChrome kind);
+    void addTimeZeroActions(QMenu* menu, int row);
     // Экранный прямоугольник плашки строки rowTop/rowHeight (с прилипанием).
     QRect badgeScreenRect(const BadgeLayout& badge, qint64 rowTop, int rowHeight) const;
     QString wrapToggleToolTip(const RowState& state) const;

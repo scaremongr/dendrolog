@@ -48,6 +48,7 @@
 #include <QClipboard>
 #include <QElapsedTimer>
 #include <QLabel>
+#include <QMenu>
 #include <QRandomGenerator>
 #include <QSettings>
 #include <QHelpEvent>
@@ -61,6 +62,7 @@
 #include <QToolTip>
 #include <QFile>
 #include <cstdio>
+#include <memory>
 
 static int failures = 0;
 #define CHECK(condition, label) do { \
@@ -1298,6 +1300,263 @@ static void checkFileFilter(const QDir& dir, bool indexed)
     settings.setIndexedThresholdMB(512);
 }
 
+// ---------------------------------------------------------------------------
+// U-44: меню служебных колонок. Правый щелчок по жёлобу, номерам, дельте,
+// метке файла — меню колонок (общие настройки [View]); по тексту — меню
+// строки. Пункт меняет колонку на всех view и ini; скрытое возвращает жёлоб.
+// ---------------------------------------------------------------------------
+using Zone = LogListView::ColumnZone;
+
+static QAction* menuAction(QMenu* menu, const char* name)
+{
+    return menu ? menu->findChild<QAction*>(QString::fromLatin1(name)) : nullptr;
+}
+
+static void triggerIn(QMenu* menu, const char* name, const QString& label)
+{
+    QAction* a = menuAction(menu, name);
+    CHECK(a, QStringLiteral("%1: the menu has %2").arg(label, QLatin1String(name)));
+    if (a)
+        a->trigger();
+}
+
+static bool hasColumnActions(QMenu* menu)
+{
+    for (const char* n : {"columnFileLabelsName", "columnFileLabelsColorOnly", "columnFileLabelsHidden",
+                          "columnLineNumbers", "columnTimeDelta"})
+        if (!menuAction(menu, n))
+            return false;
+    return true;
+}
+
+static bool hasLineItems(QMenu* menu)
+{
+    for (QAction* act : menu->actions())
+        if (act->text() == LogListView::tr("Copy Whole Line"))
+            return true;
+    return false;
+}
+
+// Отметки пунктов колонок = настройки.
+static bool columnChecksMatch(QMenu* menu)
+{
+    const AppSettings& s = AppSettings::instance();
+    QAction* name = menuAction(menu, "columnFileLabelsName");
+    QAction* color = menuAction(menu, "columnFileLabelsColorOnly");
+    QAction* hidden = menuAction(menu, "columnFileLabelsHidden");
+    QAction* numbers = menuAction(menu, "columnLineNumbers");
+    QAction* delta = menuAction(menu, "columnTimeDelta");
+    return name && color && hidden && numbers && delta
+        && name->isChecked() == (s.fileLabelMode() == FileLabelMode::Name)
+        && color->isChecked() == (s.fileLabelMode() == FileLabelMode::ColorOnly)
+        && hidden->isChecked() == (s.fileLabelMode() == FileLabelMode::Hidden)
+        && numbers->isChecked() == s.lineNumbers() && delta->isChecked() == s.timeDelta();
+}
+
+static QString iniValue(const char* key)
+{
+    QSettings ini(AppSettings::iniFilePath(), QSettings::IniFormat);
+    return ini.value(QStringLiteral("View/") + QLatin1String(key)).toString();
+}
+
+static void checkColumnMenus(const QDir& dir, bool indexed)
+{
+    const QString label = indexed ? QStringLiteral("column menus, indexed") : QStringLiteral("column menus, resident");
+    section(indexed ? "column menus (U-44), indexed" : "column menus (U-44), resident");
+    AppSettings& settings = AppSettings::instance();
+    settings.setIndexedThresholdMB(indexed ? 0 : 512);
+    settings.setFileLabelMode(FileLabelMode::Name);
+    settings.setLineNumbers(true);
+    settings.setTimeDelta(true);
+    const QString a = testdocs::writeFile(dir, QStringLiteral("columns-alpha-%1.log").arg(indexed),
+                                          fileLines(QStringLiteral("alpha"), 30, 0));
+    const QString b = testdocs::writeFile(dir, QStringLiteral("columns-beta-%1.log").arg(indexed),
+                                          fileLines(QStringLiteral("beta"), 30, 1));
+    LogViewWidget tab;
+    tab.setParserPattern(testdocs::buildSchema());
+    tab.resize(900, 500);
+    tab.show();
+    tab.addLogFile(a);
+    tab.addLogFile(b);
+    CHECK(settledTab(tab), label + ": merged tab loads");
+    // Вторая вкладка — один файл: колонки метки нет, пункты есть.
+    LogViewWidget single;
+    single.setParserPattern(testdocs::buildSchema());
+    single.resize(900, 500);
+    single.show();
+    single.addLogFile(a);
+    CHECK(settledTab(single), label + ": single-file tab loads");
+    LogListView& view = *tab.view();
+    LogModel& model = *tab.model();
+    LogListView& other = *single.view();
+    CHECK(model.isIndexedBackend() == indexed, label + ": backend");
+    const auto settled = [&] {
+        testdocs::waitFor([&] { return !view.hasPendingLayout() && !other.hasPendingLayout(); }, 5000);
+        testdocs::pump(20);
+    };
+    settled();
+    CHECK(view.lineNumberWidth() > 0 && view.timeDeltaWidth() > 0 && view.fileColumnWidth() > 0,
+          label + ": all three columns are shown");
+
+    view.goToRow(5);
+    settled();
+    const int row = 7;
+    const int y = view.visualRect(model.index(row, 0)).center().y();
+    const auto at = [&](int x) { return QPoint(x, y); };
+    const auto numbersAt = [&] { return at(view.lineNumberRect(row).center().x()); };
+    const auto deltaAt = [&] { return at(view.timeDeltaRect(row).center().x()); };
+    const auto labelAt = [&] { return at(view.fileLabelRect(row).center().x()); };
+    const QPoint gutter = at(3);
+    const QPoint text = at(view.textLeft() + 60);
+    CHECK(view.columnZoneAt(gutter) == Zone::Gutter, label + ": gutter zone");
+    CHECK(view.columnZoneAt(numbersAt()) == Zone::LineNumbers, label + ": line number zone");
+    CHECK(view.columnZoneAt(deltaAt()) == Zone::TimeDelta, label + ": time delta zone");
+    CHECK(view.columnZoneAt(labelAt()) == Zone::FileLabels, label + ": file label zone");
+    CHECK(view.columnZoneAt(text) == Zone::Text, label + ": text zone");
+
+    // Правое нажатие по колонке не меняет выбор строки (событие прямо
+    // вьюпорту: без QWidgetWindow контекстное меню не открывается).
+    const int selected = view.userSelectedRow();
+    for (const QPoint& p : {gutter, numbersAt(), deltaAt(), labelAt()}) {
+        QMouseEvent press(QEvent::MouseButtonPress, p, view.viewport()->mapToGlobal(p),
+                          Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+        QApplication::sendEvent(view.viewport(), &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, p, view.viewport()->mapToGlobal(p),
+                            Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view.viewport(), &release);
+    }
+    CHECK(selected == 5 && view.userSelectedRow() == selected,
+          label + ": a right press on a column keeps the selection");
+
+    // Меню по зонам.
+    for (const QPoint& p : {gutter, numbersAt(), deltaAt(), labelAt()}) {
+        std::unique_ptr<QMenu> menu(view.createContextMenu(p));
+        const bool isDelta = p == deltaAt();
+        CHECK(menu->objectName() == QStringLiteral("columnsMenu") && hasColumnActions(menu.get())
+                  && columnChecksMatch(menu.get()),
+              QStringLiteral("%1: the columns menu at x=%2 with checked state").arg(label).arg(p.x()));
+        CHECK(bool(menuAction(menu.get(), "setTimeZeroAction")) == isDelta,
+              QStringLiteral("%1: Set as Time Zero only in the delta column (x=%2)").arg(label).arg(p.x()));
+        CHECK(!hasLineItems(menu.get()), label + ": no line items in the columns menu");
+    }
+    {
+        std::unique_ptr<QMenu> menu(view.createContextMenu(text));
+        CHECK(menu->objectName() == QStringLiteral("rowMenu") && hasLineItems(menu.get())
+                  && !menuAction(menu.get(), "columnLineNumbers"),
+              label + ": the text keeps the line menu");
+        std::unique_ptr<QMenu> keyboard(view.createContextMenu(numbersAt(), /*keyboard=*/true));
+        CHECK(keyboard->objectName() == QStringLiteral("rowMenu"), label + ": the menu key opens the line menu");
+    }
+
+    // «Нулевая» из меню колонки дельты.
+    {
+        std::unique_ptr<QMenu> menu(view.createContextMenu(deltaAt()));
+        triggerIn(menu.get(), "setTimeZeroAction", label);
+        CHECK(model.isTimeZeroRow(row), label + ": Set as Time Zero from the delta column");
+        std::unique_ptr<QMenu> again(view.createContextMenu(deltaAt()));
+        CHECK(menuAction(again.get(), "clearTimeZeroAction") && !menuAction(again.get(), "setTimeZeroAction"),
+              label + ": then Clear Time Zero");
+        triggerIn(again.get(), "clearTimeZeroAction", label);
+        CHECK(!model.hasTimeZero(), label + ": cleared");
+        const QPoint otherDelta(other.timeDeltaRect(0).center().x(),
+                                other.visualRect(single.model()->index(0, 0)).center().y());
+        std::unique_ptr<QMenu> menu2(other.createContextMenu(otherDelta));
+        CHECK(menu2->objectName() == QStringLiteral("columnsMenu"), label + ": the other tab's delta column");
+    }
+
+    // Line Numbers: снять с колонки номеров — уходят на всех view и в ini;
+    // вернуть с жёлоба.
+    {
+        std::unique_ptr<QMenu> menu(view.createContextMenu(numbersAt()));
+        triggerIn(menu.get(), "columnLineNumbers", label);
+        settled();
+        CHECK(!settings.lineNumbers() && iniValue("lineNumbers") == QStringLiteral("false")
+                  && view.lineNumberWidth() == 0 && other.lineNumberWidth() == 0,
+              label + ": Line Numbers off from the column hides them everywhere and in the ini");
+        std::unique_ptr<QMenu> back(view.createContextMenu(gutter));
+        CHECK(columnChecksMatch(back.get()) && !menuAction(back.get(), "columnLineNumbers")->isChecked(),
+              label + ": the gutter menu shows them off");
+        triggerIn(back.get(), "columnLineNumbers", label);
+        settled();
+        CHECK(settings.lineNumbers() && iniValue("lineNumbers") == QStringLiteral("true")
+                  && view.lineNumberWidth() > 0 && other.lineNumberWidth() > 0,
+              label + ": the gutter brings the line numbers back");
+    }
+    // Time Delta: снять с дельты, вернуть с метки файла.
+    {
+        std::unique_ptr<QMenu> menu(view.createContextMenu(deltaAt()));
+        triggerIn(menu.get(), "columnTimeDelta", label);
+        settled();
+        CHECK(!settings.timeDelta() && iniValue("timeDelta") == QStringLiteral("false")
+                  && view.timeDeltaWidth() == 0 && other.timeDeltaWidth() == 0,
+              label + ": Time Delta off from its column");
+        std::unique_ptr<QMenu> back(view.createContextMenu(labelAt()));
+        CHECK(back->objectName() == QStringLiteral("columnsMenu") && columnChecksMatch(back.get()),
+              label + ": the file label column menu shows it off");
+        triggerIn(back.get(), "columnTimeDelta", label);
+        settled();
+        CHECK(settings.timeDelta() && iniValue("timeDelta") == QStringLiteral("true")
+                  && view.timeDeltaWidth() > 0 && other.timeDeltaWidth() > 0,
+              label + ": the file label column brings the time delta back");
+    }
+    // File Labels: Hidden с колонки метки — колонки и легенды нет; Color
+    // Only с номеров; Name с жёлоба. Однофайловая вкладка не ломается.
+    {
+        std::unique_ptr<QMenu> menu(view.createContextMenu(labelAt()));
+        triggerIn(menu.get(), "columnFileLabelsHidden", label);
+        settled();
+        CHECK(settings.fileLabelMode() == FileLabelMode::Hidden && view.fileColumnWidth() == 0
+                  && tab.fileLegend()->isHidden() && other.fileLabelMode() == FileLabelMode::Hidden
+                  && iniValue("fileLabels") == FileLabels::modeName(FileLabelMode::Hidden),
+              label + ": Hidden from the file label column");
+        std::unique_ptr<QMenu> fromGutter(view.createContextMenu(gutter));
+        CHECK(columnChecksMatch(fromGutter.get()), label + ": the gutter menu shows Hidden");
+        std::unique_ptr<QMenu> fromNumbers(view.createContextMenu(numbersAt()));
+        triggerIn(fromNumbers.get(), "columnFileLabelsColorOnly", label);
+        settled();
+        CHECK(settings.fileLabelMode() == FileLabelMode::ColorOnly && view.fileColumnWidth() > 0
+                  && other.fileColumnWidth() == 0,
+              label + ": Color Only from the line numbers; the single-file tab has no column");
+        std::unique_ptr<QMenu> back(view.createContextMenu(gutter));
+        triggerIn(back.get(), "columnFileLabelsName", label);
+        settled();
+        CHECK(settings.fileLabelMode() == FileLabelMode::Name && view.fileColumnWidth() > 0
+                  && testdocs::waitFor([&] { return tab.fileLegend()->isVisible(); }, 3000)
+                  && iniValue("fileLabels") == FileLabels::modeName(FileLabelMode::Name),
+              label + ": Name from the gutter brings the column and the legend back");
+    }
+
+    // Легенда: над чипом — его пункты и пункты колонок; вне чипа — колонки.
+    {
+        FileLegend* legend = tab.fileLegend();
+        std::unique_ptr<QMenu> chipMenu(legend->createContextMenu(legend->chipRect(0).center()));
+        bool goNext = false;
+        for (QAction* act : chipMenu->actions())
+            goNext = goNext || act->text() == FileLegend::tr("Go to Next Line of This File");
+        CHECK(goNext && hasColumnActions(chipMenu.get()) && columnChecksMatch(chipMenu.get()),
+              label + ": the legend chip menu has its items and the column items");
+        std::unique_ptr<QMenu> outside(legend->createContextMenu(QPoint(legend->width() - 2, 1)));
+        CHECK(legend->chipAt(QPoint(legend->width() - 2, 1)) < 0 && hasColumnActions(outside.get()),
+              label + ": the legend background menu has the column items");
+        triggerIn(chipMenu.get(), "columnLineNumbers", label);
+        settled();
+        CHECK(!settings.lineNumbers() && view.lineNumberWidth() == 0 && other.lineNumberWidth() == 0,
+              label + ": Line Numbers from the legend");
+        // Меню строится заново при каждом открытии — отметки свежие.
+        std::unique_ptr<QMenu> outsideNow(legend->createContextMenu(QPoint(legend->width() - 2, 1)));
+        CHECK(columnChecksMatch(outsideNow.get()), label + ": a new legend menu shows them off");
+        triggerIn(outsideNow.get(), "columnLineNumbers", label);
+        settled();
+        CHECK(settings.lineNumbers() && view.lineNumberWidth() > 0, label + ": and back from the legend");
+    }
+
+    settings.setLineNumbers(false);
+    settings.setTimeDelta(false);
+    settings.setFileLabelMode(FileLabelMode::Name);
+    settings.save();
+    settings.setIndexedThresholdMB(512);
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1322,6 +1581,8 @@ int main(int argc, char** argv)
     checkLineNumbers(dir, true);
     checkFileFilter(dir, false);
     checkFileFilter(dir, true);
+    checkColumnMenus(dir, false);
+    checkColumnMenus(dir, true);
 
     if (failures) {
         std::fprintf(stderr, "row_chrome: %d failure(s)\n", failures);
