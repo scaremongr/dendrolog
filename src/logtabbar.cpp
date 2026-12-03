@@ -8,6 +8,7 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
+#include <QStyleOptionTab>
 
 LogTabBar::LogTabBar(QWidget* parent)
     : QTabBar(parent)
@@ -35,14 +36,63 @@ LogTabBar::Activity LogTabBar::tabActivity(int index) const
     return data.isValid() ? Activity(data.toInt()) : Activity::None;
 }
 
+QStyleOptionTab LogTabBar::tabOption(int index) const
+{
+    QStyleOptionTab opt;
+    initStyleOption(&opt, index);
+    return opt;
+}
+
+QRect LogTabBar::tabTextRect(int index) const
+{
+    if (index < 0 || index >= count())
+        return {};
+    const QStyleOptionTab opt = tabOption(index);
+    return style()->subElementRect(QStyle::SE_TabBarTabText, &opt, this);
+}
+
+QRect LogTabBar::tabIconRect(int index) const
+{
+    if (index < 0 || index >= count())
+        return {};
+    const QStyleOptionTab opt = tabOption(index);
+    if (opt.icon.isNull())
+        return {};
+    // Значок стоит слева от текста: стиль отдаёт прямоугольник текста уже
+    // за значком и промежутком в 4 px (QCommonStyle, tabLayout).
+    const QRect text = style()->subElementRect(QStyle::SE_TabBarTabText, &opt, this);
+    QSize size = opt.iconSize;
+    if (!size.isValid()) {
+        const int extent = style()->pixelMetric(QStyle::PM_SmallIconSize, &opt, this);
+        size = QSize(extent, extent);
+    }
+    return QRect(text.left() - 4 - size.width(), text.center().y() - size.height() / 2,
+                 size.width(), size.height());
+}
+
 QRect LogTabBar::activityMarkRect(int index) const
 {
     if (tabActivity(index) == Activity::None)
         return {};
     const QRect tab = tabRect(index);
-    // Размер — от шрифта (Windows и Linux, HiDPI), не меньше 6 px.
-    const int d = qMax(6, fontMetrics().height() / 3);
-    return QRect(tab.left() + 3, tab.top() + 3, d, d);
+    const QStyleOptionTab opt = tabOption(index);
+    const QRect text = style()->subElementRect(QStyle::SE_TabBarTabText, &opt, this);
+    // Левое поле ярлыка — от края вкладки до кнопки слева, значка или текста.
+    int contentLeft = text.left();
+    const QRect icon = tabIconRect(index);
+    if (!icon.isEmpty())
+        contentLeft = qMin(contentLeft, icon.left());
+    const QRect button = style()->subElementRect(QStyle::SE_TabBarTabLeftButton, &opt, this);
+    if (button.isValid() && !button.isEmpty())
+        contentLeft = qMin(contentLeft, button.left());
+    const int margin = contentLeft - tab.left();
+    // Диаметр — от шрифта (Windows и Linux, HiDPI), не меньше 7 px; в узком
+    // поле — по полю (по 1 px с каждой стороны), но не меньше 6.
+    int d = qMax(7, fontMetrics().height() * 2 / 5);
+    d = qMax(6, qMin(d, margin - 2));
+    const int cx = tab.left() + margin / 2;
+    const int cy = text.center().y();
+    return QRect(cx - d / 2, cy - d / 2, d, d);
 }
 
 QColor LogTabBar::activityColor(Activity activity) const
@@ -184,17 +234,17 @@ void LogTabBar::paintEvent(QPaintEvent* event)
     QTabBar::paintEvent(event);
 
     QPainter p(this);
-    // Отметки активности (U-50) — поверх ярлыков, с кольцом цвета фона:
-    // точка видна и на значке, и на тексте.
+    // Отметки активности (U-50) — в левом поле ярлыка, без обводки: точка
+    // не заходит ни на значок, ни на текст, и рамка её не уменьшает.
     for (int i = 0; i < count(); ++i) {
         const QRect r = activityMarkRect(i);
         if (r.isEmpty() || !r.intersects(event->rect()))
             continue;
         p.save();
         p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(QPen(palette().color(QPalette::Window), 1.5));
+        p.setPen(Qt::NoPen);
         p.setBrush(activityColor(tabActivity(i)));
-        p.drawEllipse(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5));
+        p.drawEllipse(QRectF(r));
         p.restore();
     }
 

@@ -25,7 +25,8 @@ All notable changes to DendroLog are documented here. The format follows
   turns it off (on by default, `[View] highlightOccurrences`).
 
 - **Activity mark on background tabs** (U-50). A tab whose files grew while
-  you were on another one gets a dot in the corner of its label — red when
+  you were on another one gets a dot in the left margin of its label, before
+  the auto-reload icon or the name — red when
   the new lines hold an Error or Fatal record. The tab tooltip says how much:
   *12 new lines, 2 errors*. Open the tab and the mark goes away. Only lines
   appended to the end count (auto-reload, F5, standard input, command
