@@ -73,15 +73,10 @@
 #include <QThread>
 
 #include <cstdio>
-#include <ctime>
 #include <functional>
 
-#if defined(Q_OS_WIN)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+// После всех заголовков: тянет <windows.h> с его макросами.
+#include "../common/threadcputime.h"
 
 namespace {
 
@@ -92,22 +87,7 @@ int g_checks = 0;
 // настенное время события растёт с нагрузкой машины и без нашей работы (на
 // раннере Windows Make Field давал 51–53 мс настенного времени при 9–13 мс
 // на Linux). Предел — по процессорному времени потока, настенное печатается.
-qint64 threadCpuNs()
-{
-#if defined(Q_OS_WIN)
-    FILETIME created, exited, kernel, user;
-    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user))
-        return 0;
-    const auto ticks = [](const FILETIME& t) {
-        return (qint64(t.dwHighDateTime) << 32) | qint64(t.dwLowDateTime);
-    };
-    return (ticks(kernel) + ticks(user)) * 100;
-#else
-    timespec t{};
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
-    return qint64(t.tv_sec) * 1000000000 + t.tv_nsec;
-#endif
-}
+using testtime::threadCpuNs;
 
 // Самое долгое событие GUI-потока (как в field_source): maxMs / maxWhat —
 // по процессорному времени потока (предел), maxWallMs — настенное (печать).

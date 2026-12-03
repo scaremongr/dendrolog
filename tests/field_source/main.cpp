@@ -58,15 +58,10 @@
 #include <QTemporaryDir>
 
 #include <cstdio>
-#include <ctime>
 #include <functional>
 
-#if defined(Q_OS_WIN)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+// После всех заголовков: тянет <windows.h> с его макросами.
+#include "../common/threadcputime.h"
 
 using namespace testdocs;
 
@@ -81,24 +76,9 @@ int g_checks = 0;
 // своему пулу потоков и ждёт их семафором, а под нагрузкой раннера потоки
 // пула ждут процессор. Процессорное время потока — работа GUI-потока сама
 // по себе: от нагрузки почти не зависит, а лишний проход или вызов
-// медленного кода на отрисовке видно в нём так же. Windows — GetThreadTimes
-// (шаг — тик таймера, ~15,6 мс; для предела 50 мс достаточно).
-qint64 threadCpuNs()
-{
-#if defined(Q_OS_WIN)
-    FILETIME created, exited, kernel, user;
-    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user))
-        return 0;
-    const auto ticks = [](const FILETIME& t) {
-        return (qint64(t.dwHighDateTime) << 32) | qint64(t.dwLowDateTime);
-    };
-    return (ticks(kernel) + ticks(user)) * 100;
-#else
-    timespec t{};
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
-    return qint64(t.tv_sec) * 1000000000 + t.tv_nsec;
-#endif
-}
+// медленного кода на отрисовке видно в нём так же. Мера — общая,
+// tests/common/threadcputime.h.
+using testtime::threadCpuNs;
 
 // Самое долгое событие GUI-потока (как в scrollbar_marks): по процессорному
 // времени потока — предел; настенное — для печати.

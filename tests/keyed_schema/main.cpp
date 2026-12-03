@@ -17,7 +17,6 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
-#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -26,6 +25,11 @@
 #include <QTimeZone>
 
 #include <cstdio>
+#include <functional>
+#include <vector>
+
+// После всех заголовков: тянет <windows.h> с его макросами.
+#include "../common/threadcputime.h"
 
 static int g_failures = 0;
 
@@ -649,61 +653,70 @@ Cost measureCost(int count, int rounds)
     const LineClassifier classifier;
     const auto ref = LineClassifier::yearReference(QDate(2026, 11, 20));
     qint64 sink = 0;
-    const auto best = [&](auto&& body) {
-        qint64 bestNs = -1;
-        for (int r = 0; r < rounds; ++r) {
-            QElapsedTimer t;
-            t.start();
-            body();
-            const qint64 ns = t.nsecsElapsed();
-            bestNs = bestNs < 0 ? ns : qMin(bestNs, ns);
-        }
-        return bestNs;
-    };
+    // Мера — процессорное время потока (tests/common/threadcputime.h, S-31),
+    // замеры сторон ВПЕРЕМЕЖКУ (A, B, C, … в каждом круге), по каждой — минимум:
+    // шум параллельного прогона на раннере ложится на обе стороны сравнения, а не
+    // на одну (настенное время одной стороны раз было ×2 к норме — 111 мс против 57).
     Cost cost;
-    // Ключевая схема: одна классификация (вместо пары детекторов) + поля.
-    cost.keyedNs = best([&] {
-        for (const QString& line : jsonLines) {
-            const LineClassification c = classifier.classifyLine(&keyed.reader, line, ref, nullptr);
-            sink += c.tsMs + int(c.level) + keyed.extractFields(line).size();
+    struct Side {
+        qint64* out;
+        std::function<void()> body;
+    };
+    const std::vector<Side> sides = {
+        // Ключевая схема: одна классификация (вместо пары детекторов) + поля.
+        {&cost.keyedNs, [&] {
+             for (const QString& line : jsonLines) {
+                 const LineClassification c = classifier.classifyLine(&keyed.reader, line, ref, nullptr);
+                 sink += c.tsMs + int(c.level) + keyed.extractFields(line).size();
+             }
+         }},
+        // Текстовая схема: детекторы по строке + поля шаблоном (как парсер сегодня).
+        {&cost.regexNs, [&] {
+             for (const QString& line : textLines) {
+                 qint64 ms = 0;
+                 LogLevel level = LogLevel::Unknown;
+                 bool leading = false;
+                 classifier.detectTimestampMs(line, ms, ref, &leading);
+                 classifier.detectLogLevel(line, level);
+                 regex.extract(line, &regexFields);
+                 sink += ms + int(level) + regexFields.size();
+             }
+         }},
+        {&cost.classifyNs, [&] {
+             for (const QString& line : jsonLines) {
+                 const LineClassification c = classifier.classifyLine(&keyed.reader, line, ref, nullptr);
+                 sink += c.tsMs + int(c.level);
+             }
+         }},
+        {&cost.scanNs, [&] {
+             KeyedLine::Hits hits;
+             for (const QString& line : jsonLines) {
+                 keyed.scanKeyed(line, &hits, 2);   // как classifyLine без полей (S-17)
+                 sink += hits[0].start;
+             }
+         }},
+        // Без схемы — только детекторы на тех же JSON-строках (цель шага 2 — ×1,2 к нему).
+        {&cost.heuristicNs, [&] {
+             for (const QString& line : jsonLines) {
+                 qint64 ms = 0;
+                 LogLevel level = LogLevel::Unknown;
+                 bool leading = false;
+                 classifier.detectTimestampMs(line, ms, ref, &leading);
+                 classifier.detectLogLevel(line, level);
+                 sink += ms + int(level);
+             }
+         }},
+    };
+    for (const Side& side : sides)
+        *side.out = -1;
+    for (int r = 0; r < rounds; ++r) {
+        for (const Side& side : sides) {
+            const qint64 t0 = testtime::threadCpuNs();
+            side.body();
+            const qint64 ns = testtime::threadCpuNs() - t0;
+            *side.out = *side.out < 0 ? ns : qMin(*side.out, ns);
         }
-    });
-    cost.classifyNs = best([&] {
-        for (const QString& line : jsonLines) {
-            const LineClassification c = classifier.classifyLine(&keyed.reader, line, ref, nullptr);
-            sink += c.tsMs + int(c.level);
-        }
-    });
-    cost.scanNs = best([&] {
-        KeyedLine::Hits hits;
-        for (const QString& line : jsonLines) {
-            keyed.scanKeyed(line, &hits, 2);   // как classifyLine без полей (S-17)
-            sink += hits[0].start;
-        }
-    });
-    // Регексная схема: детекторы по строке + поля регексом (как парсер сегодня).
-    cost.regexNs = best([&] {
-        for (const QString& line : textLines) {
-            qint64 ms = 0;
-            LogLevel level = LogLevel::Unknown;
-            bool leading = false;
-            classifier.detectTimestampMs(line, ms, ref, &leading);
-            classifier.detectLogLevel(line, level);
-            regex.extract(line, &regexFields);
-            sink += ms + int(level) + regexFields.size();
-        }
-    });
-    // Без схемы — только детекторы на тех же JSON-строках (цель шага 2 — ×1,2 к нему).
-    cost.heuristicNs = best([&] {
-        for (const QString& line : jsonLines) {
-            qint64 ms = 0;
-            LogLevel level = LogLevel::Unknown;
-            bool leading = false;
-            classifier.detectTimestampMs(line, ms, ref, &leading);
-            classifier.detectLogLevel(line, level);
-            sink += ms + int(level);
-        }
-    });
+    }
     if (sink == 42)
         std::printf(" ");
     return cost;
@@ -736,7 +749,7 @@ constexpr bool kSanitized = false;
 void testCost()
 {
     const int count = 50000;
-    const Cost c = measureCost(count, 3);
+    const Cost c = measureCost(count, 5);
     report(c, count);
     // Санитайзер инструментирует наш сканер, но не pcre2, а отладочная сборка
     // не оптимизирует его — отношение там не показательно; печатается, но не
