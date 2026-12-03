@@ -184,6 +184,7 @@ add_subdirectory(time_delta)
 add_subdirectory(filter_summary)
 add_subdirectory(level_counts)
 add_subdirectory(message_templates)
+add_subdirectory(baseline_dump)
 add_subdirectory(mainwindow_smoke)
 
 # Проверка самой проверки: слой tests/sanitizers/tsan_qt_sync.cpp не должен ни

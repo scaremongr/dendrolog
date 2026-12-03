@@ -139,6 +139,8 @@ private slots:
     void handleFileParsingFailed(const LogFilePtr& logFile);
     void handleTotalRowCountChanged(int totalRows);
     void updateLineInfoLabel(int currentRow, int totalRows);
+    // Сводка выделения активной вкладки (U-51): «12 lines selected · 3.400 s».
+    void updateSelectionSummary();
     // Дельты выбранной строки активной вкладки в Entry Details (F-8).
     void updateEntryDetailsTimeDelta(bool force);
     void onApplyTimeFilterClicked();
@@ -222,12 +224,6 @@ private:
     // changeEvent (смена палитры) может прийти уже во время setupUi.
     bool m_constructed = false;
 
-    // Env-gated хук верификации (DENDRO_BASELINE_DUMP=<каталог>): фиксированная
-    // последовательность фильтров над активной моделью с дампом результатов в
-    // файлы и выходом. Байтовый базлайн для рефакторингов хранилища; в обычных
-    // запусках недостижим. Вызывается из handleFileParsingFinished.
-    void maybeStartBaselineDump();
-
     // Widgets not fully managed by .ui (e.g. added to statusbar or dynamic content)
     QProgressBar* m_progressBar;
     QLabel* m_statusLabel;
@@ -249,6 +245,8 @@ private:
         }
     } m_detailsDeltaLine;
     QLabel* m_lineInfoLabel;
+    QLabel* m_selectionSummaryLabel = nullptr;  // U-51, скрыта без выделения строк
+    QMetaObject::Connection m_selectionSummaryConnection;
     // Поле быстрого поиска: запрос, переключатели «Aa» / слово / «.*», история.
     QuickSearchField* m_searchLineEdit = nullptr;
     // Стартовый экран вместо пустой рамки, пока нет ни одной вкладки.

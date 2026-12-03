@@ -1,0 +1,1 @@
+dendrolog_add_test(baseline_dump LIBRARIES dendrolog_app TIMEOUT 120)

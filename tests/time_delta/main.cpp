@@ -11,7 +11,11 @@
 //   • колонка: ширина постоянная, текст сдвигается ровно на неё, выбранная
 //     строка на своём месте экрана при включении и выключении, [View]
 //     timeDelta;
-//   • Entry Details — обе дельты.
+//   • Entry Details — обе дельты;
+//   • сводка выделения (U-51): TimeDelta::summarizeSelection против
+//     перебора entryAt — одна и слитая вкладка, фильтры, многострочные
+//     записи, строки без меток по краям, несмежные и пересекающиеся
+//     диапазоны, метки до 1970, «не по порядку», предел прохода от краёв.
 // ============================================================================
 
 #include "appsettings.h"
@@ -25,7 +29,10 @@
 #include <QApplication>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QLocale>
 #include <cstdio>
+#include <set>
+#include <vector>
 
 static int failures = 0;
 #define CHECK(condition, label) do { \
@@ -137,6 +144,121 @@ static int rowWithText(const LogModel& model, const QString& text)
     return -1;
 }
 
+// ---- Сводка выделения (U-51) против перебора entryAt ----------------------
+
+using Ranges = QVector<TimeDelta::RowRange>;
+
+static TimeDelta::SelectionSummary bruteSelection(const LogModel& model, const Ranges& ranges, int limit)
+{
+    std::set<int> set;
+    for (const auto& r : ranges)
+        for (int row = qMax(0, r.first); row <= qMin(r.last, model.rowCount() - 1); ++row)
+            set.insert(row);
+    const std::vector<int> rows(set.begin(), set.end());
+    TimeDelta::SelectionSummary s;
+    s.lines = qint64(rows.size());
+    const auto timed = [&](int row) { return model.entryAt(row)->timestamp().isValid(); };
+    for (int i = 0; i < int(rows.size()) && i < limit; ++i)
+        if (timed(rows[i])) { s.firstTimedRow = rows[i]; break; }
+    for (int i = int(rows.size()) - 1, n = 0; i >= 0 && n < limit; --i, ++n)
+        if (timed(rows[i])) { s.lastTimedRow = rows[i]; break; }
+    if (s.firstTimedRow >= 0 && s.lastTimedRow >= 0 && s.firstTimedRow != s.lastTimedRow) {
+        const qint64 a = model.entryAt(s.firstTimedRow)->timestamp().toMSecsSinceEpoch();
+        const qint64 b = model.entryAt(s.lastTimedRow)->timestamp().toMSecsSinceEpoch();
+        s.hasTime = true;
+        s.fromMs = qMin(a, b);
+        s.toMs = qMax(a, b);
+        s.durationMs = s.toMs - s.fromMs;
+    }
+    return s;
+}
+
+static QString rangesText(const Ranges& ranges)
+{
+    QStringList parts;
+    for (const auto& r : ranges)
+        parts << QStringLiteral("%1-%2").arg(r.first).arg(r.last);
+    return parts.join(QLatin1Char(','));
+}
+
+static void checkSelectionCase(const LogModel& model, const Ranges& ranges, int limit, const QString& label)
+{
+    const TimeDelta::SelectionSummary want = bruteSelection(model, ranges, limit);
+    const TimeDelta::SelectionSummary got = TimeDelta::summarizeSelection(model, ranges, limit);
+    const bool ok = got.lines == want.lines && got.hasTime == want.hasTime
+        && (!want.hasTime || (got.fromMs == want.fromMs && got.toMs == want.toMs
+                              && got.durationMs == want.durationMs && got.durationMs >= 0));
+    CHECK(ok, QStringLiteral("%1 [%2] limit %3: %4 lines/%5 %6 ms vs %7 lines/%8 %9 ms").arg(label, rangesText(ranges))
+                  .arg(limit).arg(got.lines).arg(got.hasTime).arg(got.durationMs)
+                  .arg(want.lines).arg(want.hasTime).arg(want.durationMs));
+    // Подпись.
+    const QString text = TimeDelta::selectionText(got);
+    if (!got.shown()) {
+        CHECK(text.isEmpty(), label + ": no summary for one line: " + text);
+    } else {
+        const QString lines = QLocale().toString(got.lines) + QStringLiteral(" lines selected");
+        const QString expect = got.hasTime ? lines + QStringLiteral(" · ") + TimeDelta::format(got.durationMs).mid(1) : lines;
+        CHECK(text == expect, label + ": text '" + text + "' vs '" + expect + "'");
+        CHECK(got.hasTime == !TimeDelta::selectionToolTip(got).isEmpty(), label + ": a tooltip only with time");
+    }
+}
+
+static void checkSelection(const LogModel& model, const QString& label)
+{
+    const int n = model.rowCount();
+    std::vector<Ranges> cases = {
+        {{0, n - 1}},
+        {{0, 0}},
+        {{n - 1, n - 1}},
+        {{0, 1}},
+        {{1, 3}},
+        {{0, 1}, {n - 2, n - 1}},          // несмежные
+        {{n - 2, n - 1}, {0, 1}},          // не по порядку
+        {{2, 5}, {4, 8}},                  // пересекаются
+        {{3, 4}, {3, 4}},                  // повтор
+        {{1, 1}, {3, 3}, {n - 1, n - 1}},
+        {{5, 2}},                          // пустой диапазон
+        {},
+    };
+    // Все пары краёв.
+    for (int a = 0; a < n; ++a)
+        for (int b = a; b < n; ++b)
+            cases.push_back({{a, b}});
+    for (const Ranges& c : cases) {
+        checkSelectionCase(model, c, TimeDelta::kMaxBackScan, label);
+        checkSelectionCase(model, c, 1, label + " (limit 1)");
+        checkSelectionCase(model, c, 2, label + " (limit 2)");
+    }
+}
+
+static void checkSelectionSpecial(const LogModel& model, bool indexed, const QString& label)
+{
+    // Метки до 1970: от 1965 до ровно эпохи.
+    const int before = rowWithText(model, QStringLiteral("before the epoch"));
+    const int epoch = rowWithText(model, QStringLiteral("at the epoch"));
+    const TimeDelta::SelectionSummary s = TimeDelta::summarizeSelection(model, {{before, epoch + 2}});
+    const qint64 ms1965 = QDateTime(QDate(1965, 6, 1), QTime(12, 0)).toMSecsSinceEpoch();
+    const qint64 ms1970 = QDateTime(QDate(1970, 1, 1), QTime(0, 0)).toMSecsSinceEpoch();
+    CHECK(s.hasTime && s.lines == 4 && s.fromMs == ms1965 && s.toMs == ms1970 && s.durationMs == ms1970 - ms1965,
+          label + ": from 1965 to the epoch: " + TimeDelta::selectionText(s));
+    // Без единой метки — только число строк.
+    const int pre = rowWithText(model, QStringLiteral("preamble without"));
+    const TimeDelta::SelectionSummary none = TimeDelta::summarizeSelection(model, {{pre, pre + 1}});
+    CHECK(none.shown() && !none.hasTime && TimeDelta::selectionText(none) == QStringLiteral("2 lines selected"),
+          label + ": no timestamps — the count only: " + TimeDelta::selectionText(none));
+    if (indexed) {
+        // Одно-файловая индексная не сортирует: длительность неотрицательна.
+        const int minute = rowWithText(model, QStringLiteral("a minute later"));
+        const int earlier = rowWithText(model, QStringLiteral("an hour earlier"));
+        const TimeDelta::SelectionSummary o = TimeDelta::summarizeSelection(model, {{minute, earlier}});
+        CHECK(earlier == minute + 1 && o.hasTime && o.durationMs == 3665000
+                  && TimeDelta::selectionText(o) == QStringLiteral("2 lines selected · 1 h 01 m"),
+              label + ": lines out of order — a duration: " + TimeDelta::selectionText(o));
+    }
+    const TimeDelta::SelectionSummary huge = TimeDelta::summarizeSelection(model, {{0, model.rowCount() - 1}, {0, 3}});
+    CHECK(huge.lines == model.rowCount(), label + ": overlapping ranges count once");
+}
+
 static void checkFormat()
 {
     const struct { qint64 ms; const char* text; } table[] = {
@@ -202,6 +324,8 @@ static void checkTab(const QDir& dir, bool indexed)
     CHECK(model.rowCount() == 12, QStringLiteral("%1: 12 lines (%2)").arg(label).arg(model.rowCount()));
 
     checkAgainstBruteForce(tab, label + ", one file");
+    checkSelection(model, label + ", selection, one file");
+    checkSelectionSpecial(model, indexed, label + ", selection");
     // Многострочная запись: дельта у первой строки, у продолжений — пусто.
     const int epoch = rowWithText(model, QStringLiteral("at the epoch"));
     const int cont = rowWithText(model, QStringLiteral("continuation one"));
@@ -244,6 +368,7 @@ static void checkTab(const QDir& dir, bool indexed)
     model.setLogLevelFilter({LogLevel::Error, LogLevel::Warn});
     CHECK(settled(tab), label + ": level filter");
     checkAgainstBruteForce(tab, label + ", levels");
+    checkSelection(model, label + ", selection, levels");
     FilterRuleSet rules;
     FilterRule needle;
     needle.action = FilterRule::Action::Include;
@@ -254,6 +379,7 @@ static void checkTab(const QDir& dir, bool indexed)
     model.setFilterRules(rules);
     CHECK(settled(tab), label + ": text filter");
     checkAgainstBruteForce(tab, label + ", text");
+    checkSelection(model, label + ", selection, text");
     model.setFilterRules(FilterRuleSet());
     CHECK(settled(tab), label + ": filters off");
 
@@ -346,9 +472,11 @@ static void checkTab(const QDir& dir, bool indexed)
     tab.addLogFile(b);
     CHECK(settled(tab) && model.rowCount() == 17, QStringLiteral("%1: merged (%2)").arg(label).arg(model.rowCount()));
     checkAgainstBruteForce(tab, label + ", merged");
+    checkSelection(model, label + ", selection, merged");
     model.setLogLevelFilter({LogLevel::Error, LogLevel::Warn});
     CHECK(settled(tab), label + ": merged, levels");
     checkAgainstBruteForce(tab, label + ", merged levels");
+    checkSelection(model, label + ", selection, merged levels");
     model.setLogLevelFilter({});
     CHECK(settled(tab), label + ": merged, filter off");
     const int bFirst = rowWithText(model, QStringLiteral("b first"));

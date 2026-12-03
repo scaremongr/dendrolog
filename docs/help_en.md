@@ -48,6 +48,7 @@ filtering, highlighting and live reload.
 - **Word wrap** — toolbar button, `View → Word Wrap`, or `Alt+Z` (global default in **Settings → Appearance**).
 - **Font size** — `Ctrl` + mouse wheel over the log, `Ctrl++` / `Ctrl+-`, or `View → Larger Font / Smaller Font`; `Ctrl+0` returns to the default size. The size is remembered.
 - **Status bar** — the current line and the number of visible lines; when filters hide lines, how many the document has in total (`Line 12 of 5 000 (filtered from 116 384)`).
+- **How long a selection takes** — select text across several lines and the status bar adds `31 lines selected · 3.412 s`: the number of lines and the time between the earliest and the latest timestamp at the ends of the selection (the nearest line with a timestamp inside it, from each end). The tooltip gives the exact moments. A selection inside one line shows nothing; lines without timestamps — the count only.
 
 ## Selection, copy & context actions
 

@@ -1,4 +1,5 @@
 ﻿#include "mainwindow.h"
+#include "debughooks.h"
 #include "filememorystore.h"
 #include "scrollbarmarks.h"
 #include "bookmarkpanelwidget.h"
@@ -340,23 +341,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_autoReloadTimer->setSingleShot(false);
     connect(m_autoReloadTimer, &QTimer::timeout, this, &MainWindow::onAutoReloadTimerTick);
 
-    // Env-gated замер отзывчивости GUI: DENDRO_UI_TRACE=<файл> — таймер 100 мс
-    // пишет монотонные метки времени; разрывы между соседними метками = фризы
-    // event loop. В обычных запусках недостижимо.
-    if (const QString tracePath = qEnvironmentVariable("DENDRO_UI_TRACE");
-        !tracePath.isEmpty()) {
-        auto* traceFile = new QFile(tracePath, this);
-        if (traceFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            auto clock = std::make_shared<QElapsedTimer>();
-            clock->start();
-            auto* hb = new QTimer(this);
-            connect(hb, &QTimer::timeout, this, [traceFile, clock]() {
-                traceFile->write(QByteArray::number(qlonglong(clock->elapsed())) + '\n');
-                traceFile->flush();
-            });
-            hb->start(100);
-        }
-    }
+    // Env-gated замер отзывчивости GUI (DENDRO_UI_TRACE, src/debughooks.h).
+    DebugHooks::startUiTrace(this);
 
     // --- Toolbars -------------------------------------------------------------
     // File (открыть, обновление, follow-tail, перенос) | Find | Log Levels |
@@ -2351,6 +2337,13 @@ void MainWindow::setupStatusBar()
     m_lineInfoLabel->setMinimumWidth(120);
     m_lineInfoLabel->setContentsMargins(4, 0, 12, 0);
     ui->statusbar->addWidget(m_lineInfoLabel);
+    // Сводка выделения (U-51): своя постоянная подпись рядом с числом строк —
+    // не временное сообщение; без выделения нескольких строк скрыта.
+    m_selectionSummaryLabel = new QLabel(this);
+    m_selectionSummaryLabel->setObjectName(QStringLiteral("selectionSummaryLabel"));
+    m_selectionSummaryLabel->setContentsMargins(0, 0, 12, 0);
+    m_selectionSummaryLabel->hide();
+    ui->statusbar->addWidget(m_selectionSummaryLabel);
 
     m_statusLabel = new QLabel(tr("Ready"), this);
     m_statusLabel->setObjectName(QStringLiteral("statusMessageLabel"));
@@ -3004,6 +2997,9 @@ void MainWindow::connectToLogView(LogViewWidget *logView)
 
     connect(logView, &LogViewWidget::totalRowCountChanged, this, &MainWindow::handleTotalRowCountChanged);
     connect(logView, &LogViewWidget::currentRowChanged, this, &MainWindow::updateLineInfoLabel);
+    disconnect(m_selectionSummaryConnection);
+    m_selectionSummaryConnection = connect(logView->view(), &LogListView::selectedRowsChanged,
+                                           this, &MainWindow::updateSelectionSummary);
     // «Нулевая» сменилась — дельты выбранной строки в Entry Details (F-8).
     // Поля, посчитанные в фоне (F-17, шаг 6), — в список дока Log Fields.
     disconnect(m_fieldsReadyConnection);
@@ -3118,6 +3114,7 @@ void MainWindow::disconnectFromLogView(LogViewWidget *logView)
 
     disconnect(logView, &LogViewWidget::totalRowCountChanged, this, &MainWindow::handleTotalRowCountChanged);
     disconnect(logView, &LogViewWidget::currentRowChanged, this, &MainWindow::updateLineInfoLabel);
+    disconnect(m_selectionSummaryConnection);
     disconnect(m_timeZeroConnection);
     disconnect(m_levelCountsConnection);
     disconnect(logView, &LogViewWidget::modelFiltered, this, &MainWindow::handleModelFiltered);
@@ -3213,6 +3210,7 @@ void MainWindow::onCurrentTabChanged(int index)
     updateTabCommands();
     m_encodingIndicator->setTab(currentView);
     m_lineFormatIndicator->setTab(currentView);
+    updateSelectionSummary();
     // Переключение на вкладку — тоже «фокус на view»: с авто-обновлением она
     // должна показывать актуальные данные сразу, а не со следующего тика.
     if (currentView && currentView->autoReload())
@@ -3660,109 +3658,8 @@ void MainWindow::handleFileParsingFinished(const LogFilePtr &logFile, int totalE
             updateStatusBarDefaultText();
         } });
 
-    maybeStartBaselineDump();
-}
-
-// ---------------------------------------------------------------------------
-// Env-gated хук верификации: DENDRO_BASELINE_DUMP=<каталог> — после окончания
-// парсинга первого файла прогоняет фиксированную последовательность фильтров
-// над активной моделью, дампит счётчики и видимый текст в файлы и завершает
-// приложение. Использует только стабильные интерфейсы модели (rowCount/data/
-// сеттеры фильтров), поэтому результат не зависит от способа хранения записей
-// и служит байтовым базлайном при рефакторингах хранилища.
-// ---------------------------------------------------------------------------
-void MainWindow::maybeStartBaselineDump()
-{
-    static bool started = false;
-    const QString outDir = qEnvironmentVariable("DENDRO_BASELINE_DUMP");
-    if (outDir.isEmpty() || started || !m_activeLogView)
-        return;
-    started = true;
-
-    LogModel* model = m_activeLogView->model();
-    auto json = std::make_shared<QJsonObject>();
-
-    auto record = [model, json](const QString& key) {
-        QJsonObject step;
-        const int rows = model->rowCount();
-        step["rows"] = rows;
-        if (rows > 0) {
-            step["first"] = model->data(model->index(0, 0), Qt::DisplayRole).toString();
-            step["mid"] = model->data(model->index(rows / 2, 0), Qt::DisplayRole).toString();
-            step["last"] = model->data(model->index(rows - 1, 0), Qt::DisplayRole).toString();
-            step["midLen"] = model->displayTextLength(rows / 2);
-        }
-        (*json)[key] = step;
-    };
-
-    (*json)["backend"] = model->isIndexedBackend() ? QStringLiteral("indexed")
-                                                   : QStringLiteral("resident");
-    record(QStringLiteral("unfiltered"));
-    const QModelIndex hit =
-        model->findNextOccurrence(QStringLiteral("Checksum"), 0, Qt::CaseInsensitive);
-    (*json)["findChecksum"] = hit.isValid() ? hit.row() : -1;
-    const QModelIndex hitBack =
-        model->findPreviousOccurrence(QStringLiteral("переполнен"), 5, Qt::CaseSensitive);
-    (*json)["findBackCyrillic"] = hitBack.isValid() ? hitBack.row() : -1;
-
-    auto finish = [this, model, json, outDir]() {
-        QFile view(QDir(outDir).filePath(QStringLiteral("baseline_view.txt")));
-        if (view.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
-            QTextStream stream(&view);
-            stream.setEncoding(QStringConverter::Utf8);
-            const int rows = model->rowCount();
-            for (int r = 0; r < rows; ++r)
-                stream << model->data(model->index(r, 0), Qt::DisplayRole).toString() << '\n';
-        }
-        QFile out(QDir(outDir).filePath(QStringLiteral("baseline.json")));
-        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            out.write(QJsonDocument(*json).toJson(QJsonDocument::Indented));
-        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
-    };
-
-    // Каждый сеттер фильтра завершается ровно одним modelFiltered (синхронно
-    // или из фонового джоба), поэтому шаги строго чередуются «мутация→сигнал».
-    auto step = std::make_shared<int>(0);
-    connect(model, &LogModel::modelFiltered, this,
-            [model, record, finish, step](int) {
-        switch (++(*step)) {
-        case 1:
-            record(QStringLiteral("levelErrorFatal"));
-            model->setTimeRangeFilter(
-                QDateTime(QDate(2026, 7, 10), QTime(9, 10, 0)),
-                QDateTime(QDate(2026, 7, 10), QTime(9, 20, 0)));
-            break;
-        case 2:
-            record(QStringLiteral("levelPlusTime"));
-            model->setTimeRangeFilter(QDateTime(), QDateTime());
-            break;
-        case 3:
-            record(QStringLiteral("levelAfterTimeReset"));
-            model->setLogLevelFilter({});
-            break;
-        case 4: {
-            record(QStringLiteral("unfilteredAgain"));
-            FilterRuleSet rules;
-            FilterRule inc1;
-            inc1.text = QStringLiteral("Timeout");
-            FilterRule inc2;
-            inc2.text = QStringLiteral("Ошибка");
-            inc2.connector = FilterRule::Connector::Or;
-            rules.rules = {inc1, inc2};
-            rules.bindFields({});
-            model->setFilterRules(rules);
-            break;
-        }
-        case 5:
-            record(QStringLiteral("textTimeoutOrCyrillic"));
-            finish();
-            break;
-        default:
-            break;
-        }
-    });
-
-    model->setLogLevelFilter({LogLevel::Error, LogLevel::Fatal});
+    // Env-gated базлайн (DENDRO_BASELINE_DUMP, src/debughooks.h).
+    DebugHooks::maybeStartBaselineDump(m_activeLogView ? m_activeLogView->model() : nullptr);
 }
 
 void MainWindow::handleFileParsingFailed(const LogFilePtr &logFile)
@@ -3833,6 +3730,25 @@ void MainWindow::updateStatusBarDefaultText()
 {
     m_statusLabel->setText(tr("Ready"));
     m_progressBar->hide();
+}
+
+void MainWindow::updateSelectionSummary()
+{
+    if (!m_selectionSummaryLabel)
+        return;
+    // Число строк — из диапазонов выделения, метки — от краёв (TimeDelta).
+    TimeDelta::SelectionSummary summary;
+    if (m_activeLogView && m_activeLogView->view() && m_activeLogView->model())
+        summary = TimeDelta::summarizeSelection(*m_activeLogView->model(),
+                                                m_activeLogView->view()->selectedRowRanges());
+    if (!summary.shown()) {
+        m_selectionSummaryLabel->hide();
+        m_selectionSummaryLabel->clear();
+        return;
+    }
+    m_selectionSummaryLabel->setText(TimeDelta::selectionText(summary));
+    m_selectionSummaryLabel->setToolTip(TimeDelta::selectionToolTip(summary));
+    m_selectionSummaryLabel->show();
 }
 
 void MainWindow::updateLineInfoLabel(int currentRow, int totalRows)

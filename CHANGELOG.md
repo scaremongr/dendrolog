@@ -18,6 +18,15 @@ All notable changes to DendroLog are documented here. The format follows
   `Alt+←` comes back. The right-click menu over a flag has Go to Bookmark and
   Remove Bookmark.
 
+- **How long the selection takes.** Select text across several lines with the
+  mouse (or `Shift+→` past the end of a line) and the status bar says
+  *31 lines selected · 3.412 s* next to the line count: how many lines and the
+  time between the earliest and the latest timestamp at the ends of the
+  selection — no time delta column or time zero needed. The tooltip gives the
+  exact moments. The count costs nothing on a huge selection: the timestamps
+  are looked up only near its ends. A selection inside one line, or lines
+  without timestamps, show no time (U-51).
+
 - **Numbers on the level buttons.** Each button of the Log Levels toolbar
   shows how many records of its level the active tab holds — in the whole
   log, before any filter: *Error 127*. A level the log does not have is greyed

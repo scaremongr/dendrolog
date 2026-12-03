@@ -317,6 +317,9 @@ set(DENDROLOG_APP_SOURCES
     src/singleinstance.cpp
     src/updatechecker.h
     src/updatechecker.cpp
+    # Env-хуки проверки (DENDRO_BASELINE_DUMP, DENDRO_UI_TRACE; M-5).
+    src/debughooks.h
+    src/debughooks.cpp
 
     # Нейро-подсказчик и окно подбора схемы (F-17, шаг 5).
     src/aischemaclient.h

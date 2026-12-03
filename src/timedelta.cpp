@@ -2,6 +2,11 @@
 
 #include "logmodel.h"
 
+#include <QDateTime>
+#include <QLocale>
+
+#include <algorithm>
+
 namespace TimeDelta {
 
 namespace {
@@ -122,6 +127,84 @@ QString columnText(const RowDelta& delta)
     if (delta.hasZero)
         return format(delta.fromZero);
     return delta.hasPrevious ? format(delta.fromPrevious) : QString();
+}
+
+SelectionSummary summarizeSelection(const LogModel& model, QVector<RowRange> ranges, int limit)
+{
+    SelectionSummary s;
+    const int rows = model.rowCount();
+    // Диапазоны — в пределах модели, по порядку, слитые: строка считается
+    // один раз. O(R log R), строки не просматриваются.
+    QVector<RowRange> merged;
+    merged.reserve(ranges.size());
+    for (RowRange& r : ranges) {
+        r.first = qMax(r.first, 0);
+        r.last = qMin(r.last, rows - 1);
+    }
+    std::sort(ranges.begin(), ranges.end(),
+              [](const RowRange& a, const RowRange& b) { return a.first < b.first; });
+    for (const RowRange& r : std::as_const(ranges)) {
+        if (r.last < r.first)
+            continue;
+        if (!merged.isEmpty() && r.first <= merged.constLast().last + 1)
+            merged.last().last = qMax(merged.constLast().last, r.last);
+        else
+            merged.push_back(r);
+    }
+    for (const RowRange& r : std::as_const(merged))
+        s.lines += qint64(r.last) - r.first + 1;
+    if (merged.isEmpty())
+        return s;
+
+    const auto timedAt = [&](int row, qint64& ms) {
+        ms = model.visibleMetaAt(row).timestampMs;
+        return hasTimestampMs(ms);
+    };
+    // Края: сверху вниз и снизу вверх по строкам выделения, не дальше limit.
+    qint64 firstMs = kNoTimestampMs;
+    qint64 lastMs = kNoTimestampMs;
+    int budget = limit;
+    for (int i = 0; i < merged.size() && budget > 0 && s.firstTimedRow < 0; ++i)
+        for (int row = merged[i].first; row <= merged[i].last && budget > 0; ++row, --budget)
+            if (timedAt(row, firstMs)) {
+                s.firstTimedRow = row;
+                break;
+            }
+    budget = limit;
+    for (int i = merged.size() - 1; i >= 0 && budget > 0 && s.lastTimedRow < 0; --i)
+        for (int row = merged[i].last; row >= merged[i].first && budget > 0; --row, --budget)
+            if (timedAt(row, lastMs)) {
+                s.lastTimedRow = row;
+                break;
+            }
+    if (s.firstTimedRow >= 0 && s.lastTimedRow >= 0 && s.firstTimedRow != s.lastTimedRow) {
+        s.hasTime = true;
+        s.fromMs = qMin(firstMs, lastMs);
+        s.toMs = qMax(firstMs, lastMs);
+        s.durationMs = s.toMs - s.fromMs;
+    }
+    return s;
+}
+
+QString selectionText(const SelectionSummary& summary)
+{
+    if (!summary.shown())
+        return QString();
+    QString text = QStringLiteral("%1 lines selected").arg(QLocale().toString(summary.lines));
+    if (summary.hasTime)
+        text += QStringLiteral(" · ") + format(summary.durationMs).mid(1); // длительность: без «+»
+    return text;
+}
+
+QString selectionToolTip(const SelectionSummary& summary)
+{
+    if (!summary.hasTime)
+        return QString();
+    const auto moment = [](qint64 ms) {
+        return QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+    };
+    return QStringLiteral("From %1 to %2 (%3)")
+        .arg(moment(summary.fromMs), moment(summary.toMs), formatDetailed(summary.durationMs).mid(1));
 }
 
 } // namespace TimeDelta
