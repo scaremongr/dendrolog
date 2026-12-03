@@ -428,6 +428,7 @@ MainWindow::MainWindow(QWidget *parent)
             openSessionFile(path);
     });
     QAction* saveSession = new QAction(tr("Save Session As..."), this);
+    saveSession->setObjectName(QStringLiteral("saveSessionAction"));
     saveSession->setToolTip(tr("Save all tabs with their filters, bookmarks and positions to a file"));
     connect(saveSession, &QAction::triggered, this, &MainWindow::saveSessionAs);
     ui->menuFile->insertActions(ui->actionCloseTab, { openSessionAction, saveSession });
@@ -769,7 +770,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_shortcutActions.insert(QStringLiteral("goTo"), m_goToAction);
 
     // История переходов вкладки (R-7): Alt+← / Alt+→, рядом с Go to.
-    // Доступность — по истории активной вкладки (updateNavHistoryActions).
+    // Доступность — по истории активной вкладки (updateTabCommands, U-47).
     {
         const auto addHistoryAction = [this](const QString& text, const QString& shortcutId,
                                              bool forward) {
@@ -780,7 +781,7 @@ MainWindow::MainWindow(QWidget *parent)
                 if (!m_activeLogView->navigateHistory(forward))
                     m_statusLabel->setText(forward ? tr("No later place in navigation history")
                                                    : tr("No earlier place in navigation history"));
-                updateNavHistoryActions();
+                updateTabCommands();
             });
             ui->menuGo->addAction(action);
             m_shortcutActions.insert(shortcutId, action);
@@ -788,7 +789,6 @@ MainWindow::MainWindow(QWidget *parent)
         };
         m_navBackAction = addHistoryAction(tr("Navigate Back"), QStringLiteral("navigateBack"), false);
         m_navForwardAction = addHistoryAction(tr("Navigate Forward"), QStringLiteral("navigateForward"), true);
-        updateNavHistoryActions();
     }
     ui->menuGo->addSeparator();
 
@@ -806,7 +806,6 @@ MainWindow::MainWindow(QWidget *parent)
             });
             ui->menuGo->addAction(action);
             m_shortcutActions.insert(shortcutId, action);
-            m_levelJumpActions.append(action);
         };
         addLevelJump(tr("Next Error"), QStringLiteral("nextError"), errors, true);
         addLevelJump(tr("Previous Error"), QStringLiteral("prevError"), errors, false);
@@ -911,16 +910,16 @@ MainWindow::MainWindow(QWidget *parent)
             return a;
         };
         setupDockToggle(ui->menuPanels, ui->actionToggle_Text_Filters_Panel,
-                        ui->textFilterDockWidget, tr("Text Filters Panel"),
+                        ui->textFilterDockWidget, tr("Text Filters"),
                         QStringLiteral("panelTextFilters"));
         setupDockToggle(ui->menuPanels, ui->actionToggle_Directory_Scanner_Panel,
-                        ui->directoryScannerDockWidget, tr("Directory Scanner Panel"),
+                        ui->directoryScannerDockWidget, tr("Directory Scanner"),
                         QStringLiteral("panelDirScanner"));
         setupDockToggle(ui->menuPanels, ui->actionToggle_Time_Filter_Panel,
-                        ui->timeFilterDockWidget, tr("Time Filter Panel"),
+                        ui->timeFilterDockWidget, tr("Time Filter"),
                         QStringLiteral("panelTimeFilter"));
         setupDockToggle(ui->menuPanels, ui->actionToggle_Field_Visibility_Panel,
-                        ui->fieldVisibilityDockWidget, tr("Log Fields Panel"),
+                        ui->fieldVisibilityDockWidget, tr("Log Fields"),
                         QStringLiteral("panelFields"));
     }
 
@@ -963,6 +962,7 @@ MainWindow::MainWindow(QWidget *parent)
     // Configurable keyboard shortcuts: map the remaining actions and assign the
     // current sequences. Re-apply automatically when the user edits them.
     registerShortcutActions();
+    registerTabCommands();
     applyShortcuts();
     connect(&ShortcutManager::instance(), &ShortcutManager::shortcutsChanged,
             this, &MainWindow::applyShortcuts);
@@ -1083,17 +1083,8 @@ void MainWindow::updateWelcomeVisibility()
     ui->tabWidget->setVisible(!empty);
     if (m_welcome)
         m_welcome->setVisible(empty);
-    // Команды над вкладкой без вкладок ничего не делали бы — гасим их.
-    for (QAction* a : { ui->actionCloseTab, ui->actionReloadFile, ui->actionFollowTail,
-                        ui->actionSearchNext, ui->actionSearchPrevious, m_findAllAction,
-                        m_goToAction, m_toggleLineWrapAction,
-                        ui->actionShowAllLevels, ui->actionResetAllFilters,
-                        ui->actionFatal, ui->actionError, ui->actionWarn,
-                        ui->actionInfo, ui->actionDebug, ui->actionTrace })
-        a->setEnabled(!empty);
-    for (QAction* a : std::as_const(m_levelJumpActions))
-        a->setEnabled(!empty);
-    updateNavHistoryActions();
+    // Доступность команд над вкладкой — одно правило (U-47).
+    updateTabCommands();
 }
 
 // ---------------------------------------------------------------------------
@@ -1110,13 +1101,43 @@ void MainWindow::updateFullLogAction()
 }
 
 // ---------------------------------------------------------------------------
-void MainWindow::updateNavHistoryActions()
+// Команды, которым нужна активная вкладка (U-47). Без вкладки они ничего бы
+// не сделали — недоступны все сразу; с вкладкой доступны, а команды со своим
+// условием (история переходов, идущий экспорт) — ещё и по нему. Новая команда
+// над вкладкой — строка в перечне, а не свой setEnabled.
+void MainWindow::registerTabCommands()
 {
-    if (!m_navBackAction || !m_navForwardAction)
-        return;
-    const NavHistory* history = m_activeLogView ? &m_activeLogView->navHistory() : nullptr;
-    m_navBackAction->setEnabled(history && history->canGoBack());
-    m_navForwardAction->setEnabled(history && history->canGoForward());
+    m_tabCommands.clear();
+    const auto add = [this](QAction* a, std::function<bool(LogViewWidget*)> extra = {}) {
+        if (a)
+            m_tabCommands.append({a, std::move(extra)});
+    };
+    // По имени команды (commandId).
+    for (const char* id : {"closeTab", "reload", "autoReload", "followTail", "toggleLineWrap",
+                           "searchNext", "searchPrev", "findAll", "goTo", "goToNewLines",
+                           "nextError", "prevError", "nextWarning", "prevWarning",
+                           "toggleBookmark", "nextBookmark", "prevBookmark", "timeZero",
+                           "fullLog", "levelFatal", "levelError", "levelWarn", "levelInfo",
+                           "levelDebug", "levelTrace", "levelAll", "resetFilters"})
+        add(m_shortcutActions.value(QString::fromLatin1(id)));
+    add(m_shortcutActions.value(QStringLiteral("navigateBack")),
+        [](LogViewWidget* v) { return v->navHistory().canGoBack(); });
+    add(m_shortcutActions.value(QStringLiteral("navigateForward")),
+        [](LogViewWidget* v) { return v->navHistory().canGoForward(); });
+    add(m_shortcutActions.value(QStringLiteral("saveAs")),
+        [this](LogViewWidget*) { return !m_exportJob || !m_exportJob->isRunning(); });
+    // Без сочетания — по objectName.
+    for (const char* name : {"saveSessionAction", "applySchemaToAllTabs"})
+        add(findChild<QAction*>(QString::fromLatin1(name)));
+    updateTabCommands();
+}
+
+void MainWindow::updateTabCommands()
+{
+    LogViewWidget* view = m_activeLogView;
+    for (const TabCommand& c : std::as_const(m_tabCommands))
+        if (c.action)
+            c.action->setEnabled(view && (!c.extra || c.extra(view)));
 }
 
 // ---------------------------------------------------------------------------
@@ -2510,7 +2531,7 @@ void MainWindow::setupRowMarkerDock()
 
     {
         QAction* toggle = m_markerDockWidget->toggleViewAction();
-        toggle->setText(tr("Row Highlighters Panel"));
+        toggle->setText(tr("Row Highlighters"));
         addPanelToggle(toggle, QStringLiteral("panelRowHighlighters"));
     }
 }
@@ -2538,7 +2559,7 @@ void MainWindow::setupTimelineDock()
 
     {
         QAction* toggle = m_timelineDockWidget->toggleViewAction();
-        toggle->setText(tr("Timeline Panel"));
+        toggle->setText(tr("Timeline"));
         addPanelToggle(toggle, QStringLiteral("panelTimeline"));
     }
 }
@@ -2620,7 +2641,7 @@ void MainWindow::setupSearchDock()
 
     {
         QAction* toggle = m_searchDockWidget->toggleViewAction();
-        toggle->setText(tr("Search Panel"));
+        toggle->setText(tr("Search"));
         // Сразу под Text Filters: две панели работы с текстом рядом.
         addPanelToggle(toggle, QStringLiteral("panelSearchResults"), ui->actionToggle_Directory_Scanner_Panel);
     }
@@ -2642,7 +2663,7 @@ void MainWindow::setupEntryDetailsDock()
 
     {
         QAction* toggle = m_detailsDockWidget->toggleViewAction();
-        toggle->setText(tr("Entry Details Panel"));
+        toggle->setText(tr("Entry Details"));
         addPanelToggle(toggle, QStringLiteral("panelEntryDetails"));
     }
 }
@@ -2684,7 +2705,7 @@ void MainWindow::setupBookmarksDock()
 
     {
         QAction* toggle = m_bookmarkDockWidget->toggleViewAction();
-        toggle->setText(tr("Bookmarks Panel"));
+        toggle->setText(tr("Bookmarks"));
         addPanelToggle(toggle, QStringLiteral("panelBookmarks"));
     }
 }
@@ -2732,7 +2753,7 @@ void MainWindow::setupPatternsDock()
 
     {
         QAction* toggle = m_patternsDockWidget->toggleViewAction();
-        toggle->setText(tr("Patterns Panel"));
+        toggle->setText(tr("Patterns"));
         addPanelToggle(toggle, QStringLiteral("panelPatterns"));
     }
 }
@@ -2766,7 +2787,7 @@ void MainWindow::setupStatisticsDock()
 
     {
         QAction* toggle = m_statsDockWidget->toggleViewAction();
-        toggle->setText(tr("Statistics Panel"));
+        toggle->setText(tr("Statistics"));
         addPanelToggle(toggle, QStringLiteral("panelStatistics"));
     }
 }
@@ -2950,8 +2971,8 @@ void MainWindow::connectToLogView(LogViewWidget *logView)
     connect(logView, &LogViewWidget::levelJumpFinished, this, &MainWindow::onLevelJumpFinished);
     connect(logView, &LogViewWidget::bookmarkJumpFinished, this, &MainWindow::onBookmarkJumpFinished);
     connect(logView, &LogViewWidget::bookmarkNoteEditRequested, this, &MainWindow::editBookmarkNote);
-    connect(logView, &LogViewWidget::navHistoryChanged, this, &MainWindow::updateNavHistoryActions);
-    updateNavHistoryActions();
+    connect(logView, &LogViewWidget::navHistoryChanged, this, &MainWindow::updateTabCommands);
+    updateTabCommands();
     if (m_bookmarkPanel)
         m_bookmarkPanel->setLogView(logView);
 
@@ -3051,7 +3072,7 @@ void MainWindow::disconnectFromLogView(LogViewWidget *logView)
     disconnect(logView, &LogViewWidget::levelJumpFinished, this, &MainWindow::onLevelJumpFinished);
     disconnect(logView, &LogViewWidget::bookmarkJumpFinished, this, &MainWindow::onBookmarkJumpFinished);
     disconnect(logView, &LogViewWidget::bookmarkNoteEditRequested, this, &MainWindow::editBookmarkNote);
-    disconnect(logView, &LogViewWidget::navHistoryChanged, this, &MainWindow::updateNavHistoryActions);
+    disconnect(logView, &LogViewWidget::navHistoryChanged, this, &MainWindow::updateTabCommands);
     // Поиск ушедшей вкладки больше некому показывать.
     logView->cancelQuickSearch();
     logView->cancelLevelJump();
@@ -3097,6 +3118,7 @@ void MainWindow::disconnectFromLogView(LogViewWidget *logView)
     {
         m_activeLogView = nullptr;
     }
+    updateTabCommands();
     // Подсветка поиска принадлежала активной вкладке — у ушедшей остаётся
     // только подсветка её собственного фильтра.
     refreshMainViewHighlights(logView);
@@ -3127,8 +3149,8 @@ void MainWindow::onCurrentTabChanged(int index)
         // Вкладок не осталось — очистить счётчик строк, маркер таймлайна
         // и панель деталей (иначе они показывали бы закрытый документ).
         updateLineInfoLabel(-1, 0);
-        updateNavHistoryActions();
     }
+    updateTabCommands();
     m_encodingIndicator->setTab(currentView);
     m_lineFormatIndicator->setTab(currentView);
     // Переключение на вкладку — тоже «фокус на view»: с авто-обновлением она
@@ -3475,14 +3497,14 @@ void MainWindow::startViewExport(const QString& fileName, ViewExport::Format for
             tr("The view is still being saved. Wait for it to finish or cancel it."));
         return;
     }
-    ui->actionSaveAs->setEnabled(false);
+    updateTabCommands(); // Save View As — недоступна, пока идёт экспорт
     m_cancelExportButton->show();
     m_statusLabel->setText(tr("Saving view to %1...").arg(QFileInfo(fileName).fileName()));
 }
 
 void MainWindow::onViewExportFinished(const ViewExport::Result& result)
 {
-    ui->actionSaveAs->setEnabled(true);
+    updateTabCommands();
     m_cancelExportButton->hide();
     const QString fileName = m_exportJob->destination();
     if (result.error == ViewExport::Error::Cancelled) {
@@ -5088,7 +5110,6 @@ void MainWindow::setTabAutoReload(LogViewWidget* view, bool enabled)
 void MainWindow::syncReloadButton()
 {
     ui->actionAutoReload->setChecked(m_activeLogView && m_activeLogView->autoReload());
-    ui->actionAutoReload->setEnabled(m_activeLogView != nullptr);
 }
 
 // ---------------------------------------------------------------------------

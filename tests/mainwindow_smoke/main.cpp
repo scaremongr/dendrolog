@@ -2504,6 +2504,36 @@ void scenarioMenuStructure(MainWindow& win)
         for (QAction* a : inPanels)
             reset = reset || plainText(a->text()) == QStringLiteral("Reset Panel Layout");
         check(reset, QStringLiteral("Panels has Reset Panel Layout"));
+        // U-47: пункты подменю Panels — по доку, без слова «Panel»; имена
+        // команд в Settings → Shortcuts — полные («Show/Hide … panel»).
+        const std::map<QString, QString> labelOf = {
+            {QStringLiteral("panelTextFilters"), QStringLiteral("Text Filters")},
+            {QStringLiteral("panelSearchResults"), QStringLiteral("Search")},
+            {QStringLiteral("panelDirScanner"), QStringLiteral("Directory Scanner")},
+            {QStringLiteral("panelTimeFilter"), QStringLiteral("Time Filter")},
+            {QStringLiteral("panelFields"), QStringLiteral("Log Fields")},
+            {QStringLiteral("panelRowHighlighters"), QStringLiteral("Row Highlighters")},
+            {QStringLiteral("panelTimeline"), QStringLiteral("Timeline")},
+            {QStringLiteral("panelEntryDetails"), QStringLiteral("Entry Details")},
+            {QStringLiteral("panelStatistics"), QStringLiteral("Statistics")},
+            {QStringLiteral("panelPatterns"), QStringLiteral("Patterns")},
+            {QStringLiteral("panelBookmarks"), QStringLiteral("Bookmarks")},
+        };
+        for (const auto& [id, label] : labelOf) {
+            QAction* a = command(win, id);
+            check(a && inPanels.contains(a) && plainText(a->text()) == label,
+                  QStringLiteral("Panels item of %1 is '%2' (is '%3')")
+                      .arg(id, label, a ? plainText(a->text()) : QString()));
+            QString name;
+            for (const ShortcutManager::Command& c : ShortcutManager::instance().commands())
+                if (c.id == id)
+                    name = c.label;
+            check(name.startsWith(QStringLiteral("Show/Hide ")) && name.endsWith(QStringLiteral(" panel")),
+                  QStringLiteral("Settings keeps the full command name of %1: '%2'").arg(id, name));
+        }
+        for (QAction* a : inPanels)
+            check(a->isSeparator() || !plainText(a->text()).endsWith(QStringLiteral(" Panel")),
+                  QStringLiteral("Panels item without 'Panel': '%1'").arg(plainText(a->text())));
     }
 
     const auto expectIn = [&](const QString& id, const QString& menu) {
@@ -2527,6 +2557,47 @@ void scenarioMenuStructure(MainWindow& win)
           QStringLiteral("Apply Schema to All Tabs is in the Tools menu"));
     QAction* ansi = win.findChild<QAction*>(QStringLiteral("ansiColorsAction"));
     check(ansi && topMenuOf(win, ansi) == QStringLiteral("View"), QStringLiteral("ANSI Colors stays in View"));
+}
+
+// Команды, которым нужна активная вкладка (U-47): без вкладки недоступны все,
+// с вкладкой — доступны (Navigate Back / Forward — ещё и по истории вкладки).
+// Команды, осмысленные без вкладки, доступны всегда.
+void checkTabCommands(MainWindow& win, const QString& stage)
+{
+    section(QStringLiteral("tab commands: %1").arg(stage));
+    LogViewWidget* tab = currentTab(win);
+    const bool haveTab = tab != nullptr;
+    const auto expect = [&](QAction* a, const QString& what, bool enabled) {
+        check(a, QStringLiteral("%1: action %2 exists").arg(stage, what));
+        if (a)
+            check(a->isEnabled() == enabled, QStringLiteral("%1: %2 is %3")
+                                                 .arg(stage, what, enabled ? QStringLiteral("enabled")
+                                                                           : QStringLiteral("disabled")));
+    };
+    for (const char* id : {"saveAs", "closeTab", "reload", "autoReload", "followTail", "toggleLineWrap",
+                           "searchNext", "searchPrev", "findAll", "goTo", "goToNewLines",
+                           "nextError", "prevError", "nextWarning", "prevWarning",
+                           "toggleBookmark", "nextBookmark", "prevBookmark", "timeZero",
+                           "fullLog", "levelFatal", "levelError", "levelWarn", "levelInfo",
+                           "levelDebug", "levelTrace", "levelAll", "resetFilters"})
+        expect(command(win, QString::fromLatin1(id)), QString::fromLatin1(id), haveTab);
+    for (const char* name : {"saveSessionAction", "applySchemaToAllTabs"})
+        expect(win.findChild<QAction*>(QString::fromLatin1(name)), QString::fromLatin1(name), haveTab);
+    expect(command(win, QStringLiteral("navigateBack")), QStringLiteral("navigateBack"),
+           haveTab && tab->navHistory().canGoBack());
+    expect(command(win, QStringLiteral("navigateForward")), QStringLiteral("navigateForward"),
+           haveTab && tab->navHistory().canGoForward());
+    // Осмысленны без вкладки.
+    for (const char* id : {"open", "settings", "quit", "focusSearch", "wordWrap", "lineNumbers", "timeDelta",
+                           "fileLabelsName", "fileLabelsColorOnly", "fileLabelsHidden",
+                           "zoomIn", "zoomOut", "zoomReset", "findMatchCase", "findWholeWord", "findRegex",
+                           "panelTextFilters", "panelDirScanner", "panelTimeFilter", "panelFields",
+                           "panelRowHighlighters", "panelTimeline", "panelSearchResults",
+                           "panelEntryDetails", "panelStatistics", "panelBookmarks", "panelPatterns"})
+        expect(command(win, QString::fromLatin1(id)), QString::fromLatin1(id), true);
+    for (const char* name : {"actionOpenCommandOutput", "actionScanDirectory", "findSchemaAction",
+                             "ansiColorsAction"})
+        expect(win.findChild<QAction*>(QString::fromLatin1(name)), QString::fromLatin1(name), true);
 }
 
 // ---------------------------------------------------------------------------
@@ -5389,6 +5460,7 @@ void scenarioTabMenu(const Fixtures& fx)
     showWindow(win);
     win.startUp(OpenRouting::parseCommandLine({ QStringLiteral("--new-instance"), fx.a, fx.b, fx.c, fx.gone }), false);
     check(waitFor([&]() { return tabs(win)->count() == 4; }) && waitAllLoaded(win), QStringLiteral("four tabs open"));
+    checkTabCommands(win, QStringLiteral("window with tabs"));
     const auto choose = [&](int index, const QString& item, bool* enabled = nullptr) {
         bool picked = false;
         bool seen = false;
@@ -5423,6 +5495,7 @@ void scenarioTabMenu(const Fixtures& fx)
     check(waitFor([&]() { return tabs(win)->count() == 0; }), QStringLiteral("Close All closes every tab"));
     auto* welcome = win.findChild<WelcomeWidget*>();
     check(!welcome || waitFor([&]() { return welcome->isVisible(); }, 5000), QStringLiteral("the start screen is back"));
+    checkTabCommands(win, QStringLiteral("last tab closed"));
     win.close();
 }
 
@@ -5552,6 +5625,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         checkShortcutAmbiguity(win, QStringLiteral("empty window"));
         checkShortcutsReachable(win);
         checkEveryShortcutFires(win, QStringLiteral("empty window"));
+        checkTabCommands(win, QStringLiteral("empty window"));
         scenarioMenuStructure(win);
         scenarioMenuSweep(win);
         check(tabs(win)->count() == 0, QStringLiteral("empty-window sweep opens no tab"));

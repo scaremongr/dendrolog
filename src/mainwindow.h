@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QVector>
 #include <QFutureWatcher>
+#include <functional>
 #include <memory>
 #include "logentry.h"
 #include "logfile.h"
@@ -330,8 +331,16 @@ private:
     void attachLineWrapAction(LogListView* view);
     void showEntryDetailsForFullText();
     QAction*     m_navForwardAction = nullptr;  // Alt+→
-    // Next / Previous Error и Warning (F8, F7).
-    QVector<QAction*> m_levelJumpActions;
+    // Команды, которым нужна активная вкладка (U-47): одно правило —
+    // registerTabCommands составляет перечень, updateTabCommands включает его
+    // по активной вкладке; у части команд своё условие поверх общего.
+    struct TabCommand {
+        QPointer<QAction> action;
+        std::function<bool(LogViewWidget*)> extra; // пусто — только вкладка
+    };
+    QVector<TabCommand> m_tabCommands;
+    void registerTabCommands();
+    void updateTabCommands();
     // Строка статуса занята сообщением перехода по уровню.
     bool         m_levelJumpStatusShown = false;
     QString      m_levelJumpStatusText;
@@ -449,8 +458,6 @@ private:
     void refreshToolIcons();
     // Стартовый экран виден, пока нет ни одной вкладки.
     void updateWelcomeVisibility();
-    // Пункты Navigate Back / Forward — по истории активной вкладки.
-    void updateNavHistoryActions();
     // Пункт «Show in Full Log» / «Return to Filtered View» — по активной вкладке.
     void updateFullLogAction();
     void clearRecentFiles();

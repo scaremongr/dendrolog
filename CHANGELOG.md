@@ -54,6 +54,12 @@ All notable changes to DendroLog are documented here. The format follows
   with…**, **Copy Value** and **Edit This Field in the Schema…**.
 
 ### Changed
+- **Menu items for a tab are greyed out in an empty window.** Without a tab
+  every command that acts on one — Go to, bookmarks, time zero, new lines,
+  errors and warnings, levels, Show in Full Log, Reset Filters, Save View
+  As, Save Session As, Reload, Close Tab, Apply Schema to All Tabs — is
+  unavailable and comes back with the first tab. The **View → Panels** items
+  are named after the panels, without the word "Panel".
 - **The View menu is short.** It keeps only how the log is shown —
   word wrap, wrapping the current line, file labels, line numbers, ANSI
   colours, time delta, Follow tail — and the font size. The panels moved to
