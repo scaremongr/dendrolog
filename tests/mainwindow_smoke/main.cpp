@@ -51,6 +51,7 @@
 #include "mainwindow.h"
 #include "lineformatindicator.h"
 #include "viewexport.h"
+#include "timedelta.h"
 #include "openrouting.h"
 #include "schemastore.h"
 #include "schemacandidateswindow.h"
@@ -1012,6 +1013,89 @@ QStringList checkLevelButtons(MainWindow& win, const QString& what)
         labels << button->text();
     }
     return labels;
+}
+
+// Сводка выделения в строке статуса (U-51): выделение текста через
+// несколько строк — «N lines selected · длительность» против перебора; одна
+// строка — подписи нет; фильтр, смена вкладки.
+void scenarioSelectionSummary(MainWindow& win, const Fixtures& fx)
+{
+    section(QStringLiteral("selection summary"));
+    const int ia = tabIndexForFile(win, fx.a);
+    const int ib = tabIndexForFile(win, fx.b);
+    LogViewWidget* a = tabAt(win, ia);
+    auto* label = win.findChild<QLabel*>(QStringLiteral("selectionSummaryLabel"));
+    auto* lineInfo = win.statusBar();
+    check(label != nullptr, QStringLiteral("selection summary: the status bar has its label"));
+    if (!label || !a)
+        return;
+    tabs(win)->setCurrentIndex(ia);
+    check(testdocs::settle(*a->model()), QStringLiteral("selection summary: alpha settles"));
+    const auto settled = [&](LogViewWidget* t) {
+        return waitFor([&]() { return !t->view()->hasPendingSelectionSummary(); }, 5000);
+    };
+    const auto expected = [&](const LogModel& m, int top, int bottom) {
+        int first = -1, last = -1;
+        for (int r = top; r <= bottom && first < 0; ++r)
+            if (m.entryAt(r)->timestamp().isValid())
+                first = r;
+        for (int r = bottom; r >= top && last < 0; --r)
+            if (m.entryAt(r)->timestamp().isValid())
+                last = r;
+        QString text = QLocale().toString(bottom - top + 1) + QStringLiteral(" lines selected");
+        if (first >= 0 && last >= 0 && first != last) {
+            const qint64 d = m.entryAt(last)->timestamp().toMSecsSinceEpoch()
+                           - m.entryAt(first)->timestamp().toMSecsSinceEpoch();
+            text += QStringLiteral(" · ") + TimeDelta::format(qAbs(d)).mid(1);
+        }
+        return text;
+    };
+    LogListView* view = a->view();
+    view->goToRow(10);
+    check(settled(a) && label->isHidden(), QStringLiteral("selection summary: one selected line — no summary"));
+
+    auto* encoding = win.findChild<EncodingIndicator*>(QStringLiteral("encodingIndicator"));
+    const int barHeight = lineInfo->height();
+    const QRect encodingBefore = encoding ? encoding->geometry() : QRect();
+    view->setTextSelection(10, 2, 40, 5);
+    const QString want = expected(*a->model(), 10, 40);
+    check(settled(a) && label->isVisible() && label->text() == want,
+          QStringLiteral("selection summary: text across 31 lines — \"%1\" (expected \"%2\")").arg(label->text(), want));
+    check(want.contains(QStringLiteral(" · ")), QStringLiteral("selection summary: the fixture lines have timestamps: ") + want);
+    check(label->toolTip().startsWith(QStringLiteral("From ")),
+          QStringLiteral("selection summary: the tooltip has the exact moments: ") + label->toolTip());
+    QCoreApplication::processEvents();
+    check(lineInfo->height() == barHeight && (!encoding || encoding->geometry() == encodingBefore),
+          QStringLiteral("selection summary: the status bar keeps its height (%1 vs %2) and the indicators their place")
+              .arg(lineInfo->height()).arg(barHeight));
+    if (encoding && encoding->isVisible())
+        check(label->geometry().right() < encoding->geometry().left(),
+              QStringLiteral("selection summary: the label stays left of the indicators"));
+    // Снизу вверх — то же.
+    view->setTextSelection(40, 5, 10, 2);
+    check(settled(a) && label->text() == want, QStringLiteral("selection summary: the same upwards: ") + label->text());
+    // Внутри одной строки — прежний вид.
+    view->setTextSelection(12, 0, 12, 4);
+    check(settled(a) && label->isHidden(), QStringLiteral("selection summary: a selection inside one line — no summary"));
+
+    // Смена вкладки: у beta выделения нет; вернулись — снова сводка.
+    view->setTextSelection(100, 0, 104, 3);
+    const QString five = expected(*a->model(), 100, 104);
+    check(settled(a) && label->text() == five, QStringLiteral("selection summary: five lines: ") + label->text());
+    tabs(win)->setCurrentIndex(ib);
+    check(waitFor([&]() { return label->isHidden(); }, 5000), QStringLiteral("selection summary: another tab — no summary"));
+    tabs(win)->setCurrentIndex(ia);
+    check(waitFor([&]() { return label->isVisible() && label->text() == five; }, 5000),
+          QStringLiteral("selection summary: back to the tab — its summary: ") + label->text());
+    // Фильтр перестраивает строки: выделение текста уходит, с ним сводка.
+    a->view()->setFocus();
+    pressCommand(win, QStringLiteral("levelError"));
+    check(testdocs::settle(*a->model()) && settled(a) && label->isHidden(),
+          QStringLiteral("selection summary: a filter drops the selection and the summary"));
+    pressCommand(win, QStringLiteral("levelAll"));
+    check(testdocs::settle(*a->model()), QStringLiteral("selection summary: show all settles"));
+    view->clearTextSelection();
+    check(settled(a) && label->isHidden(), QStringLiteral("selection summary: cleared"));
 }
 
 void scenarioTabSwitch(MainWindow& win, const Fixtures& fx)
@@ -6053,6 +6137,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         checkShortcutAmbiguity(win, QStringLiteral("with tabs"));
         scenarioNavigate(win, fx);
         scenarioTabSwitch(win, fx);
+        scenarioSelectionSummary(win, fx);
         scenarioFullLog(win, fx);
         scenarioGlue(win, fx, dir);
         scenarioTextActions(win, fx);

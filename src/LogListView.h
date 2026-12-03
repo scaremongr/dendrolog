@@ -18,6 +18,7 @@
 #include "navhistory.h"
 #include "filelabels.h"
 #include "logmodel.h"
+#include "timedelta.h"
 
 struct LogFile;
 class QMenu;
@@ -486,6 +487,13 @@ public:
     bool hasTextSelection() const { return !m_selection.isEmpty(); }
     void setTextSelection(int anchorRow, int anchorPos, int activeRow, int activePos);
     void clearTextSelection();
+    // Выделенные строки для сводки в строке статуса (U-51): выделение текста
+    // через несколько строк — одним диапазоном его строк, иначе — диапазоны
+    // выделения модели (сейчас одна строка). Без прохода по строкам.
+    QVector<TimeDelta::RowRange> selectedRowRanges() const;
+    // Выделение изменилось, сигнал selectedRowsChanged ещё не отправлен
+    // (откладывается до цикла событий: протяжка мышью — одна сводка на цикл).
+    bool hasPendingSelectionSummary() const { return m_selectionNotePending; }
 
     // Действия контекстного меню над выделенным (однострочным) текстом.
     // Сам view их не исполняет: правила фильтров, маркеры и быстрый поиск
@@ -542,6 +550,10 @@ signals:
     // Сообщение для строки статуса (фоновое копирование строк, S-28).
     void statusMessage(const QString& text);
 
+    // Выделенные строки (selectedRowRanges) могли измениться (U-51):
+    // отложенно, не чаще раза за цикл событий.
+    void selectedRowsChanged();
+
 protected:
     // Кастомная отрисовка элементов
     void paintEvent(QPaintEvent *event) override;
@@ -594,6 +606,11 @@ private:
 
     QSet<int> m_toggledRows; // строки, состояние которых инвертировано относительно m_wordWrapEnabled
     TextSelection m_selection;  // всё состояние текстового выделения
+    // Сводка выделения (U-51): сигнал отложен; последний отправленный — с
+    // несколькими строками (события модели будят сводку, только пока она есть).
+    bool m_selectionNotePending = false;
+    bool m_selectionNoteShown = false;
+    void noteSelectionChanged();
     // Нажатие на служебный элемент строки (переключатель, рейка): действие —
     // по отпусканию над тем же элементом без протяжки, чтобы щелчок не мешал
     // выделению текста, дотянутому до края.

@@ -278,6 +278,21 @@ void LogListView::setModel(QAbstractItemModel *model) {
         m_lineNumberWidth = computeLineNumberWidth();
         m_timeDeltaWidth = computeTimeDeltaWidth();
         m_deltaPrevMemo.clear();
+        // Сводка выделения (U-51): выбор строки и смена строк под выделением.
+        if (selectionModel())
+            m_modelConnections << connect(selectionModel(), &QItemSelectionModel::selectionChanged,
+                                          this, [this]() { noteSelectionChanged(); });
+        if (model) {
+            const auto rowsMoved = [this]() {
+                if (m_selection.isMultiRow() || m_selectionNoteShown)
+                    noteSelectionChanged();
+            };
+            m_modelConnections << connect(model, &QAbstractItemModel::modelReset, this, rowsMoved);
+            m_modelConnections << connect(model, &QAbstractItemModel::rowsInserted, this, rowsMoved);
+            m_modelConnections << connect(model, &QAbstractItemModel::rowsRemoved, this, rowsMoved);
+            m_modelConnections << connect(model, &QAbstractItemModel::layoutChanged, this, rowsMoved);
+        }
+        noteSelectionChanged();
         if (logModel) {
             // «Нулевая» сменилась — тексты колонки Δ, геометрия та же.
             m_modelConnections << connect(logModel, &LogModel::timeZeroChanged, this, [this]() {
@@ -3278,6 +3293,7 @@ void LogListView::mousePressEvent(QMouseEvent *event) {
         const int pos = getTextPositionFromMouse(localPos, state);
 
         m_selection.start(row, pos);
+        noteSelectionChanged(); // сводка выделения (U-51)
         m_bracketMatch.clear();
         if (selectionModel()) {
             selectionModel()->setCurrentIndex(model()->index(row, 0),
@@ -3314,6 +3330,7 @@ void LogListView::mousePressEvent(QMouseEvent *event) {
         && event->pos().x() < textAreaLeft()) {
         // Номер и метка файла не выделяются: щелчок выбирает строку.
         m_selection.clear();
+        noteSelectionChanged(); // сводка выделения (U-51)
         selectAsUserChoice(chrome.row);
         viewport()->update();
         event->accept();
@@ -3395,6 +3412,7 @@ void LogListView::mouseMoveEvent(QMouseEvent *event) {
     const int oldBottomRow = m_selection.bottomRow();
 
     m_selection.moveTo(newRow, newPos);
+    noteSelectionChanged(); // сводка выделения (U-51)
 
     // Перерисовываем только строки, затронутые изменением
     const int dirtyTop    = std::min(oldTopRow,    m_selection.topRow());
@@ -3483,6 +3501,7 @@ void LogListView::mouseDoubleClickEvent(QMouseEvent *event)
     m_selection.start(row, tok.start);
     m_selection.moveTo(row, tok.end);
     m_selection.finish();
+    noteSelectionChanged(); // сводка выделения (U-51)
     updateBracketMatch();
 
     if (selectionModel()) {
@@ -3578,12 +3597,47 @@ void LogListView::setTextSelection(int anchorRow, int anchorPos, int activeRow, 
     m_selection.start(anchorRow, anchorPos);
     m_selection.moveTo(activeRow, activePos);
     m_selection.finish();
+    noteSelectionChanged(); // сводка выделения (U-51)
     updateBracketMatch();
     viewport()->update();
 }
 
+QVector<TimeDelta::RowRange> LogListView::selectedRowRanges() const
+{
+    QVector<TimeDelta::RowRange> out;
+    if (!model())
+        return out;
+    if (m_selection.isMultiRow()) {
+        out.push_back({m_selection.topRow(), m_selection.bottomRow()});
+        return out;
+    }
+    if (selectionModel()) {
+        const QItemSelection selection = selectionModel()->selection();
+        out.reserve(selection.size());
+        for (const QItemSelectionRange& r : selection)
+            out.push_back({r.top(), r.bottom()});
+    }
+    return out;
+}
+
+void LogListView::noteSelectionChanged()
+{
+    if (m_selectionNotePending)
+        return;
+    m_selectionNotePending = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_selectionNotePending = false;
+        qint64 lines = 0;
+        for (const TimeDelta::RowRange& r : selectedRowRanges())
+            lines += qMax(0, r.last - r.first + 1);
+        m_selectionNoteShown = lines >= 2;
+        emit selectedRowsChanged();
+    });
+}
+
 void LogListView::clearTextSelection() {
     m_selection.clear();
+    noteSelectionChanged(); // сводка выделения (U-51)
     updateBracketMatch();
     viewport()->update();
 }
@@ -3653,6 +3707,7 @@ void LogListView::extendSelectionByKeyboard(int direction, bool byToken) {
     m_selection.activeRow = row;
     m_selection.activePos = pos;
     m_selection.isDragging = false;
+    noteSelectionChanged(); // сводка выделения (U-51)
 
     const int dirtyTop    = std::min(oldTop,    m_selection.topRow());
     const int dirtyBottom = std::max(oldBottom, m_selection.bottomRow());
@@ -4013,6 +4068,7 @@ void LogListView::onFieldsArrived(int first, int last)
         const bool activeChanged = !m_selection.isDragging && changed(m_selection.activeRow);
         if (anchorChanged || activeChanged) {
             m_selection.clear();
+            noteSelectionChanged(); // сводка выделения (U-51)
             updateBracketMatch();
         }
     }
@@ -4541,6 +4597,7 @@ void LogListView::currentChanged(const QModelIndex &current, const QModelIndex &
         m_selection.clear();
         m_selection.anchorRow = current.row();
         m_selection.activeRow = current.row();
+        noteSelectionChanged(); // сводка выделения (U-51)
         updateBracketMatch();
         viewport()->update();
     }
