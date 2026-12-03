@@ -1448,6 +1448,10 @@ void MainWindow::checkForUpdates(bool interactive)
     m_updateChecker->check();
 }
 
+// Версия раскладки окна в [Window] layoutVersion: 1 — тулбар Filters своим
+// рядом (0.7.1). Раскладка без ключа — до 0.7.1, см. loadSettings.
+static constexpr int kWindowLayoutVersion = 1;
+
 void MainWindow::saveSettings()
 {
     QSettings s(settingsFilePath(), QSettings::IniFormat);
@@ -1455,6 +1459,7 @@ void MainWindow::saveSettings()
     s.beginGroup("Window");
     s.setValue("geometry", saveGeometry());
     s.setValue("state",    saveState());
+    s.setValue("layoutVersion", kWindowLayoutVersion);
     s.endGroup();
 
     s.beginGroup("Files");
@@ -1505,13 +1510,24 @@ void MainWindow::loadSettings()
     s.beginGroup("Window");
     QByteArray geometry = s.value("geometry").toByteArray();
     QByteArray state    = s.value("state").toByteArray();
+    const int layoutVersion = s.value("layoutVersion", 0).toInt();
     s.endGroup();
 
     if (!geometry.isEmpty())
         restoreGeometry(geometry);
-    if (!state.isEmpty())
+    if (!state.isEmpty()) {
         restoreState(state);
-    else
+        // Раскладка до 0.7.1 тулбара Filters (U-46) не знает: restoreState
+        // ставит незнакомый тулбар в конец последнего ряда, к File / Find /
+        // Log Levels, где чипы сжимаются первыми. Один раз — своим рядом;
+        // дальше раскладку, в том числе перетащенный тулбар, хранит state.
+        if (layoutVersion < 1 && m_filtersToolBar) {
+            removeToolBar(m_filtersToolBar);
+            addToolBarBreak(Qt::TopToolBarArea);
+            addToolBar(Qt::TopToolBarArea, m_filtersToolBar);
+            m_filtersToolBar->show();
+        }
+    } else
         // Первый запуск (или удалённый ini): вместо сырой Qt-раскладки —
         // аккуратная дефолтная, со скрытыми панелями.
         applyDefaultPanelLayout();

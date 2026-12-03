@@ -61,7 +61,9 @@
   own schema, and in a merged tab each file can have its own (**Applies to**) —
   an app log and an access log side by side. **The schema is picked by
   itself** when a log is opened — the one you chose before for files with
-  that name, else the best fitting one — without reading the file again.
+  that name, else the best fitting one — without reading the file again. The
+  Log Fields panel shows the fields of the selected line; one click keeps or
+  hides the lines with that value.
 - **JSON Lines and logfmt without setup** — the line format of a file is
   detected like its encoding: JSON Lines and logfmt logs open with time, level
   and message taken from keys (epoch numbers and pino levels included) and the
@@ -109,7 +111,9 @@
   matches are visible on the scrollbar at a glance; computed in the background,
   even on a log of tens of millions of lines.
 - **Row highlighters** — colour matching rows without hiding anything.
-- **Timeline histogram** — entry density over time; click to jump, drag to filter.
+- **Timeline histogram** — entry density over time in round intervals; click to
+  jump, drag or double-click a bar to filter. In a merged tab each bar is
+  stacked in the colours of the files, so you see which file made a burst.
 - **Statistics panel** — level counts, top repeated messages, rate, anomalies.
 - **Patterns panel** — the log folded into message patterns (`Connection to #.#.#.# lost`): how
   often each occurs and when, the rarest first if you want; hide a noisy pattern or keep only

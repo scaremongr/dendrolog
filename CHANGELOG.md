@@ -6,32 +6,20 @@ All notable changes to DendroLog are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] — 2026-12-03
+
+**The schema editor is graphical, and the window explains itself.** An
+intermediate release that finishes 0.7: the schema editor shows the lines of
+your log with every field in its own colour and splits an unknown log into
+fields by itself — no template to write; the new *Patterns* panel folds a log
+into message patterns. The Filters toolbar says how many lines are shown and
+which filter hides the rest, the timeline draws round intervals in the colours
+of the files, the menus are shorter (a new *Go* menu), and the place of the
+selected line survives filters and re-reads. Settings, schemas, file memory
+and sessions of 0.7.0 are used as they are; only the Filters toolbar moves to
+its own row once, and `Ctrl+F12` is a new default shortcut.
+
 ### Added
-- **Act on a timeline bar.** A double click on a bar of the timeline sets
-  the tab's time filter to exactly its interval (a line stamped on the
-  boundary belongs to the next bar and is not shown); the line selected by
-  the first click stays selected. The timeline's right-click menu has
-  **Show Only This Interval**, **Copy Interval** (the hover box's interval
-  text) and **Reset Time Filter** (only when a time filter is set; the item
-  was spelled “Reset time filter”). `Esc` cancels a drag on the timeline,
-  as a right click already did.
-- **The timeline shows which file made a burst.** In a tab of several
-  files each bar of the upper timeline lane is stacked from parts per file
-  in the colours and order of the file legend; files beyond the legend's ten
-  colours share one grey part. A file hidden from the legend is not drawn,
-  and the hover box lists the files of the column with their entries. The
-  errors lane, bar heights and the scale are as before; a single-file tab
-  and the Hidden file label mode look as before.
-- **Right-click a column to show or hide the columns.** Right-clicking the
-  margin, the line numbers, the time delta or the file label column opens a
-  menu of these columns instead of the line's menu: **File Labels** (Name /
-  Color Only / Hidden), **Line Numbers**, **Time Delta**, and on the time
-  delta column **Set as Time Zero** / **Clear Time Zero** for the line under
-  the cursor. A hidden column comes back from the menu of any column left —
-  the margin is always there. The file legend's menu has the same items.
-  They are the View menu settings: every tab and the Search panel follow,
-  and the View menu shows the same ticks. Right-clicking the text of a line
-  opens the line's menu as before.
 - **The Filters toolbar says why the log is not shown in full.** It has its
   own row above the log: **Shown 5,000 of 116,384** while filters hide lines
   (a quiet line count when nothing is hidden), then a chip per filter with
@@ -42,8 +30,10 @@ All notable changes to DendroLog are documented here. The format follows
   outlined; for levels — the level buttons, for files — the file legend);
   **×** on a chip turns off just that filter. Lines hidden by the level
   buttons are counted too. When the filters hide every line, the log itself
-  says so and offers the same chips and **Reset Filters**.
-- **Patterns panel** (`View → Patterns Panel`, `Ctrl+F12`): the log folded
+  says so and offers the same chips and **Reset Filters**. The toolbar is
+  placed on its own row once; your layout of the other toolbars and panels is
+  kept.
+- **Patterns panel** (`View → Panels → Patterns`, `Ctrl+F12`): the log folded
   into message patterns. Lines that differ only in numbers, ids and addresses
   count as one pattern (`Connection to #.#.#.# lost`), so a log of a million
   lines becomes a table of a hundred rows — the number of records, their
@@ -53,6 +43,8 @@ All notable changes to DendroLog are documented here. The format follows
   pattern. **Hide This Pattern** and **Show Only This Pattern** add a Text
   Filters rule in one click, **Highlight This Pattern** a Row Highlighters
   marker. The panel counts the shown lines, so it follows the filters.
+  `Ctrl+F12` is a new default shortcut: if you gave it to another command, it
+  stays yours and the panel is left without a key.
 - **The Log Fields panel shows the fields of the selected line.** Instead of a
   bare list of check boxes there is a row per field: the colour of the field
   (the same as in the schema editor), its name and its value in the line
@@ -60,33 +52,32 @@ All notable changes to DendroLog are documented here. The format follows
   that value: **Show Only Lines with Level “ERROR”**, **Hide Lines with…** —
   a rule on this field in Text Filters, in one click — **Highlight Lines
   with…**, **Copy Value** and **Edit This Field in the Schema…**.
+- **Right-click a column to show or hide the columns.** Right-clicking the
+  margin, the line numbers, the time delta or the file label column opens a
+  menu of these columns instead of the line's menu: **File Labels** (Name /
+  Color Only / Hidden), **Line Numbers**, **Time Delta**, and on the time
+  delta column **Set as Time Zero** / **Clear Time Zero** for the line under
+  the cursor. A hidden column comes back from the menu of any column left —
+  the margin is always there. The file legend's menu has the same items.
+  They are the View menu settings: every tab and the Search panel follow,
+  and the View menu shows the same ticks. Right-clicking the text of a line
+  opens the line's menu as before.
+- **The timeline shows which file made a burst.** In a tab of several
+  files each bar of the upper timeline lane is stacked from parts per file
+  in the colours and order of the file legend; files beyond the legend's ten
+  colours share one grey part. A file hidden from the legend is not drawn,
+  and the hover box lists the files of the column with their entries. The
+  errors lane, bar heights and the scale are as before; a single-file tab
+  and the Hidden file label mode look as before.
+- **Act on a timeline bar.** A double click on a bar of the timeline sets
+  the tab's time filter to exactly its interval (a line stamped on the
+  boundary belongs to the next bar and is not shown); the line selected by
+  the first click stays selected. The timeline's right-click menu has
+  **Show Only This Interval**, **Copy Interval** (the hover box's interval
+  text) and **Reset Time Filter** (only when a time filter is set). `Esc`
+  cancels a drag on the timeline, as a right click already did.
 
 ### Changed
-- **Timeline bars are several pixels wide.** A bar used to be one pixel, so
-  a busy log looked like noise. Now each bar covers a round interval — 1, 2,
-  5, 10, 15 or 30 seconds or minutes, 1, 2, 3, 6 or 12 hours, a day and so
-  on, the shortest that keeps bars about 4 pixels wide with a 1-pixel gap —
-  and the intervals start on round times (09:08:00 – 09:08:10, not
-  09:08:03.417). Both lanes use the same intervals, so the error bars stand
-  under the bars of all entries. The hover box names the interval and its
-  entries (**09:08:00 – 09:08:10 · 132 entries**), and the bar under the
-  cursor is highlighted. The scale may start a little before the first line
-  and end a little after the last one. Clicks, drags, the time filter and
-  zooming work as before, to the point under the mouse.
-- **Menu items for a tab are greyed out in an empty window.** Without a tab
-  every command that acts on one — Go to, bookmarks, time zero, new lines,
-  errors and warnings, levels, Show in Full Log, Reset Filters, Save View
-  As, Save Session As, Reload, Close Tab, Apply Schema to All Tabs — is
-  unavailable and comes back with the first tab. The **View → Panels** items
-  are named after the panels, without the word "Panel".
-- **The View menu is short.** It keeps only how the log is shown —
-  word wrap, wrapping the current line, file labels, line numbers, ANSI
-  colours, time delta, Follow tail — and the font size. The panels moved to
-  the **View → Panels** submenu, together with **Reset Panel Layout**; every
-  jump — Go to Line / Time, Go to New Lines, Navigate Back / Forward, next and
-  previous error, warning and bookmark, Add / Remove Bookmark, Set / Clear Time
-  Zero — to the new **Go** menu; **Show in Full Log** to **Filters**;
-  **Apply Schema to All Tabs** to **Tools**. Names and shortcuts are the same.
 - **The schema editor is graphical again.** `Tools → Field Schemas…` no longer
   asks you to write a template: it shows the lines of your log with every
   field in its own colour, and the same fields as coloured blocks above them
@@ -143,6 +134,31 @@ All notable changes to DendroLog are documented here. The format follows
     former shortcuts and the column menu work as before.
   - In the list of schemas the share of lines is shown only for schemas that
     read the log of the tab.
+- **The View menu is short.** It keeps only how the log is shown —
+  word wrap, wrapping the current line, file labels, line numbers, ANSI
+  colours, time delta, Follow tail — and the font size. The panels moved to
+  the **View → Panels** submenu, together with **Reset Panel Layout**; every
+  jump — Go to Line / Time, Go to New Lines, Navigate Back / Forward, next and
+  previous error, warning and bookmark, Add / Remove Bookmark, Set / Clear Time
+  Zero — to the new **Go** menu; **Show in Full Log** to **Filters**;
+  **Apply Schema to All Tabs** to **Tools**. Names and shortcuts are the same.
+- **Menu items for a tab are greyed out in an empty window.** Without a tab
+  every command that acts on one — Go to, bookmarks, time zero, new lines,
+  errors and warnings, levels, Show in Full Log, Reset Filters, Save View
+  As, Save Session As, Reload, Close Tab, Apply Schema to All Tabs — is
+  unavailable and comes back with the first tab. The **View → Panels** items
+  are named after the panels, without the word "Panel".
+- **Timeline bars are several pixels wide.** A bar used to be one pixel, so
+  a busy log looked like noise. Now each bar covers a round interval — 1, 2,
+  5, 10, 15 or 30 seconds or minutes, 1, 2, 3, 6 or 12 hours, a day and so
+  on, the shortest that keeps bars about 4 pixels wide with a 1-pixel gap —
+  and the intervals start on round times (09:08:00 – 09:08:10, not
+  09:08:03.417). Both lanes use the same intervals, so the error bars stand
+  under the bars of all entries. The hover box names the interval and its
+  entries (**09:08:00 – 09:08:10 · 132 entries**), and the bar under the
+  cursor is highlighted. The scale may start a little before the first line
+  and end a little after the last one. Clicks, drags, the time filter and
+  zooming work as before, to the point under the mouse.
 
 ### Fixed
 - After a filter change, an encoding change or a re-read of another file of

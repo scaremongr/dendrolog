@@ -3321,6 +3321,136 @@ void scenarioUpgradeFrom060(const QDir& root)
           QStringLiteral("the conversion copy stays after exit"));
 }
 
+// Обновление с 0.7.0 (релиз 0.7.1). Форматы ini, схем, memory/ и сессий не
+// менялись; из старого каталога иначе читаются только раскладка окна и
+// сочетания: тулбар Filters переименован (filtersToolBar → filterChipsToolBar,
+// U-46) и стоит своим рядом, док Patterns (F-15) раскладке 0.7.0 не известен,
+// Ctrl+F12 — новое умолчание (Patterns). Раскладка 0.7.0 — окно этой версии с
+// тулбаром Filters в общем ряду под прежним именем и без дока Patterns.
+bool onOwnRow(MainWindow& win, QToolBar* tb)
+{
+    if (!tb || !tb->isVisible() || win.toolBarArea(tb) != Qt::TopToolBarArea)
+        return false;
+    for (const char* name : {"fileToolBar", "findToolBar", "levelToolBar"}) {
+        auto* other = win.findChild<QToolBar*>(QString::fromLatin1(name));
+        if (other && other->isVisible() && other->geometry().bottom() >= tb->geometry().top())
+            return false;
+    }
+    return true;
+}
+
+void scenarioUpgradeFrom070(const QDir& root)
+{
+    section(QStringLiteral("upgrade from 0.7.0"));
+    const QDir dir(root.filePath(QStringLiteral("upgrade-070")));
+    QDir().mkpath(dir.absolutePath());
+    const QString log = testdocs::writeFile(dir, QStringLiteral("app.log"),
+        testdocs::makeLogBytes(200, 71, "\n", testdocs::fixtureBaseTime(), false, true, true));
+
+    QByteArray geometry, state;
+    {
+        AppSettings::overrideConfigDirForTesting(dir.filePath(QStringLiteral("probe-config")));
+        AppSettings::instance().load();
+        MainWindow probe;
+        showWindow(probe);
+        auto* chips = probe.findChild<QToolBar*>(QStringLiteral("filterChipsToolBar"));
+        check(chips != nullptr, QStringLiteral("probe: the Filters toolbar exists"));
+        if (chips) {
+            probe.removeToolBarBreak(chips); // в 0.7.0 — общий ряд с File / Find / Log Levels
+            chips->setObjectName(QStringLiteral("filtersToolBar"));
+        }
+        if (auto* patterns = probe.findChild<QDockWidget*>(QStringLiteral("patternsDockWidget")))
+            probe.removeDockWidget(patterns);
+        if (auto* stats = probe.findChild<QDockWidget*>(QStringLiteral("statisticsDockWidget")))
+            stats->show(); // раскладка пользователя, а не умолчание
+        testdocs::pump(50);
+        geometry = probe.saveGeometry();
+        state = probe.saveState();
+        probe.hide();
+    }
+
+    const QString config = dir.filePath(QStringLiteral("config"));
+    AppSettings::overrideConfigDirForTesting(config);
+    QDir().mkpath(config);
+    {
+        QSettings s(AppSettings::iniFilePath(), QSettings::IniFormat);
+        s.beginGroup(QStringLiteral("App"));
+        s.setValue(QStringLiteral("theme"), QStringLiteral("dark"));
+        s.setValue(QStringLiteral("fontSize"), 11);
+        s.endGroup();
+        s.beginGroup(QStringLiteral("Window"));
+        s.setValue(QStringLiteral("geometry"), geometry);
+        s.setValue(QStringLiteral("state"), state);
+        s.endGroup();
+        s.beginGroup(QStringLiteral("RecentFiles"));
+        s.setValue(QStringLiteral("files"), QStringList{log});
+        s.endGroup();
+        // Ctrl+F12, ставшее в 0.7.1 умолчанием Patterns, пользователь 0.7.0
+        // отдал своей команде.
+        s.beginGroup(QStringLiteral("Shortcuts"));
+        s.setValue(QStringLiteral("panelStatistics"), QStringLiteral("Ctrl+F12"));
+        s.endGroup();
+    }
+    AppSettings::instance().load();
+    check(AppSettings::instance().themeMode() == ThemeMode::Dark, QStringLiteral("0.7.0 theme choice is kept"));
+
+    const auto keyOf = [](MainWindow& win, const char* id) {
+        QAction* a = command(win, QString::fromLatin1(id));
+        return a ? a->shortcut().toString(QKeySequence::PortableText) : QStringLiteral("<no action>");
+    };
+    const int dialogsBefore = g_driver->closedByDefault().size();
+    {
+        MainWindow win;
+        showWindow(win);
+        win.startUp(OpenRouting::parseCommandLine({}), /*primary=*/true);
+        testdocs::pump(200);
+        check(g_driver->closedByDefault().size() == dialogsBefore,
+              QStringLiteral("0.7.0 settings open without a dialog: %1")
+                  .arg(g_driver->closedByDefault().mid(dialogsBefore).join(QStringLiteral("; "))));
+        check(!statusText(win).contains(QLatin1String("rror")),
+              QStringLiteral("no error in the status bar: %1").arg(statusText(win)));
+
+        auto* chips = win.findChild<QToolBar*>(QStringLiteral("filterChipsToolBar"));
+        check(onOwnRow(win, chips), QStringLiteral("the Filters toolbar is shown on its own row after the upgrade"));
+        auto* patternsDock = win.findChild<QDockWidget*>(QStringLiteral("patternsDockWidget"));
+        check(patternsDock && !patternsDock->isVisible(), QStringLiteral("the new Patterns panel starts hidden"));
+        auto* statsDock = win.findChild<QDockWidget*>(QStringLiteral("statisticsDockWidget"));
+        check(statsDock && statsDock->isVisible(), QStringLiteral("0.7.0 dock layout is restored"));
+        check(inRecentFiles(win, log), QStringLiteral("0.7.0 recent files are kept"));
+
+        check(keyOf(win, "panelStatistics") == QLatin1String("Ctrl+F12") && keyOf(win, "panelPatterns").isEmpty(),
+              QStringLiteral("the user's Ctrl+F12 stays theirs, Patterns has no key (%1 / %2)")
+                  .arg(keyOf(win, "panelStatistics"), keyOf(win, "panelPatterns")));
+        checkShortcutAmbiguity(win, QStringLiteral("upgrade from 0.7.0"));
+
+        win.openCommandLine(OpenRouting::parseCommandLine({log}));
+        check(waitFor([&]() { return tabs(win)->count() == 1; }) && waitAllLoaded(win),
+              QStringLiteral("a log opens after the upgrade"));
+        pressCommand(win, QStringLiteral("quit"));
+        check(waitFor([&]() { return !win.isVisible(); }, 10000), QStringLiteral("window closes"));
+    }
+    {
+        QSettings s(AppSettings::iniFilePath(), QSettings::IniFormat);
+        check(s.value(QStringLiteral("Shortcuts/panelStatistics")).toString() == QLatin1String("Ctrl+F12")
+                  && !s.contains(QStringLiteral("Shortcuts/panelPatterns")),
+              QStringLiteral("the user's shortcuts are saved back unchanged"));
+        check(s.value(QStringLiteral("App/theme")).toString() == QLatin1String("dark")
+                  && s.value(QStringLiteral("App/fontSize")).toInt() == 11,
+              QStringLiteral("0.7.0 [App] values are saved back unchanged"));
+    }
+    // Следующий запуск восстанавливает уже новую раскладку.
+    {
+        MainWindow win;
+        showWindow(win);
+        testdocs::pump(100);
+        check(onOwnRow(win, win.findChild<QToolBar*>(QStringLiteral("filterChipsToolBar"))),
+              QStringLiteral("the next start keeps the Filters toolbar on its own row"));
+        auto* statsDock = win.findChild<QDockWidget*>(QStringLiteral("statisticsDockWidget"));
+        check(statsDock && statsDock->isVisible(), QStringLiteral("the next start keeps the dock layout"));
+        win.close();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Вывод команды (F-7): File → Open Command Output…, диалог, вкладка-поток,
 // код возврата на плашке и в имени вкладки, недавние команды, закрытие
@@ -6275,6 +6405,8 @@ int main(int argc, char** argv)
         scenarioUpgradeFrom050(QDir(root.path()));
     if (only.isEmpty() || only == QLatin1String("upgrade"))
         scenarioUpgradeFrom060(QDir(root.path()));
+    if (only.isEmpty() || only == QLatin1String("upgrade"))
+        scenarioUpgradeFrom070(QDir(root.path()));
     if (only.isEmpty() || only == QLatin1String("separate"))
         scenarioSeparateWindowFirst(QDir(root.path()), instanceKey);
     for (const bool indexed : {false, true})
