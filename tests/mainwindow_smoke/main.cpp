@@ -2278,6 +2278,12 @@ static int ansiBgPixels(LogListView* view)
     return count;
 }
 
+QString iniViewValue(const char* key)
+{
+    QSettings s(AppSettings::iniFilePath(), QSettings::IniFormat);
+    return s.value(QStringLiteral("View/") + QLatin1String(key)).toString();
+}
+
 void scenarioAnsiColors(MainWindow& win, const QDir& dir)
 {
     section(QStringLiteral("ANSI colors"));
@@ -2347,6 +2353,42 @@ void scenarioAnsiColors(MainWindow& win, const QDir& dir)
         check(AppSettings::instance().ansiColors() == on && view->ansiColorsEnabled() == on
                   && (ansiBgPixels(view) > 0) == on && (!ansi || ansi->isChecked() == on),
               QStringLiteral("Settings → Show ANSI colors %1").arg(on ? "on" : "off"));
+    }
+
+    // Выделенное слово во всех видимых строках (U-49): View → Highlight
+    // Selected Text — общая настройка, на всех view (вкладки и выдача Search).
+    {
+        AppSettings::instance().setHighlightOccurrences(true); // свип меню мог выключить
+        settle();
+        QAction* occ = win.findChild<QAction*>(QStringLiteral("highlightOccurrencesAction"));
+        check(occ && menuAction(win, QStringLiteral("Highlight Selected Text")) == occ && occ->isChecked()
+                  && command(win, QStringLiteral("highlightOccurrences")) == occ,
+              QStringLiteral("View → Highlight Selected Text exists, is a command and is on"));
+        const QString text = model->messageAt(3);
+        const int at = int(text.indexOf(QStringLiteral("line")));
+        view->setTextSelection(3, at, 3, at + 4);
+        check(view->highlightedOccurrence() == QStringLiteral("line") && !view->occurrenceSpans(4).isEmpty(),
+              QStringLiteral("the selected word is highlighted in other visible lines"));
+        const auto allViews = [&](bool on) {
+            const QList<LogListView*> views = win.findChildren<LogListView*>();
+            bool all = views.size() >= 2;
+            for (LogListView* v : views)
+                all = all && v->occurrenceHighlightEnabled() == on;
+            return all;
+        };
+        if (occ) {
+            occ->trigger();
+            settle();
+            check(!AppSettings::instance().highlightOccurrences() && allViews(false)
+                      && view->occurrenceSpans(4).isEmpty() && iniViewValue("highlightOccurrences") == "false",
+                  QStringLiteral("View → Highlight Selected Text turns it off in every view and in the ini"));
+            occ->trigger();
+            settle();
+            check(AppSettings::instance().highlightOccurrences() && allViews(true) && occ->isChecked()
+                      && !view->occurrenceSpans(4).isEmpty() && iniViewValue("highlightOccurrences") == "true",
+                  QStringLiteral("and on again"));
+        }
+        view->clearTextSelection();
     }
     if (QAction* close = command(win, QStringLiteral("closeTab")))
         close->trigger();
@@ -2609,7 +2651,7 @@ void scenarioMenuStructure(MainWindow& win)
     expectIn(QStringLiteral("fullLog"), QStringLiteral("Filters"));
     expectIn(QStringLiteral("settings"), QStringLiteral("Tools"));
     for (const char* id : {"wordWrap", "toggleLineWrap", "fileLabelsName", "lineNumbers", "timeDelta",
-                           "followTail", "zoomIn", "zoomOut", "zoomReset"})
+                           "highlightOccurrences", "followTail", "zoomIn", "zoomOut", "zoomReset"})
         expectIn(QString::fromLatin1(id), QStringLiteral("View"));
     QAction* applyAll = win.findChild<QAction*>(QStringLiteral("applySchemaToAllTabs"));
     check(applyAll && topMenuOf(win, applyAll) == QStringLiteral("Tools"),
@@ -2648,6 +2690,7 @@ void checkTabCommands(MainWindow& win, const QString& stage)
            haveTab && tab->navHistory().canGoForward());
     // Осмысленны без вкладки.
     for (const char* id : {"open", "settings", "quit", "focusSearch", "wordWrap", "lineNumbers", "timeDelta",
+                           "highlightOccurrences",
                            "fileLabelsName", "fileLabelsColorOnly", "fileLabelsHidden",
                            "zoomIn", "zoomOut", "zoomReset", "findMatchCase", "findWholeWord", "findRegex",
                            "panelTextFilters", "panelDirScanner", "panelTimeFilter", "panelFields",
@@ -2778,6 +2821,7 @@ void checkHelpShortcutTable()
          {QStringLiteral("fileLabelsName"), QStringLiteral("fileLabelsColorOnly"), QStringLiteral("fileLabelsHidden")}},
         {QStringLiteral("Show / hide line numbers"), {QStringLiteral("lineNumbers")}},
         {QStringLiteral("Show / hide the time delta column"), {QStringLiteral("timeDelta")}},
+        {QStringLiteral("Highlight selected text in visible lines"), {QStringLiteral("highlightOccurrences")}},
         {QStringLiteral("Set / clear time zero"), {QStringLiteral("timeZero")}},
         {QStringLiteral("Extend selection by character"), {}},
         {QStringLiteral("Extend selection by token"), {}},

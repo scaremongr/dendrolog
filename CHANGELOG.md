@@ -6,6 +6,16 @@ All notable changes to DendroLog are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The selected word in every visible line** (U-49). Double-click a word —
+  say, a `requestId` — or select text inside one line, and the same text is
+  softly boxed in grey in the other lines on the screen, as in code editors:
+  you see where else it occurs without searching. Case-sensitive, by the text
+  as shown; selections shorter than 2 characters, longer than 200, of spaces
+  only or across lines highlight nothing. **View → Highlight Selected Text**
+  turns it off (on by default, `[View] highlightOccurrences`).
+
 ## [0.7.1] — 2026-12-03
 
 **The schema editor is graphical, and the window explains itself.** An

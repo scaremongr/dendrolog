@@ -124,6 +124,10 @@ public:
     // обычная.
     bool ansiColors() const { return m_ansiColors; }
     void setAnsiColors(bool enabled);
+    // Выделенное слово во всех видимых строках (U-49), [View]
+    // highlightOccurrences, по умолчанию включено.
+    bool highlightOccurrences() const { return m_highlightOccurrences; }
+    void setHighlightOccurrences(bool enabled);
 
     // ---- Theme ---------------------------------------------------------- //
 
@@ -278,6 +282,7 @@ private:
     bool        m_lineNumbers     { false };
     bool        m_timeDelta       { false };
     bool        m_ansiColors      { true };
+    bool        m_highlightOccurrences { true };
     ThemeMode   m_themeMode       { ThemeMode::System };
     bool        m_autoReload      { false };
     int         m_autoReloadIntervalSecs { 2 };

@@ -135,6 +135,7 @@ void AppSettings::load()
     m_lineNumbers = s.value(QStringLiteral("lineNumbers"), false).toBool();
     m_timeDelta = s.value(QStringLiteral("timeDelta"), false).toBool();
     m_ansiColors = s.value(QStringLiteral("ansiColors"), true).toBool();
+    m_highlightOccurrences = s.value(QStringLiteral("highlightOccurrences"), true).toBool();
     m_fileColumnChars = qBound(0, s.value(QStringLiteral("fileColumnChars"), 0).toInt(), 400);
     s.endGroup();
 
@@ -204,6 +205,7 @@ void AppSettings::save()
     s.setValue(QStringLiteral("lineNumbers"), m_lineNumbers);
     s.setValue(QStringLiteral("timeDelta"), m_timeDelta);
     s.setValue(QStringLiteral("ansiColors"), m_ansiColors);
+    s.setValue(QStringLiteral("highlightOccurrences"), m_highlightOccurrences);
     s.setValue(QStringLiteral("fileColumnChars"), m_fileColumnChars);
     s.endGroup();
 
@@ -369,6 +371,14 @@ void AppSettings::setAnsiColors(bool enabled)
     if (m_ansiColors == enabled)
         return;
     m_ansiColors = enabled;
+    emit settingsChanged();
+}
+
+void AppSettings::setHighlightOccurrences(bool enabled)
+{
+    if (m_highlightOccurrences == enabled)
+        return;
+    m_highlightOccurrences = enabled;
     emit settingsChanged();
 }
 

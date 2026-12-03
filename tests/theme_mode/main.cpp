@@ -782,6 +782,61 @@ static void checkOpenPanels(const QDir& dir)
         AppSettings::instance().setThemeMode(ThemeMode::System);
     }
 
+    // Выделенное слово во всех видимых строках (U-49): подложка и рамка —
+    // AppTheme::occurrenceFill / occurrenceBorder из палитры при отрисовке;
+    // вид с выделением, переживший смену темы, — как созданный в новой.
+    {
+        QByteArray bytes;
+        for (int i = 0; i < 6; ++i)
+            bytes += "2026-03-05 10:03:1" + QByteArray::number(i) + ".000 [w] "
+                   + (i % 2 ? "ERROR" : "INFO") + " - requestId=req7f3a step " + QByteArray::number(i)
+                   + " req7f3a\n";
+        const QString path = testdocs::writeFile(dir, QStringLiteral("occurrences.log"), bytes);
+        auto doc = std::make_shared<testdocs::Document>(testdocs::buildResident({path}, testdocs::buildSchema()));
+        const auto makeView = [doc]() -> std::unique_ptr<QWidget> {
+            auto view = std::make_unique<LogListView>();
+            view->setModel(doc->model.get());
+            const QString text = doc->model->index(1, 0).data(Qt::DisplayRole).toString();
+            const int at = int(text.lastIndexOf(QStringLiteral("req7f3a")));
+            view->selectionModel()->setCurrentIndex(doc->model->index(1, 0),
+                                                    QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            view->setTextSelection(1, at, 1, at + 7);
+            return view;
+        };
+        checkRepaintsOnThemeChange("Log view, selected text occurrences", makeView);
+        for (const ThemeMode mode : {ThemeMode::Light, ThemeMode::Dark}) {
+            AppSettings::instance().setThemeMode(mode);
+            testdocs::pump(20);
+            std::unique_ptr<QWidget> w = shown(makeView);
+            auto* view = static_cast<LogListView*>(w.get());
+            testdocs::waitFor([&] { return !view->hasPendingLayout(); }, 5000);
+            CHECK(view->highlightedOccurrence() == QStringLiteral("req7f3a"), "occurrences: the word is selected");
+            const QImage image = grabOf(*view->viewport());
+            const QPalette pal = view->viewport()->palette();
+            QPalette other = pal;
+            const bool dark = pal.color(QPalette::Base).lightness() < 128;
+            other.setColor(QPalette::Base, dark ? Qt::white : Qt::black);
+            other.setColor(QPalette::Text, dark ? Qt::black : Qt::white);
+            const QColor mineColor = AppTheme::occurrenceBorder(pal);
+            const QColor foreignColor = AppTheme::occurrenceBorder(other);
+            CHECK(mineColor != AppTheme::instance().searchMatch && mineColor != AppTheme::instance().bracketMatch
+                      && AppTheme::occurrenceFill(pal).alpha() < 128,
+                  "occurrences: a soft colour of its own");
+            int mine = 0, foreign = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x) {
+                    const QColor c = image.pixelColor(x, y);
+                    mine += c == mineColor;
+                    foreign += c == foreignColor;
+                }
+            const char* name = dark ? "dark" : "light";
+            CHECK(mine > 100, QStringLiteral("%1: occurrence frames in this theme's colour (%2 px)").arg(name).arg(mine));
+            CHECK(foreign < mine / 10,
+                  QStringLiteral("%1: no frames of the other theme (%2 px)").arg(name).arg(foreign));
+        }
+        AppSettings::instance().setThemeMode(ThemeMode::System);
+    }
+
     // Метки файлов слитой вкладки (U-23): полоса и метка — AppTheme::fileColor
     // из палитры; вид и легенда после смены темы — как созданные в новой.
     {
