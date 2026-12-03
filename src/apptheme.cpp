@@ -230,3 +230,42 @@ QColor AppTheme::ansiReadableText(const QColor& fg, const QColor& bg, const QPal
         return text;
     return relativeLuminance(bg) > 0.18 ? QColor(Qt::black) : QColor(Qt::white);
 }
+
+double AppTheme::contrastRatio(const QColor& a, const QColor& b)
+{
+    const double la = relativeLuminance(a);
+    const double lb = relativeLuminance(b);
+    return (qMax(la, lb) + 0.05) / (qMin(la, lb) + 0.05);
+}
+
+QColor AppTheme::rowBackground(const QPalette& palette, bool selected)
+{
+    const QColor base = palette.color(QPalette::Base);
+    if (!selected)
+        return base;
+    // Так строку рисует LogListView: selectionRowBg (полупрозрачный) поверх Base.
+    const QColor sel = instance().selectionRowBg;
+    return CardFrame::mixedColor(base, QColor(sel.red(), sel.green(), sel.blue()), sel.alphaF());
+}
+
+QColor AppTheme::fileLabelBg(const QColor& fileColor, const QColor& rowBg)
+{
+    // Пятая часть цвета файла: оттенок узнаётся, а колонка не спорит с
+    // текстом лога и цветами уровней.
+    return CardFrame::mixedColor(fileColor, rowBg, 0.80);
+}
+
+QColor AppTheme::fileLabelFg(const QColor& fileColor, const QColor& labelBg, const QPalette& palette)
+{
+    // Цвет файла, сдвинутый к цвету текста палитры ровно настолько, чтобы
+    // читаться на фоне метки: в светлой теме темнее, в тёмной — светлее.
+    // Шаги фиксированные — один и тот же ответ при каждой отрисовке.
+    const QColor text = palette.color(QPalette::Text);
+    const QColor file(fileColor.red(), fileColor.green(), fileColor.blue());
+    for (int step = 0; step <= 20; ++step) {
+        const QColor c = CardFrame::mixedColor(file, text, step / 20.0);
+        if (contrastRatio(c, labelBg) >= kFileLabelContrast)
+            return c;
+    }
+    return relativeLuminance(labelBg) > 0.18 ? QColor(Qt::black) : QColor(Qt::white);
+}

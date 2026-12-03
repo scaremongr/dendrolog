@@ -919,6 +919,53 @@ static void checkOpenPanels(const QDir& dir)
             view->setModel(doc->model.get());
             return view;
         });
+        // Метка спокойная (U-54): у метки нет насыщенной заливки цветом файла
+        // — фон строки с его примесью, а полоса у края — цвет файла.
+        for (const ThemeMode mode : {ThemeMode::Light, ThemeMode::Dark}) {
+            AppSettings::instance().setThemeMode(mode);
+            testdocs::pump(20);
+            std::unique_ptr<QWidget> w = shown([doc]() -> std::unique_ptr<QWidget> {
+                auto view = std::make_unique<LogListView>();
+                view->setModel(doc->model.get());
+                return view;
+            });
+            auto* view = static_cast<LogListView*>(w.get());
+            testdocs::waitFor([&] { return !view->hasPendingLayout(); }, 5000);
+            const QImage image = grabOf(*view->viewport());
+            const QPalette pal = view->viewport()->palette();
+            const char* name = mode == ThemeMode::Dark ? "dark" : "light";
+            int rows = 0, stripes = 0, calm = 0;
+            QStringList wrong;
+            for (int r = 0; r < doc->model->rowCount(); ++r) {
+                const QRect lr = view->fileLabelRect(r);
+                const QRect vr = view->visualRect(doc->model->index(r, 0));
+                if (lr.isEmpty() || vr.bottom() >= image.height())
+                    break;
+                ++rows;
+                const LogModel::LabeledFile* f = doc->model->labeledFile(doc->model->keyAt(r).file.get());
+                const QColor fc = AppTheme::fileColor(f ? f->colorOrdinal : -1, pal);
+                const QColor stripe = image.pixelColor(view->textLeft() - view->fileColumnWidth() + 1, vr.center().y());
+                const QColor label = image.pixelColor(lr.left() + 1, lr.center().y());
+                int saturated = 0;
+                for (int y = lr.top(); y <= lr.bottom(); ++y)
+                    for (int x = lr.left(); x <= lr.right(); ++x)
+                        saturated += image.pixel(x, y) == fc.rgb();
+                stripes += stripe.rgb() == fc.rgb();   // rgb(): у lighter() 16-битные доли
+                const bool ok = label.rgb() != fc.rgb()
+                             && label.rgb() == AppTheme::fileLabelBg(fc, pal.color(QPalette::Base)).rgb()
+                             && saturated * 3 < lr.width() * lr.height();
+                calm += ok;
+                if (!ok)
+                    wrong << QStringLiteral("row %1: label %2, file %3, %4 of %5 px in the file colour")
+                                 .arg(r).arg(label.name(), fc.name()).arg(saturated).arg(lr.width() * lr.height());
+            }
+            CHECK(rows >= 4 && stripes == rows,
+                  QStringLiteral("%1: file labels — stripes in the file colour (%2 of %3 rows)").arg(name).arg(stripes).arg(rows));
+            CHECK(rows >= 4 && calm == rows,
+                  QStringLiteral("%1: file labels — no saturated fill in the file colour (%2 of %3 rows) %4")
+                      .arg(name).arg(calm).arg(rows).arg(wrong.join(QLatin1String("; "))));
+        }
+        AppSettings::instance().setThemeMode(ThemeMode::System);
         // Номера строк — общая настройка: view следует ей и при смене темы.
         AppSettings::instance().setLineNumbers(true);
         checkRepaintsOnThemeChange("Log view, line numbers", [doc]() -> std::unique_ptr<QWidget> {

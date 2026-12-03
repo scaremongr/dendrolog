@@ -26,6 +26,14 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Changed
 
+- **The file label in a line is quiet** (U-54). In a tab of several files the
+  name of the line's file is no longer a solid block of the file's colour with
+  white text on every line: it is written in the file's colour on a light tint
+  of it, darkened (in the dark theme — lightened) just enough to read well —
+  at least 4.5:1 in both themes and on a selected line. The stripe at the left
+  edge keeps the full colour, so the file is still recognised at a glance; the
+  legend chips and the timeline are unchanged.
+
 - **The level buttons sit closer together** (U-57). Each button of the Log
   Levels toolbar is now exactly as wide as its dot and label, with the same
   small margin on both sides; the gap between one label and the next dot
