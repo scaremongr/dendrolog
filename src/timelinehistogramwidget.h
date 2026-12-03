@@ -8,6 +8,7 @@
 #include <QVector>
 #include <QWidget>
 
+#include "logfile.h"
 #include "timehistogram.h"
 
 #include <atomic>
@@ -23,6 +24,13 @@ enum class LogLevel;
 //
 // Плотная гистограмма распределения записей по времени в две дорожки:
 //   • верхняя — общая плотность логических записей (нейтральный серый);
+//     у слитой вкладки (U-45) столбик сложен из частей по файлам цветами
+//     легенды (AppTheme::fileColor, порядок легенды снизу вверх), файлы
+//     сверх maxFileParts() (число цветов файлов) — одной серой частью «прочие»; файл, скрытый
+//     фильтром по файлу, не рисуется (его строк нет среди видимых) и в
+//     части не входит. Режим меток файлов Hidden (легенды нет) — вид одного
+//     файла: цвета без легенды ничего не говорят. Цвета — при отрисовке
+//     (смена темы без пересчёта), расчёт — TimeHistogram по файлам;
 //   • нижняя — только Warn/Error/Fatal, стопкой цветами уровней.
 //     Отдельная дорожка, а не слой поверх общей: у ошибок пики обычно
 //     на порядки ниже общего фона и на общей шкале были бы невидимы.
@@ -67,6 +75,15 @@ public:
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
+    // Для тестов: пересборка ждёт таймера или идёт в воркере.
+    bool isRebuildPending() const;
+    // Строки плашки наведения для пиксельной колонки column графика (0 …
+    // ширина графика − 1): левый столбец (время, записи, уровни), затем
+    // правый — файлы колонки (U-45). Тот же текст, что рисует плашка.
+    QStringList hoverText(int column) const;
+    // Файлы — части столбика (U-45), в порядке частей; пусто — одна серия.
+    QStringList filePartLabels() const;
+
 signals:
     // Клик по гистограмме. preferErrors — клик пришёлся в дорожку ошибок:
     // получатель должен перейти к ближайшей записи Warn/Error/Fatal,
@@ -96,6 +113,14 @@ protected:
     void leaveEvent(QEvent* event) override;
 
 private:
+    // Файл — часть столбика (U-45): держит файл живым (сравнение указателей
+    // в воркере), метка и номер цвета — как у легенды на момент расчёта.
+    struct FilePart {
+        LogFilePtr file;
+        QString label;
+        int colorOrdinal = 0;
+    };
+
     // Геометрия дорожек для текущего размера виджета.
     struct Layout {
         QRect label1, plot1;   // подпись и график «все записи»
@@ -108,17 +133,11 @@ private:
     void scheduleRebuild();
     void rebuildHistogram();
 
-    // Результат биннинга: префикс-суммы корзин + границы шкалы (расчёт —
-    // TimeHistogram, ядро).
+    // Результат биннинга: префикс-суммы корзин + границы шкалы, части по
+    // файлам (расчёт — TimeHistogram::build, ядро; в воркере — по снапшоту,
+    // обрезанный отменой результат отбрасывается проверкой поколения).
     using HistogramData = TimeHistogram;
-    // Чистый расчёт по снапшоту — безопасен в воркере. filter*Ms — активный
-    // фильтр по времени (расширяет шкалу); cancel — кооперативная отмена
-    // (обрезанный результат отбрасывается проверкой поколения).
-    static HistogramData buildHistogram(const LogScanSnapshot& snap,
-                                        qint64 filterMinMs, qint64 filterMaxMs,
-                                        bool filterValid,
-                                        const std::atomic_bool* cancel);
-    void applyHistogram(HistogramData&& h);
+    void applyHistogram(HistogramData&& h, QVector<FilePart> parts);
     void startRebuildJob(qint64 filterMinMs, qint64 filterMaxMs, bool filterValid);
     // Обесценить полётный джоб (поколение++, cancel-флаг воркеру).
     void cancelRebuildJob();
@@ -129,6 +148,17 @@ private:
     {
         return prefix[b1] - prefix[b0];
     }
+
+    // Части для текущей модели: файлы легенды (≥ 2) без скрытых, не больше
+    // maxFileParts(); пусто — одна серия (один файл, режим меток Hidden).
+    QVector<FilePart> filePartsForModel() const;
+    static QVector<const LogFile*> partFiles(const QVector<FilePart>& parts);
+
+    struct InfoLine {
+        QColor  chip; // invalid — строка без чипа
+        QString text;
+    };
+    void hoverLines(int column, int plotW, QVector<InfoLine>* left, QVector<InfoLine>* right) const;
 
     // Цвет столбиков Warn/Error/Fatal с учётом светлой/тёмной палитры:
     // насыщенные logWarn/logError на светлом фоне не читаются в 1px-колонках,
@@ -160,11 +190,24 @@ private:
     std::shared_ptr<std::atomic_bool> m_rebuildCancel;
 
     static constexpr int kBins = 4096;
+    // Предел различаемых файлов — число цветов файлов (AppTheme): дальше
+    // цвета повторялись бы, и части соседних файлов не различить.
+    static int maxFileParts();
 
     // Префикс-суммы счётчиков по корзинам (размер kBins + 1): количество
     // в диапазоне корзин — разность двух элементов, последний элемент —
     // итог по всему диапазону (для подписей дорожек).
     QVector<quint32> m_totalPrefix, m_warnPrefix, m_errorPrefix, m_fatalPrefix;
+    // Части по файлам (U-45): m_filePrefix[k] — файл m_fileParts[k],
+    // m_otherPrefix — прочие; пусто — одна серия.
+    QVector<FilePart> m_fileParts;
+    QVector<QVector<quint32>> m_filePrefix;
+    QVector<quint32> m_otherPrefix;
+    // Режим меток файлов, по которому посчитаны части: смена Hidden ↔
+    // не Hidden — пересборка.
+    bool m_fileLabelsHidden = false;
+    // В плашке — не больше стольких файлов, остальные одной строкой.
+    static constexpr int kMaxTooltipFiles = 5;
     qint64 m_tMin = 0, m_tMax = 0;   // мс epoch; валидно при m_hasData
     bool   m_hasData = false;
 

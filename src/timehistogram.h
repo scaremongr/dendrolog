@@ -16,6 +16,15 @@
 // одно-файловая индексная — порядок файла), расширенные до активного фильтра
 // по времени.
 //
+// Части по файлам (U-45): у слитой вкладки столбик верхнего графика сложен
+// из частей по файлам. Вызывающий передаёт files — различаемые файлы в
+// порядке частей (порядок легенды, уже без скрытых и с пределом числа);
+// записи файла не из списка идут в otherPrefix. Пустой files — частей нет,
+// проход ровно прежний (одно-файловая вкладка ничего не платит). Файл строки
+// — указатель из метаданных снапшота (LogEntryMeta::sourceFile, на обоих
+// бэкендах без текста), сравнивается только адрес; поиск части — по смене
+// файла строки, линейно по ≤ десятку указателей.
+//
 // Арифметика: шкала прижата к supportedMinMs()…supportedMaxMs() (годы 0001 —
 // 9999 с запасом в двое суток на зону): метки классификатор вне них не даёт,
 // а время фильтра пользователь может задать любое (QDateTime — сотни
@@ -46,12 +55,20 @@ struct TimeHistogram {
     qint64 tMin = 0, tMax = 0; // границы шкалы (в пределах TimeBins::clampMs)
     bool   hasData = false;    // есть метки или действует фильтр по времени
 
+    // Части по файлам (U-45): filePrefix[k] — префикс-суммы записей файла
+    // files[k], otherPrefix — прочих файлов. Сумма частей корзины = её
+    // totalPrefix. Пусто, если files не передан.
+    QVector<const LogFile*>   files;
+    QVector<QVector<quint32>> filePrefix;
+    QVector<quint32>          otherPrefix;
+
     // Чистый расчёт по снапшоту — безопасен в воркере. filter*Ms — активный
     // фильтр по времени (расширяет шкалу); cancel — кооперативная отмена
     // (обрезанный результат отбрасывает вызывающий).
     static TimeHistogram build(const LogScanSnapshot& snap, int bins,
                                qint64 filterMinMs, qint64 filterMaxMs, bool filterValid,
-                               const std::atomic_bool* cancel = nullptr);
+                               const std::atomic_bool* cancel = nullptr,
+                               const QVector<const LogFile*>& files = {});
 };
 
 #endif // TIMEHISTOGRAM_H

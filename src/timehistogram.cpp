@@ -23,13 +23,20 @@ qint64 supportedMaxMs()
 
 TimeHistogram TimeHistogram::build(const LogScanSnapshot& snap, int bins,
                                    qint64 filterMinMs, qint64 filterMaxMs, bool filterValid,
-                                   const std::atomic_bool* cancel)
+                                   const std::atomic_bool* cancel,
+                                   const QVector<const LogFile*>& files)
 {
     TimeHistogram h;
     h.totalPrefix = QVector<quint32>(bins + 1, 0);
     h.warnPrefix  = QVector<quint32>(bins + 1, 0);
     h.errorPrefix = QVector<quint32>(bins + 1, 0);
     h.fatalPrefix = QVector<quint32>(bins + 1, 0);
+    const bool byFile = !files.isEmpty();
+    if (byFile) {
+        h.files = files;
+        h.filePrefix = QVector<QVector<quint32>>(files.size(), QVector<quint32>(bins + 1, 0));
+        h.otherPrefix = QVector<quint32>(bins + 1, 0);
+    }
 
     // Настоящие минимум и максимум меток (в порядке файла — тоже, S-13);
     // метка до 1970 года — отрицательный момент, а не «метки нет».
@@ -74,6 +81,9 @@ TimeHistogram TimeHistogram::build(const LogScanSnapshot& snap, int bins,
     int prevId = 0;
     const LogFile* prevFile = nullptr;
     bool firstRow = true;
+    // Часть файла строки (U-45): ищется заново только при смене файла.
+    const LogFile* partFile = nullptr;
+    quint32* partBins = byFile ? h.otherPrefix.data() : nullptr;
     snap.forEachMeta(0, [&](qint64 i, const LogEntryMeta& m) -> bool {
         if (i >= validEnd)
             return false;
@@ -98,6 +108,14 @@ TimeHistogram TimeHistogram::build(const LogScanSnapshot& snap, int bins,
             case LogLevel::Fatal: ++h.fatalPrefix[bin + 1]; break;
             default: break;
         }
+        if (byFile) {
+            if (m.sourceFile != partFile) {
+                partFile = m.sourceFile;
+                const int k = h.files.indexOf(partFile);
+                partBins = k >= 0 ? h.filePrefix[k].data() : h.otherPrefix.data();
+            }
+            ++partBins[bin + 1];
+        }
         return true;
     });
 
@@ -107,6 +125,13 @@ TimeHistogram TimeHistogram::build(const LogScanSnapshot& snap, int bins,
         h.warnPrefix[b]  += h.warnPrefix[b - 1];
         h.errorPrefix[b] += h.errorPrefix[b - 1];
         h.fatalPrefix[b] += h.fatalPrefix[b - 1];
+    }
+    if (byFile) {
+        for (QVector<quint32>& part : h.filePrefix)
+            for (int b = 1; b <= bins; ++b)
+                part[b] += part[b - 1];
+        for (int b = 1; b <= bins; ++b)
+            h.otherPrefix[b] += h.otherPrefix[b - 1];
     }
     return h;
 }

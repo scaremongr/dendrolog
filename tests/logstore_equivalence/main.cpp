@@ -1065,6 +1065,30 @@ static QVector<quint32> bruteBins(const LogScanSnapshot& snap, qint64 tMin, qint
     return out;
 }
 
+// Корзины по файлам (U-45) перебором: part — номер файла в files, -1 —
+// «прочие» (файл не из списка).
+static QVector<quint32> bruteFileBins(const LogScanSnapshot& snap, qint64 tMin, qint64 tMax,
+                                      int bins, const QVector<const LogFile*>& files, int part)
+{
+    QVector<quint32> out(bins, 0);
+    const qint64 span = qMax<qint64>(1, tMax - tMin);
+    int prevId = 0;
+    const LogFile* prevFile = nullptr;
+    for (qint64 row = 0; row < snap.rowCount(); ++row) {
+        const LogEntryMeta m = snap.metaAt(row);
+        const bool continuation = row > 0 && m.logicalEntryId == prevId && m.sourceFile == prevFile;
+        prevId = m.logicalEntryId;
+        prevFile = m.sourceFile;
+        if (continuation || !hasTimestampMs(m.timestampMs))
+            continue;
+        if (files.indexOf(m.sourceFile) != part)
+            continue;
+        const qint64 ts = qBound(tMin, m.timestampMs, tMax);
+        ++out[int(qMin<qint64>(bins - 1, (ts - tMin) * bins / span))];
+    }
+    return out;
+}
+
 static QVector<quint32> binsOf(const QVector<quint32>& prefix)
 {
     QVector<quint32> out;
@@ -1113,6 +1137,55 @@ static void checkTimeRangeAgainstScan(const QString& what, const LogModel& m)
                  tag + QStringLiteral(": корзины таймлайна"));
         CHECK_EQ(describe(binsOf(h.errorPrefix)), describe(bruteBins(snap, want.lo, want.hi, kTestBins, true)),
                  tag + QStringLiteral(": корзины ошибок"));
+
+        // Части по файлам (U-45): файлы вкладки в порядке первой встречи (все
+        // строки, скрытые фильтром тоже), затем только первый — остальные
+        // «прочие». Каждая часть — перебор; сумма частей корзины — её итог;
+        // файл, скрытый фильтром по файлу, ничего не даёт.
+        QVector<const LogFile*> allFiles;
+        {
+            const LogScanSnapshot all = m.scanSnapshot(false);
+            for (qint64 row = 0; row < all.rowCount(); ++row) {
+                const LogFile* f = all.metaAt(row).sourceFile;
+                if (!allFiles.contains(f))
+                    allFiles << f;
+            }
+        }
+        const QVector<QVector<const LogFile*>> fileLists = { allFiles, allFiles.mid(0, 1) };
+        for (const QVector<const LogFile*>& files : fileLists) {
+            const QString ftag = tag + QStringLiteral(": по файлам (%1 из %2)").arg(files.size()).arg(allFiles.size());
+            const TimeHistogram fh = TimeHistogram::build(snap, kTestBins, 0, 0, false, nullptr, files);
+            CHECK(fh.totalPrefix == h.totalPrefix && fh.errorPrefix == h.errorPrefix,
+                  ftag + QStringLiteral(": части меняют итог"));
+            CHECK(fh.files == files && fh.filePrefix.size() == files.size()
+                      && fh.otherPrefix.size() == kTestBins + 1,
+                  ftag + QStringLiteral(": набор частей"));
+            if (fh.filePrefix.size() != files.size() || fh.otherPrefix.size() != kTestBins + 1)
+                continue;
+            for (int k = 0; k < files.size(); ++k) {
+                CHECK_EQ(describe(binsOf(fh.filePrefix[k])),
+                         describe(bruteFileBins(snap, want.lo, want.hi, kTestBins, files, k)),
+                         ftag + QStringLiteral(": файл %1").arg(k));
+                if (files[k] && m.hiddenFiles().contains(files[k]->filePath))
+                    CHECK(fh.filePrefix[k].last() == 0, ftag + QStringLiteral(": скрытый файл %1 в таймлайне").arg(k));
+            }
+            CHECK_EQ(describe(binsOf(fh.otherPrefix)),
+                     describe(bruteFileBins(snap, want.lo, want.hi, kTestBins, files, -1)),
+                     ftag + QStringLiteral(": прочие файлы"));
+            bool sums = true;
+            for (int b = 0; b <= kTestBins && sums; ++b) {
+                quint32 sum = fh.otherPrefix[b];
+                for (const QVector<quint32>& part : fh.filePrefix)
+                    sum += part[b];
+                sums = sum == fh.totalPrefix[b];
+            }
+            CHECK(sums, ftag + QStringLiteral(": сумма частей корзины не равна итогу"));
+        }
+        {
+            const TimeHistogram plain = TimeHistogram::build(snap, kTestBins, 0, 0, false);
+            CHECK(plain.files.isEmpty() && plain.filePrefix.isEmpty() && plain.otherPrefix.isEmpty(),
+                  tag + QStringLiteral(": без списка файлов частей нет"));
+        }
 
         // Фильтр времени вне годов 0001–9999 (его задаёт пользователь, QDateTime
         // — сотни миллионов лет): шкала прижата к поддерживаемым годам, ни

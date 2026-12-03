@@ -7,6 +7,13 @@ All notable changes to DendroLog are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **The timeline shows which file made a burst.** In a tab of several
+  files each bar of the upper timeline lane is stacked from parts per file
+  in the colours and order of the file legend; files beyond the legend's ten
+  colours share one grey part. A file hidden from the legend is not drawn,
+  and the hover box lists the files of the column with their entries. The
+  errors lane, bar heights and the scale are as before; a single-file tab
+  and the Hidden file label mode look as before.
 - **Right-click a column to show or hide the columns.** Right-clicking the
   margin, the line numbers, the time delta or the file label column opens a
   menu of these columns instead of the line's menu: **File Labels** (Name /

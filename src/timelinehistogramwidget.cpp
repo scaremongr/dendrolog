@@ -1,5 +1,7 @@
 #include "timelinehistogramwidget.h"
 #include "apptheme.h"
+#include "appsettings.h"
+#include "filelabels.h"
 #include "logmodel.h"
 #include "logscan.h"
 
@@ -10,10 +12,12 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygon>
+#include <QSet>
 #include <QTimer>
 #include <QWheelEvent>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -70,6 +74,16 @@ TimelineHistogramWidget::TimelineHistogramWidget(QWidget* parent)
     m_errorPrefix.resize(kBins + 1);
     m_fatalPrefix.resize(kBins + 1);
 
+    // Режим меток Hidden (U-45): легенды нет — и частей по файлам нет.
+    m_fileLabelsHidden = AppSettings::instance().fileLabelMode() == FileLabelMode::Hidden;
+    connect(&AppSettings::instance(), &AppSettings::settingsChanged, this, [this]() {
+        const bool hidden = AppSettings::instance().fileLabelMode() == FileLabelMode::Hidden;
+        if (hidden == m_fileLabelsHidden)
+            return;
+        m_fileLabelsHidden = hidden;
+        scheduleRebuild();
+    });
+
     m_rebuildTimer = new QTimer(this);
     m_rebuildTimer->setSingleShot(true);
     m_rebuildTimer->setInterval(200);
@@ -119,6 +133,9 @@ void TimelineHistogramWidget::setModel(LogModel* model)
                 this, &TimelineHistogramWidget::scheduleRebuild);
         connect(m_model, &QAbstractItemModel::modelReset,
                 this, &TimelineHistogramWidget::scheduleRebuild);
+        // Набор файлов, их метки и цвета (U-45).
+        connect(m_model, &LogModel::fileSetChanged,
+                this, &TimelineHistogramWidget::scheduleRebuild);
         // Страховка: вкладка может быть закрыта без setModel(nullptr).
         connect(m_model, &QObject::destroyed, this, [this]() {
             m_model = nullptr;
@@ -156,6 +173,53 @@ void TimelineHistogramWidget::scheduleRebuild()
     m_rebuildTimer->start();
 }
 
+bool TimelineHistogramWidget::isRebuildPending() const
+{
+    return m_rebuildTimer->isActive() || m_rebuildJobActive;
+}
+
+int TimelineHistogramWidget::maxFileParts()
+{
+    return AppTheme::fileColorCount();
+}
+
+QVector<TimelineHistogramWidget::FilePart> TimelineHistogramWidget::filePartsForModel() const
+{
+    QVector<FilePart> parts;
+    if (!m_model || m_fileLabelsHidden)
+        return parts;
+    // Как у легенды (FileLegend::shouldShow): частей нет у одного файла.
+    const QVector<LogModel::LabeledFile>& files = m_model->labeledFiles();
+    if (files.size() < 2)
+        return parts;
+    const QSet<QString>& hidden = m_model->hiddenFiles();
+    for (const LogModel::LabeledFile& f : files) {
+        if (!f.file || hidden.contains(f.file->filePath))
+            continue;
+        if (parts.size() == maxFileParts())
+            break; // остальные — «прочие»
+        parts.append({ f.file, f.label, f.colorOrdinal });
+    }
+    return parts;
+}
+
+QVector<const LogFile*> TimelineHistogramWidget::partFiles(const QVector<FilePart>& parts)
+{
+    QVector<const LogFile*> files;
+    files.reserve(parts.size());
+    for (const FilePart& p : parts)
+        files.append(p.file.get());
+    return files;
+}
+
+QStringList TimelineHistogramWidget::filePartLabels() const
+{
+    QStringList labels;
+    for (const FilePart& p : m_fileParts)
+        labels << p.label;
+    return labels;
+}
+
 void TimelineHistogramWidget::rebuildHistogram()
 {
     // Диапазон активного фильтра по времени читается на GUI-потоке и
@@ -176,10 +240,11 @@ void TimelineHistogramWidget::rebuildHistogram()
     if (rows <= kAsyncRebuildThresholdRows) {
         // Малые логи: синхронно, поведение прежнее.
         cancelRebuildJob();
-        applyHistogram(buildHistogram(
-            m_model ? m_model->scanSnapshot(/*filteredOnly=*/true)
-                    : LogScanSnapshot(),
-            fMin, fMax, fValid, nullptr));
+        QVector<FilePart> parts = filePartsForModel();
+        TimeHistogram h = TimeHistogram::build(
+            m_model ? m_model->scanSnapshot(/*filteredOnly=*/true) : LogScanSnapshot(),
+            kBins, fMin, fMax, fValid, nullptr, partFiles(parts));
+        applyHistogram(std::move(h), std::move(parts));
         return;
     }
 
@@ -210,19 +275,23 @@ void TimelineHistogramWidget::startRebuildJob(qint64 filterMinMs,
 
     // Снапшот дёшев (COW-копии векторов) и держит данные живыми сам.
     const LogScanSnapshot snap = m_model->scanSnapshot(/*filteredOnly=*/true);
+    // Части по файлам (U-45): файлы живы, пока их держит parts (лямбда
+    // ниже); воркер сравнивает только адреса.
+    const QVector<FilePart> parts = filePartsForModel();
+    const QVector<const LogFile*> files = partFiles(parts);
 
     if (!m_hasData)
         m_cacheDirty = true; // показать «Building timeline…» вместо «No entries»
 
     auto* watcher = new QFutureWatcher<HistogramData>(this);
     connect(watcher, &QFutureWatcher<HistogramData>::finished, this,
-            [this, watcher, generation]() {
+            [this, watcher, generation, parts]() {
                 watcher->deleteLater();
                 if (generation != m_rebuildGeneration)
                     return; // смена вкладки/новый джоб — результат устарел
                 m_rebuildJobActive = false;
                 m_rebuildCancel.reset();
-                applyHistogram(watcher->result());
+                applyHistogram(watcher->result(), parts);
                 update();
                 if (m_rebuildAgain) {
                     m_rebuildAgain = false;
@@ -230,9 +299,9 @@ void TimelineHistogramWidget::startRebuildJob(qint64 filterMinMs,
                 }
             });
     watcher->setFuture(QtConcurrent::run(
-        [snap, filterMinMs, filterMaxMs, filterValid, cancel]() {
-            return buildHistogram(snap, filterMinMs, filterMaxMs, filterValid,
-                                  cancel.get());
+        [snap, filterMinMs, filterMaxMs, filterValid, cancel, files]() {
+            return TimeHistogram::build(snap, kBins, filterMinMs, filterMaxMs, filterValid,
+                                        cancel.get(), files);
         }));
 }
 
@@ -247,8 +316,18 @@ void TimelineHistogramWidget::cancelRebuildJob()
     }
 }
 
-void TimelineHistogramWidget::applyHistogram(HistogramData&& h)
+void TimelineHistogramWidget::applyHistogram(HistogramData&& h, QVector<FilePart> parts)
 {
+    // Части — только если расчёт их дал (пустой снапшот, отмена).
+    if (h.filePrefix.size() == parts.size() && !parts.isEmpty()) {
+        m_fileParts = std::move(parts);
+        m_filePrefix = std::move(h.filePrefix);
+        m_otherPrefix = std::move(h.otherPrefix);
+    } else {
+        m_fileParts.clear();
+        m_filePrefix.clear();
+        m_otherPrefix.clear();
+    }
     m_totalPrefix = std::move(h.totalPrefix);
     m_warnPrefix  = std::move(h.warnPrefix);
     m_errorPrefix = std::move(h.errorPrefix);
@@ -257,13 +336,6 @@ void TimelineHistogramWidget::applyHistogram(HistogramData&& h)
     m_tMax = h.tMax;
     m_hasData = h.hasData;
     m_cacheDirty = true;
-}
-
-TimelineHistogramWidget::HistogramData TimelineHistogramWidget::buildHistogram(
-    const LogScanSnapshot& snap, qint64 filterMinMs, qint64 filterMaxMs,
-    bool filterValid, const std::atomic_bool* cancel)
-{
-    return TimeHistogram::build(snap, kBins, filterMinMs, filterMaxMs, filterValid, cancel);
 }
 
 QColor TimelineHistogramWidget::levelBarColor(LogLevel level) const
@@ -372,6 +444,13 @@ void TimelineHistogramWidget::renderCache()
     const QColor errorColor = levelBarColor(LogLevel::Error);
     const QColor fatalColor = levelBarColor(LogLevel::Fatal);
 
+    // Части по файлам (U-45): цвета легенды, порядок легенды снизу вверх,
+    // «прочие» — сверху прежним нейтральным цветом.
+    QVector<QColor> partColors;
+    for (const FilePart& part : std::as_const(m_fileParts))
+        partColors.append(AppTheme::fileColor(part.colorOrdinal, palette()));
+    const bool byFile = !partColors.isEmpty();
+
     for (int x = 0; x < l.plotW; ++x) {
         int b0, b1;
         columnBins(x, l.plotW, b0, b1);
@@ -382,7 +461,26 @@ void TimelineHistogramWidget::renderCache()
             if (c > 0) {
                 // Ненулевые колонки — минимум 1px: одиночная запись должна быть видна.
                 const int h = qMax(1, qRound(qreal(c) / max1 * (l.plot1.height() - 1)));
-                p.fillRect(px, l.plot1.bottom() - h, 1, h, totalColor);
+                if (!byFile) {
+                    p.fillRect(px, l.plot1.bottom() - h, 1, h, totalColor);
+                } else {
+                    // Высота столбика — прежняя (итог корзин); части делят её
+                    // по накопленной доле, без зазоров и перекрытий.
+                    quint64 cum = 0;
+                    int y0 = 0;
+                    const auto part = [&](quint32 n, const QColor& color) {
+                        if (n == 0)
+                            return;
+                        cum += n;
+                        const int y1 = int((cum * quint64(h) + c / 2) / c);
+                        if (y1 > y0)
+                            p.fillRect(px, l.plot1.bottom() - y1, 1, y1 - y0, color);
+                        y0 = y1;
+                    };
+                    for (int k = 0; k < partColors.size(); ++k)
+                        part(rangeCount(m_filePrefix[k], b0, b1), partColors[k]);
+                    part(rangeCount(m_otherPrefix, b0, b1), totalColor);
+                }
             }
         }
         if (max2 > 0) {
@@ -520,21 +618,11 @@ void TimelineHistogramWidget::paintAxis(QPainter& p, const Layout& l) const
     }
 }
 
-void TimelineHistogramWidget::paintHoverOverlay(QPainter& p, const Layout& l) const
+void TimelineHistogramWidget::hoverLines(int col, int plotW, QVector<InfoLine>* left,
+                                         QVector<InfoLine>* right) const
 {
-    const int hx = m_hoverPos.x();
-    if (hx < l.plotX || hx >= l.plotX + l.plotW || m_hoverPos.y() < 0)
-        return;
-
-    // Перекрестие через обе дорожки до оси.
-    QColor cross = palette().color(QPalette::Text);
-    cross.setAlpha(80);
-    p.setPen(cross);
-    p.drawLine(hx, l.plot1.top(), hx, l.axis.top() + 3);
-
-    const int col = hx - l.plotX;
     int b0, b1;
-    columnBins(col, l.plotW, b0, b1);
+    columnBins(col, plotW, b0, b1);
     const quint32 total = rangeCount(m_totalPrefix, b0, b1);
     const quint32 warn  = rangeCount(m_warnPrefix, b0, b1);
     const quint32 error = rangeCount(m_errorPrefix, b0, b1);
@@ -542,8 +630,8 @@ void TimelineHistogramWidget::paintHoverOverlay(QPainter& p, const Layout& l) co
 
     // Временной интервал колонки.
     const qint64 span = qMax<qint64>(1, m_tMax - m_tMin);
-    const qint64 t0 = m_tMin + qint64(col) * span / l.plotW;
-    const qint64 t1 = m_tMin + qint64(col + 1) * span / l.plotW;
+    const qint64 t0 = m_tMin + qint64(col) * span / plotW;
+    const qint64 t1 = m_tMin + qint64(col + 1) * span / plotW;
     const QDateTime from = QDateTime::fromMSecsSinceEpoch(t0);
     const QDateTime to   = QDateTime::fromMSecsSinceEpoch(t1);
     const qint64 colSpan = qMax<qint64>(1, t1 - t0);
@@ -556,31 +644,108 @@ void TimelineHistogramWidget::paintHoverOverlay(QPainter& p, const Layout& l) co
                                                : QStringLiteral("dd.MM.yyyy ") + timeFmt);
 
     const QLocale loc;
-    struct InfoLine {
-        QColor  chip; // invalid — строка без чипа
-        QString text;
-    };
-    QVector<InfoLine> lines;
-    lines.append({ QColor(), timeText });
-    lines.append({ QColor(), tr("Records: %1").arg(loc.toString(qlonglong(total))) });
+    left->append({ QColor(), timeText });
+    left->append({ QColor(), tr("Records: %1").arg(loc.toString(qlonglong(total))) });
     if (warn > 0)
-        lines.append({ levelBarColor(LogLevel::Warn),
+        left->append({ levelBarColor(LogLevel::Warn),
                        tr("Warn: %1").arg(loc.toString(qlonglong(warn))) });
     if (error > 0)
-        lines.append({ levelBarColor(LogLevel::Error),
+        left->append({ levelBarColor(LogLevel::Error),
                        tr("Error: %1").arg(loc.toString(qlonglong(error))) });
     if (fatal > 0)
-        lines.append({ levelBarColor(LogLevel::Fatal),
+        left->append({ levelBarColor(LogLevel::Fatal),
                        tr("Fatal: %1").arg(loc.toString(qlonglong(fatal))) });
 
+    // Файлы колонки (U-45) — в порядке легенды; больше kMaxTooltipFiles —
+    // самые частые (kMaxTooltipFiles − 1), остальные одной строкой с «прочими».
+    if (m_fileParts.isEmpty() || total == 0)
+        return;
+    struct FileCount {
+        int part;
+        quint32 n;
+    };
+    QVector<FileCount> counts;
+    for (int k = 0; k < m_fileParts.size(); ++k) {
+        const quint32 n = rangeCount(m_filePrefix[k], b0, b1);
+        if (n > 0)
+            counts.append({ k, n });
+    }
+    quint32 other = rangeCount(m_otherPrefix, b0, b1);
+    const int room = kMaxTooltipFiles - (other > 0 ? 1 : 0);
+    if (counts.size() > room) {
+        const int keep = kMaxTooltipFiles - 1;
+        QVector<FileCount> byCount = counts;
+        std::stable_sort(byCount.begin(), byCount.end(),
+                         [](const FileCount& a, const FileCount& b) { return a.n > b.n; });
+        QVector<int> kept;
+        for (int i = 0; i < keep; ++i)
+            kept.append(byCount[i].part);
+        QVector<FileCount> shown;
+        for (const FileCount& fc : std::as_const(counts)) {
+            if (kept.contains(fc.part)) {
+                shown.append(fc);
+            } else {
+                other += fc.n;
+            }
+        }
+        counts = shown;
+    }
+    for (const FileCount& fc : std::as_const(counts))
+        right->append({ AppTheme::fileColor(m_fileParts[fc.part].colorOrdinal, palette()),
+                        tr("%1: %2").arg(m_fileParts[fc.part].label,
+                                         loc.toString(qlonglong(fc.n))) });
+    if (other > 0) {
+        QColor otherColor = AppTheme::instance().logDebug;
+        otherColor.setAlpha(180);
+        right->append({ otherColor, tr("Other files: %1").arg(loc.toString(qlonglong(other))) });
+    }
+}
+
+QStringList TimelineHistogramWidget::hoverText(int column) const
+{
+    QStringList out;
+    if (!m_hasData)
+        return out;
+    const Layout l = layoutForSize(size());
+    QVector<InfoLine> left, right;
+    hoverLines(qBound(0, column, l.plotW - 1), l.plotW, &left, &right);
+    for (const InfoLine& ln : std::as_const(left))
+        out << ln.text;
+    for (const InfoLine& ln : std::as_const(right))
+        out << ln.text;
+    return out;
+}
+
+void TimelineHistogramWidget::paintHoverOverlay(QPainter& p, const Layout& l) const
+{
+    const int hx = m_hoverPos.x();
+    if (hx < l.plotX || hx >= l.plotX + l.plotW || m_hoverPos.y() < 0)
+        return;
+
+    // Перекрестие через обе дорожки до оси.
+    QColor cross = palette().color(QPalette::Text);
+    cross.setAlpha(80);
+    p.setPen(cross);
+    p.drawLine(hx, l.plot1.top(), hx, l.axis.top() + 3);
+
+    // Два столбца: время, записи и уровни слева, файлы колонки справа
+    // (U-45) — в высоту дока помещается и у слитой вкладки.
+    QVector<InfoLine> left, right;
+    hoverLines(hx - l.plotX, l.plotW, &left, &right);
+
     const QFontMetrics fm = fontMetrics();
-    const int chip = 8, pad = 6;
+    const int chip = 8, pad = 6, columnGap = 14;
     const int lineH = fm.height();
-    int boxW = 0;
-    for (const InfoLine& ln : lines)
-        boxW = qMax(boxW, (ln.chip.isValid() ? chip + 4 : 0) + fm.horizontalAdvance(ln.text));
-    boxW += pad * 2;
-    const int boxH = pad * 2 + lineH * lines.size();
+    const auto columnWidth = [&](const QVector<InfoLine>& lines) {
+        int w = 0;
+        for (const InfoLine& ln : lines)
+            w = qMax(w, (ln.chip.isValid() ? chip + 4 : 0) + fm.horizontalAdvance(ln.text));
+        return w;
+    };
+    const int leftW = columnWidth(left);
+    const int rightW = columnWidth(right);
+    const int boxW = pad * 2 + leftW + (right.isEmpty() ? 0 : columnGap + rightW);
+    const int boxH = pad * 2 + lineH * qMax(left.size(), right.size());
 
     int bx = hx + 10;
     if (bx + boxW > width() - 2)
@@ -597,17 +762,21 @@ void TimelineHistogramWidget::paintHoverOverlay(QPainter& p, const Layout& l) co
     p.setRenderHint(QPainter::Antialiasing, false);
     p.setBrush(Qt::NoBrush);
 
-    int ty = by + pad;
-    for (const InfoLine& ln : lines) {
-        int tx = bx + pad;
-        if (ln.chip.isValid()) {
-            p.fillRect(QRect(tx, ty + (lineH - chip) / 2, chip, chip), ln.chip);
-            tx += chip + 4;
+    const auto drawColumn = [&](const QVector<InfoLine>& lines, int x0) {
+        int ty = by + pad;
+        for (const InfoLine& ln : lines) {
+            int tx = x0;
+            if (ln.chip.isValid()) {
+                p.fillRect(QRect(tx, ty + (lineH - chip) / 2, chip, chip), ln.chip);
+                tx += chip + 4;
+            }
+            p.setPen(palette().color(QPalette::ToolTipText));
+            p.drawText(tx, ty + fm.ascent(), ln.text);
+            ty += lineH;
         }
-        p.setPen(palette().color(QPalette::ToolTipText));
-        p.drawText(tx, ty + fm.ascent(), ln.text);
-        ty += lineH;
-    }
+    };
+    drawColumn(left, bx + pad);
+    drawColumn(right, bx + pad + leftW + columnGap);
 }
 
 void TimelineHistogramWidget::drawInfoBox(QPainter& p, const Layout& l,

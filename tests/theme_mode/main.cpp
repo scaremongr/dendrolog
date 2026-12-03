@@ -19,7 +19,10 @@
 //   • открытые панели (Text Filters, Search, Row Highlighters, Entry Details,
 //     Statistics, сканер каталога, стартовый экран, чипы тулбара Filters и
 //     надпись «все строки скрыты» — U-46) после смены темы выглядят так же, как
-//     созданные сразу в новой теме, — сравнением картинок.
+//     созданные сразу в новой теме, — сравнением картинок;
+//   • таймлайн слитой вкладки (U-45): столбики в цветах файлов легенды,
+//     скрытый фильтром файл и режим меток Hidden — без его цвета, подсказка
+//     колонки называет файлы, после смены темы — как созданный в новой.
 // ============================================================================
 
 #include "LogListView.h"
@@ -44,6 +47,7 @@
 #include "patternspanel.h"
 #include "logviewwidget.h"
 #include "statisticspanel.h"
+#include "timelinehistogramwidget.h"
 #include "welcomewidget.h"
 #include "scrollbarmarks.h"
 #include "scrollbarmarksoverlay.h"
@@ -1038,6 +1042,134 @@ static void checkNotFoundColour()
     CHECK(onDark == CardFrame::mixedColor(error, QColor(0x1e, 0x1e, 0x1e), 0.72), "dark value unchanged");
 }
 
+// ---------------------------------------------------------------------------
+// Таймлайн слитой вкладки (U-45): верхний график — части по файлам цветами
+// легенды (AppTheme::fileColor), у одного файла и в режиме меток Hidden —
+// одна серия; файл, скрытый фильтром по файлу, не рисуется; плашка колонки
+// называет файлы; после смены темы — как созданный в новой.
+// ---------------------------------------------------------------------------
+static int pixelsOfColor(const QImage& image, const QColor& color)
+{
+    const QRgb want = color.rgb();
+    int n = 0;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            n += image.pixel(x, y) == want ? 1 : 0;
+    return n;
+}
+
+static void checkTimelineFileColors(const QDir& dir)
+{
+    ColorSchemeController controller;
+    AppSettings& s = AppSettings::instance();
+    s.setThemeMode(ThemeMode::Light);
+    testdocs::pump(20);
+
+    QByteArray alpha, beta;
+    for (int i = 0; i < 40; ++i) {
+        alpha += "2026-03-05 10:" + QByteArray::number(10 + i) + ":00.000 [w] INFO - alpha "
+               + QByteArray::number(i) + '\n';
+        beta += "2026-03-05 10:" + QByteArray::number(10 + i) + ":30.000 [w] "
+              + (i % 5 == 0 ? "ERROR" : "INFO") + " - beta " + QByteArray::number(i) + '\n';
+    }
+    const QString alphaPath = testdocs::writeFile(dir, QStringLiteral("timeline-alpha.log"), alpha);
+    const QString betaPath = testdocs::writeFile(dir, QStringLiteral("timeline-beta.log"), beta);
+    LogViewWidget tab;
+    tab.addLogFile(alphaPath);
+    tab.addLogFile(betaPath);
+    testdocs::waitFor([&tab] { return !tab.isLoading() && tab.model()->rowCount() == 80; });
+    LogModel* model = tab.model();
+    const QVector<LogModel::LabeledFile> files = model->labeledFiles();
+    CHECK(files.size() == 2, QStringLiteral("timeline: merged tab has %1 labeled files").arg(files.size()));
+    if (files.size() != 2)
+        return;
+
+    TimelineHistogramWidget timeline;
+    timeline.setAttribute(Qt::WA_ShowWithoutActivating);
+    timeline.resize(520, 160);
+    timeline.move(300, 300);
+    timeline.show();
+    timeline.setModel(model);
+    const auto settled = [&]() {
+        testdocs::waitFor([&] { return !model->isFiltering() && !timeline.isRebuildPending(); });
+        testdocs::pump(20);
+    };
+    settled();
+
+    const auto colorOf = [&](int i) { return AppTheme::fileColor(files[i].colorOrdinal, timeline.palette()); };
+    CHECK(colorOf(0).rgb() != colorOf(1).rgb(), QStringLiteral("timeline: the two files share a colour"));
+    {
+        const QImage image = grabOf(timeline);
+        CHECK(timeline.filePartLabels() == QStringList({ files[0].label, files[1].label }),
+              QStringLiteral("timeline: parts %1, expected the legend order %2, %3")
+                  .arg(timeline.filePartLabels().join(QLatin1Char(',')), files[0].label, files[1].label));
+        CHECK(pixelsOfColor(image, colorOf(0)) > 0 && pixelsOfColor(image, colorOf(1)) > 0,
+              QStringLiteral("timeline: bars are not drawn in the file colours (%1, %2 px)")
+                  .arg(pixelsOfColor(image, colorOf(0))).arg(pixelsOfColor(image, colorOf(1))));
+    }
+
+    // Плашка колонки: файлы и их числа; сумма — «Records».
+    {
+        bool named[2] = { false, false };
+        for (int col = 0; col < 520; ++col) {
+            const QStringList lines = timeline.hoverText(col);
+            for (int i = 0; i < 2; ++i)
+                named[i] = named[i] || lines.contains(files[i].label + QStringLiteral(": 1"));
+        }
+        CHECK(named[0] && named[1], QStringLiteral("timeline: column hovers do not name the files with their counts (%1, %2)")
+                                        .arg(named[0]).arg(named[1]));
+    }
+
+    // Файл скрыт фильтром по файлу: его цвета нет, часть одна.
+    model->setHiddenFiles({ files[1].file->filePath });
+    settled();
+    {
+        const QImage image = grabOf(timeline);
+        CHECK(timeline.filePartLabels() == QStringList({ files[0].label }),
+              QStringLiteral("timeline: with a hidden file parts are %1").arg(timeline.filePartLabels().join(QLatin1Char(','))));
+        CHECK(pixelsOfColor(image, colorOf(1)) == 0 && pixelsOfColor(image, colorOf(0)) > 0,
+              QStringLiteral("timeline: the hidden file is drawn (%1 px)").arg(pixelsOfColor(image, colorOf(1))));
+    }
+    model->setHiddenFiles({});
+    settled();
+
+    // Смена темы: таймлайн слитой вкладки — как созданный в новой.
+    checkRepaintsOnThemeChange("Timeline, merged tab", [model]() -> std::unique_ptr<QWidget> {
+        auto w = std::make_unique<TimelineHistogramWidget>();
+        w->setModel(model);
+        return w;
+    });
+    s.setThemeMode(ThemeMode::Light);
+    testdocs::pump(40);
+
+    // Режим меток Hidden: легенды нет — одна серия.
+    const FileLabelMode mode = s.fileLabelMode();
+    s.setFileLabelMode(FileLabelMode::Hidden);
+    settled();
+    {
+        const QImage image = grabOf(timeline);
+        CHECK(timeline.filePartLabels().isEmpty()
+                  && pixelsOfColor(image, colorOf(0)) == 0 && pixelsOfColor(image, colorOf(1)) == 0,
+              QStringLiteral("timeline: file colours in the Hidden label mode"));
+    }
+    s.setFileLabelMode(mode);
+    settled();
+    CHECK(timeline.filePartLabels().size() == 2, QStringLiteral("timeline: parts after leaving the Hidden mode"));
+
+    // Вкладка из одного файла — вид прежний, одна серия.
+    {
+        LogViewWidget single;
+        single.addLogFile(alphaPath);
+        testdocs::waitFor([&single] { return !single.isLoading() && single.model()->rowCount() == 40; });
+        timeline.setModel(single.model());
+        testdocs::waitFor([&] { return !timeline.isRebuildPending(); });
+        testdocs::pump(20);
+        CHECK(timeline.filePartLabels().isEmpty(), QStringLiteral("timeline: a single-file tab has parts"));
+        timeline.setModel(nullptr);
+    }
+    s.setThemeMode(ThemeMode::System);
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1062,6 +1194,7 @@ int main(int argc, char** argv)
     checkOpenView(QDir(temporary.path()));
     checkOpenPanels(QDir(temporary.path()));
     checkScrollbarMarks(QDir(temporary.path()));
+    checkTimelineFileColors(QDir(temporary.path()));
     checkMutedLabelInSplitter();
 
     QFile::remove(AppSettings::iniFilePath());
