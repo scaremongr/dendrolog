@@ -506,6 +506,9 @@ private:
     void setupStatusBar();
     void setupTimeFilterDockContents(); // New method to set up the new dock
     void setupTextFilterDockContents();
+    // Переключатель дока — в подменю View → Panels (U-43): перед `before`,
+    // без него — к остальным переключателям, над Reset Panel Layout.
+    void addPanelToggle(QAction* toggle, const QString& shortcutId, QAction* before = nullptr);
     void setupRowMarkerDock();          // Док Row Highlighters
     void setupTimelineDock();           // Док Timeline (гистограмма по времени)
     void setupSearchDock();             // Док Search: запрос + результаты

@@ -83,7 +83,9 @@
 - **Quick find** — whole word, regular expression and recent searches right
   in the toolbar box; **All** lists every match in the Search panel.
 - **Go to line or time** — `Ctrl+G` jumps to a line number of the file or to a
-  moment; with filters on it lands on the nearest shown line.
+  moment; with filters on it lands on the nearest shown line. The **Go** menu
+  gathers every jump: line or time, new lines, back / forward, errors,
+  warnings and bookmarks.
 - **Next / previous error** — `F8` / `Shift+F8` step through Error and Fatal
   lines, `F7` / `Shift+F7` through warnings, without freezing the window on a huge log.
 - **Time delta** — `View → Time Delta` shows the time from the previous shown

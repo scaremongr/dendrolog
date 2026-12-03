@@ -37,6 +37,14 @@ All notable changes to DendroLog are documented here. The format follows
   with…**, **Copy Value** and **Edit This Field in the Schema…**.
 
 ### Changed
+- **The View menu is short.** It keeps only how the log is shown —
+  word wrap, wrapping the current line, file labels, line numbers, ANSI
+  colours, time delta, Follow tail — and the font size. The panels moved to
+  the **View → Panels** submenu, together with **Reset Panel Layout**; every
+  jump — Go to Line / Time, Go to New Lines, Navigate Back / Forward, next and
+  previous error, warning and bookmark, Add / Remove Bookmark, Set / Clear Time
+  Zero — to the new **Go** menu; **Show in Full Log** to **Filters**;
+  **Apply Schema to All Tabs** to **Tools**. Names and shortcuts are the same.
 - **The schema editor is graphical again.** `Tools → Field Schemas…` no longer
   asks you to write a template: it shows the lines of your log with every
   field in its own colour, and the same fields as coloured blocks above them

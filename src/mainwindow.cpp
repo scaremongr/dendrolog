@@ -483,6 +483,9 @@ MainWindow::MainWindow(QWidget *parent)
     findSchemaAction->setToolTip(tr("Variants of field schemas for the lines of this tab: your schemas, "
                                     "the structure of the lines, AI"));
     connect(findSchemaAction, &QAction::triggered, this, &MainWindow::openSchemaCandidates);
+    // Схема всем вкладкам (U-43: из View) — рядом с остальной работой со схемами.
+    if (m_applySchemaToAllAction)
+        menuTools->addAction(m_applySchemaToAllAction);
     menuTools->addSeparator();
     QAction* settingsAction = menuTools->addAction(tr("Settings..."));
     connect(settingsAction, &QAction::triggered, this, &MainWindow::onSettingsTriggered);
@@ -490,13 +493,11 @@ MainWindow::MainWindow(QWidget *parent)
 
     setupHelpMenu();
 
-    // В конец меню View — сброс раскладки панелей к дефолтной. Док-переключатели
-    // вставляются перед ПЕРВЫМ сепаратором меню, так что этот блок им не мешает.
-    if (ui->menuView) {
-        ui->menuView->addSeparator();
-        if (m_applySchemaToAllAction)
-            ui->menuView->addAction(m_applySchemaToAllAction);
-        QAction* resetLayout = ui->menuView->addAction(tr("Reset Panel Layout"));
+    // В конец подменю View → Panels, под переключателями доков (U-43), —
+    // сброс раскладки панелей к дефолтной. Переключатели addPanelToggle
+    // вставляет перед сепаратором подменю, так что этот пункт остаётся внизу.
+    {
+        QAction* resetLayout = ui->menuPanels->addAction(tr("Reset Panel Layout"));
         connect(resetLayout, &QAction::triggered,
                 this, &MainWindow::applyDefaultPanelLayout);
     }
@@ -759,10 +760,12 @@ MainWindow::MainWindow(QWidget *parent)
             ui->menuView->addAction(ansi);
     }
 
-    // Go to Line / Time (Ctrl+G): в меню View, перед группой режимов вида.
+    // Меню Go (U-43): все переходы — к строке и времени, история, ошибки и
+    // предупреждения, закладки, «нулевая» строка дельты времени.
+    // Go to Line / Time (Ctrl+G) — первым.
     m_goToAction = new QAction(tr("Go to Line / Time…"), this);
     connect(m_goToAction, &QAction::triggered, this, &MainWindow::showGoToDialog);
-    ui->menuView->insertAction(ui->actionWordWrap, m_goToAction);
+    ui->menuGo->addAction(m_goToAction);
     m_shortcutActions.insert(QStringLiteral("goTo"), m_goToAction);
 
     // История переходов вкладки (R-7): Alt+← / Alt+→, рядом с Go to.
@@ -779,7 +782,7 @@ MainWindow::MainWindow(QWidget *parent)
                                                    : tr("No earlier place in navigation history"));
                 updateNavHistoryActions();
             });
-            ui->menuView->insertAction(ui->actionWordWrap, action);
+            ui->menuGo->addAction(action);
             m_shortcutActions.insert(shortcutId, action);
             return action;
         };
@@ -787,7 +790,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_navForwardAction = addHistoryAction(tr("Navigate Forward"), QStringLiteral("navigateForward"), true);
         updateNavHistoryActions();
     }
-    ui->menuView->insertSeparator(ui->actionWordWrap);
+    ui->menuGo->addSeparator();
 
     // Следующая / предыдущая ошибка (F8 / Shift+F8) и предупреждение
     // (F7 / Shift+F7) среди показанных строк активной вкладки.
@@ -801,7 +804,7 @@ MainWindow::MainWindow(QWidget *parent)
                 if (m_activeLogView)
                     m_activeLogView->goToLevel(levels, forward);
             });
-            ui->menuView->insertAction(ui->actionWordWrap, action);
+            ui->menuGo->addAction(action);
             m_shortcutActions.insert(shortcutId, action);
             m_levelJumpActions.append(action);
         };
@@ -809,7 +812,7 @@ MainWindow::MainWindow(QWidget *parent)
         addLevelJump(tr("Previous Error"), QStringLiteral("prevError"), errors, false);
         addLevelJump(tr("Next Warning"), QStringLiteral("nextWarning"), warnings, true);
         addLevelJump(tr("Previous Warning"), QStringLiteral("prevWarning"), warnings, false);
-        ui->menuView->insertSeparator(ui->actionWordWrap);
+        ui->menuGo->addSeparator();
     }
 
     // Закладки (R-2): поставить / снять на выбранной строке (Ctrl+F2),
@@ -827,7 +830,7 @@ MainWindow::MainWindow(QWidget *parent)
             if (m_activeLogView && !m_activeLogView->toggleBookmarkAtSelection())
                 m_statusLabel->setText(tr("Select a line to bookmark it"));
         });
-        ui->menuView->insertAction(ui->actionWordWrap, toggle);
+        ui->menuGo->addAction(toggle);
         m_shortcutActions.insert(QStringLiteral("toggleBookmark"), toggle);
         const auto addBookmarkJump = [this](const QString& text, const QString& id, bool forward) {
             QAction* action = new QAction(text, this);
@@ -835,12 +838,12 @@ MainWindow::MainWindow(QWidget *parent)
                 if (m_activeLogView)
                     m_activeLogView->goToBookmark(forward);
             });
-            ui->menuView->insertAction(ui->actionWordWrap, action);
+            ui->menuGo->addAction(action);
             m_shortcutActions.insert(id, action);
         };
         addBookmarkJump(tr("Next Bookmark"), QStringLiteral("nextBookmark"), true);
         addBookmarkJump(tr("Previous Bookmark"), QStringLiteral("prevBookmark"), false);
-        ui->menuView->insertSeparator(ui->actionWordWrap);
+        ui->menuGo->addSeparator();
     }
 
     // Дельта времени (F-8): «нулевая» на выбранной строке (повтор снимает).
@@ -856,8 +859,7 @@ MainWindow::MainWindow(QWidget *parent)
             else if (!m_activeLogView->model()->toggleTimeZero(row))
                 m_statusLabel->setText(tr("The line has no timestamp"));
         });
-        ui->menuView->insertAction(ui->actionWordWrap, zero);
-        ui->menuView->insertSeparator(ui->actionWordWrap);
+        ui->menuGo->addAction(zero);
         m_shortcutActions.insert(QStringLiteral("timeZero"), zero);
     }
 
@@ -869,8 +871,8 @@ MainWindow::MainWindow(QWidget *parent)
             if (m_activeLogView)
                 m_activeLogView->view()->goToNewLines();
         });
-        ui->menuView->insertAction(ui->actionWordWrap, action);
-        ui->menuView->insertSeparator(ui->actionWordWrap);
+        // В первую группу меню Go — сразу за Go to Line / Time.
+        ui->menuGo->insertAction(m_navBackAction, action);
         m_shortcutActions.insert(QStringLiteral("goToNewLines"), action);
     }
 
@@ -890,8 +892,8 @@ MainWindow::MainWindow(QWidget *parent)
                                           "the full log is already shown"));
             updateFullLogAction();
         });
-        ui->menuView->insertAction(ui->actionWordWrap, m_fullLogAction);
-        ui->menuView->insertSeparator(ui->actionWordWrap);
+        // Меню Filters (U-43): показ — тоже действие над фильтрами вкладки.
+        ui->menuFilters->addAction(m_fullLogAction);
         m_shortcutActions.insert(QStringLiteral("fullLog"), m_fullLogAction);
     }
 
@@ -908,16 +910,16 @@ MainWindow::MainWindow(QWidget *parent)
                 m_shortcutActions.insert(shortcutId, a);
             return a;
         };
-        setupDockToggle(ui->menuView, ui->actionToggle_Text_Filters_Panel,
+        setupDockToggle(ui->menuPanels, ui->actionToggle_Text_Filters_Panel,
                         ui->textFilterDockWidget, tr("Text Filters Panel"),
                         QStringLiteral("panelTextFilters"));
-        setupDockToggle(ui->menuView, ui->actionToggle_Directory_Scanner_Panel,
+        setupDockToggle(ui->menuPanels, ui->actionToggle_Directory_Scanner_Panel,
                         ui->directoryScannerDockWidget, tr("Directory Scanner Panel"),
                         QStringLiteral("panelDirScanner"));
-        setupDockToggle(ui->menuView, ui->actionToggle_Time_Filter_Panel,
+        setupDockToggle(ui->menuPanels, ui->actionToggle_Time_Filter_Panel,
                         ui->timeFilterDockWidget, tr("Time Filter Panel"),
                         QStringLiteral("panelTimeFilter"));
-        setupDockToggle(ui->menuView, ui->actionToggle_Field_Visibility_Panel,
+        setupDockToggle(ui->menuPanels, ui->actionToggle_Field_Visibility_Panel,
                         ui->fieldVisibilityDockWidget, tr("Log Fields Panel"),
                         QStringLiteral("panelFields"));
     }
@@ -2475,6 +2477,22 @@ void MainWindow::setupTextFilterDockContents()
     ui->textFilterDockWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::MinimumExpanding);
 }
 
+void MainWindow::addPanelToggle(QAction* toggle, const QString& shortcutId, QAction* before)
+{
+    if (!before) {
+        for (QAction* a : ui->menuPanels->actions())
+            if (a->isSeparator()) {
+                before = a;
+                break;
+            }
+    }
+    if (before)
+        ui->menuPanels->insertAction(before, toggle);
+    else
+        ui->menuPanels->addAction(toggle);
+    m_shortcutActions.insert(shortcutId, toggle);
+}
+
 void MainWindow::setupRowMarkerDock()
 {
     m_markerDockWidget = new QDockWidget(tr("Row Highlighters"), this);
@@ -2490,23 +2508,10 @@ void MainWindow::setupRowMarkerDock()
     connect(m_markerPanel, &MarkerPanelWidget::resetRequested,
             this, &MainWindow::onResetRowMarkersClicked);
 
-    if (ui->menuView) {
+    {
         QAction* toggle = m_markerDockWidget->toggleViewAction();
         toggle->setText(tr("Row Highlighters Panel"));
-        // Group it with the other panel toggles (above the first separator),
-        // instead of appending it to the very bottom of the View menu.
-        QAction* beforeAction = nullptr;
-        for (QAction* a : ui->menuView->actions()) {
-            if (a->isSeparator()) {
-                beforeAction = a;
-                break;
-            }
-        }
-        if (beforeAction)
-            ui->menuView->insertAction(beforeAction, toggle);
-        else
-            ui->menuView->addAction(toggle);
-        m_shortcutActions.insert(QStringLiteral("panelRowHighlighters"), toggle);
+        addPanelToggle(toggle, QStringLiteral("panelRowHighlighters"));
     }
 }
 
@@ -2531,23 +2536,10 @@ void MainWindow::setupTimelineDock()
     connect(m_timelinePanel, &TimelineHistogramWidget::resetRequested,
             this, &MainWindow::onResetTimeFilterClicked);
 
-    if (ui->menuView) {
+    {
         QAction* toggle = m_timelineDockWidget->toggleViewAction();
         toggle->setText(tr("Timeline Panel"));
-        // Group it with the other panel toggles (above the first separator),
-        // instead of appending it to the very bottom of the View menu.
-        QAction* beforeAction = nullptr;
-        for (QAction* a : ui->menuView->actions()) {
-            if (a->isSeparator()) {
-                beforeAction = a;
-                break;
-            }
-        }
-        if (beforeAction)
-            ui->menuView->insertAction(beforeAction, toggle);
-        else
-            ui->menuView->addAction(toggle);
-        m_shortcutActions.insert(QStringLiteral("panelTimeline"), toggle);
+        addPanelToggle(toggle, QStringLiteral("panelTimeline"));
     }
 }
 
@@ -2626,12 +2618,11 @@ void MainWindow::setupSearchDock()
     m_searchController->setLive(searchResultsLive());
     updateSearchResultsStatus();
 
-    if (ui->menuView) {
+    {
         QAction* toggle = m_searchDockWidget->toggleViewAction();
         toggle->setText(tr("Search Panel"));
         // Сразу под Text Filters: две панели работы с текстом рядом.
-        ui->menuView->insertAction(ui->actionToggle_Directory_Scanner_Panel, toggle);
-        m_shortcutActions.insert(QStringLiteral("panelSearchResults"), toggle);
+        addPanelToggle(toggle, QStringLiteral("panelSearchResults"), ui->actionToggle_Directory_Scanner_Panel);
     }
 }
 
@@ -2649,22 +2640,10 @@ void MainWindow::setupEntryDetailsDock()
     // Пока док скрыт, HTML не строится — панель лишь запоминает текущую запись.
     m_detailsDockWidget->hide();
 
-    if (ui->menuView) {
+    {
         QAction* toggle = m_detailsDockWidget->toggleViewAction();
         toggle->setText(tr("Entry Details Panel"));
-        // Сгруппировать с прочими переключателями панелей (до первого сепаратора).
-        QAction* beforeAction = nullptr;
-        for (QAction* a : ui->menuView->actions()) {
-            if (a->isSeparator()) {
-                beforeAction = a;
-                break;
-            }
-        }
-        if (beforeAction)
-            ui->menuView->insertAction(beforeAction, toggle);
-        else
-            ui->menuView->addAction(toggle);
-        m_shortcutActions.insert(QStringLiteral("panelEntryDetails"), toggle);
+        addPanelToggle(toggle, QStringLiteral("panelEntryDetails"));
     }
 }
 
@@ -2703,22 +2682,10 @@ void MainWindow::setupBookmarksDock()
     connect(m_bookmarkPanel, &BookmarkPanelWidget::statusMessage,
             this, [this](const QString& text) { m_statusLabel->setText(text); });
 
-    if (ui->menuView) {
+    {
         QAction* toggle = m_bookmarkDockWidget->toggleViewAction();
         toggle->setText(tr("Bookmarks Panel"));
-        // Сгруппировать с прочими переключателями панелей (до первого сепаратора).
-        QAction* beforeAction = nullptr;
-        for (QAction* a : ui->menuView->actions()) {
-            if (a->isSeparator()) {
-                beforeAction = a;
-                break;
-            }
-        }
-        if (beforeAction)
-            ui->menuView->insertAction(beforeAction, toggle);
-        else
-            ui->menuView->addAction(toggle);
-        m_shortcutActions.insert(QStringLiteral("panelBookmarks"), toggle);
+        addPanelToggle(toggle, QStringLiteral("panelBookmarks"));
     }
 }
 
@@ -2763,21 +2730,10 @@ void MainWindow::setupPatternsDock()
     connect(m_patternsPanel, &PatternsPanel::statusMessage, this,
             [this](const QString& text) { statusBar()->showMessage(text, 4000); });
 
-    if (ui->menuView) {
+    {
         QAction* toggle = m_patternsDockWidget->toggleViewAction();
         toggle->setText(tr("Patterns Panel"));
-        QAction* beforeAction = nullptr;
-        for (QAction* a : ui->menuView->actions()) {
-            if (a->isSeparator()) {
-                beforeAction = a;
-                break;
-            }
-        }
-        if (beforeAction)
-            ui->menuView->insertAction(beforeAction, toggle);
-        else
-            ui->menuView->addAction(toggle);
-        m_shortcutActions.insert(QStringLiteral("panelPatterns"), toggle);
+        addPanelToggle(toggle, QStringLiteral("panelPatterns"));
     }
 }
 
@@ -2808,22 +2764,10 @@ void MainWindow::setupStatisticsDock()
                 m_activeLogView->goToEntry(logicalEntryId, file.get(), NavKind::Statistics);
             });
 
-    if (ui->menuView) {
+    {
         QAction* toggle = m_statsDockWidget->toggleViewAction();
         toggle->setText(tr("Statistics Panel"));
-        // Сгруппировать с прочими переключателями панелей (до первого сепаратора).
-        QAction* beforeAction = nullptr;
-        for (QAction* a : ui->menuView->actions()) {
-            if (a->isSeparator()) {
-                beforeAction = a;
-                break;
-            }
-        }
-        if (beforeAction)
-            ui->menuView->insertAction(beforeAction, toggle);
-        else
-            ui->menuView->addAction(toggle);
-        m_shortcutActions.insert(QStringLiteral("panelStatistics"), toggle);
+        addPanelToggle(toggle, QStringLiteral("panelStatistics"));
     }
 }
 

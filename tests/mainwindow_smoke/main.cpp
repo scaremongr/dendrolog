@@ -2408,6 +2408,91 @@ void scenarioMenuSweep(MainWindow& win)
     check(waitAllLoaded(win), QStringLiteral("tabs settle after the sweep"));
 }
 
+// Меню строки меню по подписи (без «&»).
+QMenu* topMenu(MainWindow& win, const QString& title)
+{
+    for (QAction* top : win.menuBar()->actions())
+        if (top->menu() && plainText(top->text()) == title)
+            return top->menu();
+    return nullptr;
+}
+
+// Верхнее меню, в котором (в нём или в подменю) лежит действие.
+QString topMenuOf(MainWindow& win, QAction* action)
+{
+    for (QAction* top : win.menuBar()->actions()) {
+        if (!top->menu())
+            continue;
+        QList<QAction*> items;
+        collectMenuActions(top->menu(), &items);
+        if (items.contains(action))
+            return plainText(top->text());
+    }
+    return {};
+}
+
+// Структура меню (U-43): переходы — в меню Go, переключатели панелей — в
+// подменю View → Panels вместе с Reset Panel Layout, «Show in Full Log» — в
+// Filters, «Apply Schema to All Tabs» — в Tools; в View — показ лога и шрифт.
+void scenarioMenuStructure(MainWindow& win)
+{
+    section(QStringLiteral("menu structure"));
+    QStringList titles;
+    for (QAction* top : win.menuBar()->actions())
+        titles << plainText(top->text());
+    check(titles == QStringList({QStringLiteral("File"), QStringLiteral("View"), QStringLiteral("Go"),
+                                 QStringLiteral("Filters"), QStringLiteral("Tools"), QStringLiteral("Help")}),
+          QStringLiteral("menu bar: %1").arg(titles.join(QStringLiteral(", "))));
+
+    QMenu* view = topMenu(win, QStringLiteral("View"));
+    check(view, QStringLiteral("View menu exists"));
+    if (!view)
+        return;
+    int viewItems = 0;
+    QMenu* panels = nullptr;
+    for (QAction* a : view->actions()) {
+        if (a->isSeparator())
+            continue;
+        ++viewItems;
+        if (a->menu() && plainText(a->text()) == QStringLiteral("Panels"))
+            panels = a->menu();
+    }
+    check(viewItems <= 14, QStringLiteral("View has %1 top-level items (at most 14)").arg(viewItems));
+    check(panels, QStringLiteral("View has the Panels submenu"));
+    if (panels) {
+        const QList<QAction*> inPanels = panels->actions();
+        for (QDockWidget* dock : win.findChildren<QDockWidget*>())
+            check(inPanels.contains(dock->toggleViewAction()),
+                  QStringLiteral("Panels has the toggle of %1").arg(dock->objectName()));
+        bool reset = false;
+        for (QAction* a : inPanels)
+            reset = reset || plainText(a->text()) == QStringLiteral("Reset Panel Layout");
+        check(reset, QStringLiteral("Panels has Reset Panel Layout"));
+    }
+
+    const auto expectIn = [&](const QString& id, const QString& menu) {
+        QAction* a = command(win, id);
+        check(a, QStringLiteral("command %1 exists").arg(id));
+        if (a)
+            check(topMenuOf(win, a) == menu, QStringLiteral("%1 is in the %2 menu (found in '%3')")
+                                                 .arg(id, menu, topMenuOf(win, a)));
+    };
+    for (const char* id : {"goTo", "navigateBack", "navigateForward", "nextError", "prevError",
+                           "nextWarning", "prevWarning", "toggleBookmark", "nextBookmark",
+                           "prevBookmark", "timeZero", "goToNewLines"})
+        expectIn(QString::fromLatin1(id), QStringLiteral("Go"));
+    expectIn(QStringLiteral("fullLog"), QStringLiteral("Filters"));
+    expectIn(QStringLiteral("settings"), QStringLiteral("Tools"));
+    for (const char* id : {"wordWrap", "toggleLineWrap", "fileLabelsName", "lineNumbers", "timeDelta",
+                           "followTail", "zoomIn", "zoomOut", "zoomReset"})
+        expectIn(QString::fromLatin1(id), QStringLiteral("View"));
+    QAction* applyAll = win.findChild<QAction*>(QStringLiteral("applySchemaToAllTabs"));
+    check(applyAll && topMenuOf(win, applyAll) == QStringLiteral("Tools"),
+          QStringLiteral("Apply Schema to All Tabs is in the Tools menu"));
+    QAction* ansi = win.findChild<QAction*>(QStringLiteral("ansiColorsAction"));
+    check(ansi && topMenuOf(win, ansi) == QStringLiteral("View"), QStringLiteral("ANSI Colors stays in View"));
+}
+
 // ---------------------------------------------------------------------------
 // Таблица сочетаний в справке (обе версии) — против умолчаний ShortcutManager.
 // Строка таблицы привязана к командам по английской подписи; русская таблица
@@ -5431,6 +5516,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         checkShortcutAmbiguity(win, QStringLiteral("empty window"));
         checkShortcutsReachable(win);
         checkEveryShortcutFires(win, QStringLiteral("empty window"));
+        scenarioMenuStructure(win);
         scenarioMenuSweep(win);
         check(tabs(win)->count() == 0, QStringLiteral("empty-window sweep opens no tab"));
 

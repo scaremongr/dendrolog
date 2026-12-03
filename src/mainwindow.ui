@@ -58,10 +58,17 @@
     <property name="title">
      <string>&amp;View</string>
     </property>
-    <addaction name="actionToggle_Text_Filters_Panel"/>
-    <addaction name="actionToggle_Directory_Scanner_Panel"/>
-    <addaction name="actionToggle_Time_Filter_Panel"/>
-    <addaction name="actionToggle_Field_Visibility_Panel"/>
+    <widget class="QMenu" name="menuPanels">
+     <property name="title">
+      <string>&amp;Panels</string>
+     </property>
+     <addaction name="actionToggle_Text_Filters_Panel"/>
+     <addaction name="actionToggle_Directory_Scanner_Panel"/>
+     <addaction name="actionToggle_Time_Filter_Panel"/>
+     <addaction name="actionToggle_Field_Visibility_Panel"/>
+     <addaction name="separator"/>
+    </widget>
+    <addaction name="menuPanels"/>
     <addaction name="separator"/>
     <addaction name="actionWordWrap"/>
     <addaction name="actionFollowTail"/>
@@ -69,6 +76,11 @@
     <addaction name="actionZoomIn"/>
     <addaction name="actionZoomOut"/>
     <addaction name="actionZoomReset"/>
+   </widget>
+   <widget class="QMenu" name="menuGo">
+    <property name="title">
+     <string>&amp;Go</string>
+    </property>
    </widget>
    <widget class="QMenu" name="menuFilters">
     <property name="title">
@@ -86,6 +98,7 @@
    </widget>
    <addaction name="menuFile"/>
    <addaction name="menuView"/>
+   <addaction name="menuGo"/>
    <addaction name="menuFilters"/>
   </widget>
   <widget class="QStatusBar" name="statusbar"/>
