@@ -24,6 +24,16 @@ All notable changes to DendroLog are documented here. The format follows
   only or across lines highlight nothing. **View → Highlight Selected Text**
   turns it off (on by default, `[View] highlightOccurrences`).
 
+### Changed
+
+- **The file label in a line is quiet** (U-54). In a tab of several files the
+  name of the line's file is no longer a solid block of the file's colour with
+  white text on every line: it is written in the file's colour on a light tint
+  of it, darkened (in the dark theme — lightened) just enough to read well —
+  at least 4.5:1 in both themes and on a selected line. The stripe at the left
+  edge keeps the full colour, so the file is still recognised at a glance; the
+  legend chips and the timeline are unchanged.
+
 ## [0.7.1] — 2026-12-03
 
 **The schema editor is graphical, and the window explains itself.** An

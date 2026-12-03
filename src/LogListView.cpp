@@ -1446,12 +1446,13 @@ QRect LogListView::fileLabelRect(int row) const
     return fileLabelScreenRect(lines, rowYOffset(row) - scrollContentY(), getRowHeight(row));
 }
 
-void LogListView::paintFileColumn(QPainter& painter, int row, int rowTop, int rowHeight)
+void LogListView::paintFileColumn(QPainter& painter, int row, int rowTop, int rowHeight, bool selected)
 {
     const LogModel::LabeledFile* file = rowFile(row);
     if (!file)
         return;
-    const QColor color = AppTheme::fileColor(file->colorOrdinal, viewport()->palette());
+    const QPalette& palette = viewport()->palette();
+    const QColor color = AppTheme::fileColor(file->colorOrdinal, palette);
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, false);
     // Полоса — на всю высоту строки: цвет файла виден в любой её части.
@@ -1459,8 +1460,11 @@ void LogListView::paintFileColumn(QPainter& painter, int row, int rowTop, int ro
     if (m_fileLabelMode == FileLabelMode::Name) {
         const QStringList lines = fileLabelLinesFor(*file, rowHeight);
         const QRect r = fileLabelScreenRect(lines, rowTop, rowHeight);
-        painter.fillRect(r, color);
-        painter.setPen(AppTheme::instance().badgeFg);
+        // Метка спокойная (U-54): фон строки с примесью цвета файла и текст
+        // цвета файла, читаемый на нём; насыщенный цвет — только у полосы.
+        const QColor bg = AppTheme::fileLabelBg(color, AppTheme::rowBackground(palette, selected));
+        painter.fillRect(r, bg);
+        painter.setPen(AppTheme::fileLabelFg(color, bg, palette));
         painter.setClipRect(r);
         const int lineH = r.height() / int(lines.size());
         for (int i = 0; i < lines.size(); ++i)
@@ -3036,7 +3040,8 @@ void LogListView::paintEvent(QPaintEvent *event) {
                             selectionModel() && selectionModel()->isSelected(idx));
             paintTimeDelta(painter, row, currentY, rowHeight,
                            selectionModel() && selectionModel()->isSelected(idx));
-            paintFileColumn(painter, row, currentY, rowHeight);
+            paintFileColumn(painter, row, currentY, rowHeight,
+                            selectionModel() && selectionModel()->isSelected(idx));
 
             // Кэшированный растр ИЛИ прямая отрисовка — клипаем к textRect, чтобы текст не залезал на плашки
             QPixmap rowPixmap = getRowPixmap(row, state);
