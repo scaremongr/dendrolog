@@ -14,6 +14,13 @@
 
 namespace LevelButtons {
 
+namespace {
+// Рамка и поля стиля кнопки (px); ширину кнопки stableWidth считает по ним же.
+constexpr int kBorder = 1;
+constexpr int kPadLeft = 0;
+constexpr int kPadRight = 3;
+}
+
 QString countText(qint64 count)
 {
     return ShortCount::format(count, kExactBelow, /*groupDigits=*/false);
@@ -66,10 +73,15 @@ int stableWidth(const QToolButton* button, const QString& text)
     for (QChar& ch : probe)
         if (ch.isDigit())
             ch = widest;
-    // sizeHint — по настоящей подписи (кнопка её уже показывает), запас —
-    // разница с подписью из самых широких цифр.
-    return button->sizeHint().width()
-         + qMax(0, fm.horizontalAdvance(probe) - fm.horizontalAdvance(text));
+    // Ширина — ровно по содержимому (U-57): рамка и поля стиля (dress ставит
+    // их сам), место точки с промежутком 4 px (так рисует подпись
+    // QCommonStyle: иконка посередине «иконка + 4», подпись прижата к нему
+    // влево) и подпись. Штатный sizeHint шире: к подписи он добавляет два
+    // пробела, а стиль-лист — ещё 3 px, и весь запас ложился справа от
+    // подписи. Запаса под цифры нет — подпись из самых широких цифр.
+    const int icon = button->toolButtonStyle() == Qt::ToolButtonTextOnly
+                         ? 0 : button->iconSize().width() + 4;
+    return kBorder + kPadLeft + icon + fm.horizontalAdvance(probe) + kPadRight + kBorder;
 }
 
 void dress(QAction* action, QToolButton* button, LogLevel level, const QString& name,
@@ -95,7 +107,11 @@ void dress(QAction* action, QToolButton* button, LogLevel level, const QString& 
     const bool isDarkTheme = base.lightness() < 128;
     const QColor textColor = muted ? CardFrame::mutedTextColor(palette)
                                    : palette.color(QPalette::Text);
-    const QString padding = QStringLiteral("padding: 0px 3px; border-radius: 3px;");
+    // Поля несимметричны в стиле, а на вид симметричны (U-57): слева от
+    // точки отрисовка оставляет 2 px (и прозрачный край самой точки), справа
+    // от подписи — поле kPadRight.
+    const QString padding = QStringLiteral("padding: 0px %1px 0px %2px; border-radius: 3px;")
+                                .arg(kPadRight).arg(kPadLeft);
     QString styleSheet;
     if (active) {
         const QColor bg = isDarkTheme ? CardFrame::mixedColor(levelColor, base, 0.6)
@@ -114,7 +130,8 @@ void dress(QAction* action, QToolButton* button, LogLevel level, const QString& 
     }
     if (button->styleSheet() != styleSheet)
         button->setStyleSheet(styleSheet);
-    button->setMinimumWidth(hasCount ? stableWidth(button, button->text()) : 0);
+    // Ширина — ровно по содержимому (U-57), а не штатный sizeHint с запасом.
+    button->setFixedWidth(stableWidth(button, button->text()));
 }
 
 } // namespace LevelButtons
