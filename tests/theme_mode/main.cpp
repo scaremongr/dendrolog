@@ -837,21 +837,26 @@ static void checkOpenPanels(const QDir& dir)
     // AppTheme::occurrenceFill / occurrenceBorder из палитры при отрисовке;
     // вид с выделением, переживший смену темы, — как созданный в новой.
     {
+        // Слово — в начале короткой строки: вид здесь 520 px, а ширина знака
+        // зависит от машины. На раннере Windows строка в 67 знаков со словом
+        // с 45-й позиции уходила в скрытую часть свёрнутой строки — рамок не
+        // было вовсе (то же даёт Linux без шрифтов, пустой FONTCONFIG_FILE:
+        // знаки шириной в кегль).
         QByteArray bytes;
         for (int i = 0; i < 6; ++i)
-            bytes += "2026-03-05 10:03:1" + QByteArray::number(i) + ".000 [w] "
-                   + (i % 2 ? "ERROR" : "INFO") + " - requestId=req7f3a step " + QByteArray::number(i)
-                   + " req7f3a\n";
+            bytes += "10:03:1" + QByteArray::number(i) + " req7f3a " + (i % 2 ? "ERROR" : "INFO")
+                   + " step " + QByteArray::number(i) + " req7f3a\n";
         const QString path = testdocs::writeFile(dir, QStringLiteral("occurrences.log"), bytes);
         auto doc = std::make_shared<testdocs::Document>(testdocs::buildResident({path}, testdocs::buildSchema()));
-        const auto makeView = [doc]() -> std::unique_ptr<QWidget> {
+        const QString word = QStringLiteral("req7f3a");
+        const int at = int(doc->model->index(1, 0).data(Qt::DisplayRole).toString().indexOf(word));
+        CHECK(at >= 0 && at < 12, "occurrences: the word is at the start of the line");
+        const auto makeView = [doc, at, word]() -> std::unique_ptr<QWidget> {
             auto view = std::make_unique<LogListView>();
             view->setModel(doc->model.get());
-            const QString text = doc->model->index(1, 0).data(Qt::DisplayRole).toString();
-            const int at = int(text.lastIndexOf(QStringLiteral("req7f3a")));
             view->selectionModel()->setCurrentIndex(doc->model->index(1, 0),
                                                     QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
-            view->setTextSelection(1, at, 1, at + 7);
+            view->setTextSelection(1, at, 1, at + int(word.size()));
             return view;
         };
         checkRepaintsOnThemeChange("Log view, selected text occurrences", makeView);
@@ -861,10 +866,17 @@ static void checkOpenPanels(const QDir& dir)
             std::unique_ptr<QWidget> w = shown(makeView);
             auto* view = static_cast<LogListView*>(w.get());
             testdocs::waitFor([&] { return !view->hasPendingLayout(); }, 5000);
-            CHECK(view->highlightedOccurrence() == QStringLiteral("req7f3a"), "occurrences: the word is selected");
+            CHECK(view->highlightedOccurrence() == word, "occurrences: the word is selected");
+            // Рамки рисуются только в видимой части строки: слово обязано в
+            // неё попадать при любом шрифте, иначе счёт пикселей ни о чём.
+            const LogListView::RowWrapInfo wrap = view->rowWrapInfo(0);
+            const int spans = int(view->occurrenceSpans(0).size());
+            const QString where = QStringLiteral("visible %1 of %2 chars, %3 span(s) in row 0, viewport %4 px")
+                                      .arg(wrap.visibleChars).arg(wrap.length).arg(spans).arg(view->viewport()->width());
+            CHECK(spans >= 1 && wrap.visibleChars >= at + int(word.size()),
+                  QStringLiteral("occurrences: the word is in the visible part of the row (%1)").arg(where));
             const QImage image = grabOf(*view->viewport());
-            // Палитра самого view: ею рисуется подсветка (у вьюпорта на
-            // Windows цвета палитры другие).
+            // Палитра самого view: ею рисуется подсветка.
             const QPalette pal = view->palette();
             QPalette other = pal;
             const bool dark = pal.color(QPalette::Base).lightness() < 128;
@@ -883,9 +895,10 @@ static void checkOpenPanels(const QDir& dir)
                     foreign += c == foreignColor;
                 }
             const char* name = dark ? "dark" : "light";
-            CHECK(mine > 100, QStringLiteral("%1: occurrence frames in this theme's colour (%2 px)").arg(name).arg(mine));
+            CHECK(mine > 100, QStringLiteral("%1: occurrence frames in this theme's colour (%2 px; %3)")
+                                  .arg(name).arg(mine).arg(where));
             CHECK(foreign < mine / 10,
-                  QStringLiteral("%1: no frames of the other theme (%2 px)").arg(name).arg(foreign));
+                  QStringLiteral("%1: no frames of the other theme (%2 px of %3)").arg(name).arg(foreign).arg(mine));
         }
         AppSettings::instance().setThemeMode(ThemeMode::System);
     }
