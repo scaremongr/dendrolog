@@ -43,6 +43,13 @@ class QTimer;
 // модели — пересчёт через 500 мс (растущий лог не перезапускает расчёт на
 // каждой порции). Проверка ответа модели — тоже в пуле (тяжёлый /регекс/ не
 // замораживает окно; бюджет — SchemaProposal::kCheckBudgetMs).
+//
+// Таблица образцов и не подошедшие строки выбранного варианта (S-27) —
+// requestTable: у Inline-извлекателя сразу на GUI-потоке (как прежде), у
+// Background (подставной медленный, инвариант 12) — в пуле, с поколением и
+// флагом отмены; пока итог не доставлен, tableReady() == false и
+// isComputing() == true. Смена варианта, пересборка вариантов и деструктор
+// отбрасывают итог.
 // ============================================================================
 class SchemaCandidates : public QObject {
     Q_OBJECT
@@ -103,7 +110,10 @@ public:
     explicit SchemaCandidates(QObject* parent = nullptr);
     ~SchemaCandidates() override;
 
-    void setCatalogue(const SchemaStore::SchemaList& catalogue);
+    /// extractors — извлекатели схем каталога по порядку (шов теста:
+    /// подставной медленный извлекатель); пусто — FieldLayout::extractorFor.
+    void setCatalogue(const SchemaStore::SchemaList& catalogue,
+                      const QVector<FieldExtractorPtr>& extractors = {});
     /// Источник строк: модель вкладки и файл (nullptr — файл первой строки).
     /// Запускает расчёт вариантов.
     void setSource(LogModel* model, const LogFile* file);
@@ -118,8 +128,16 @@ public:
     /// Принятые ответы модели (в variants() — в конце).
     const QVector<Variant>& aiVariants() const { return m_aiVariants; }
     QStringList columns(int variant) const;
-    QVector<Row> sampleRows(int variant, int maxRows = kTableRows) const;
-    QVector<MissRow> misses(int variant) const;
+    /// Таблица образцов и не подошедшие строки варианта: Inline — сразу,
+    /// Background — в пуле (tableChanged по доставке). Повтор для того же
+    /// варианта с готовой или считающейся таблицей ничего не делает.
+    void requestTable(int variant);
+    /// Вариант, для которого запрошена таблица (-1 — нет).
+    int tableVariant() const { return m_tableVariant; }
+    /// Таблица запрошенного варианта посчитана.
+    bool tableReady() const { return m_tableReady; }
+    const QVector<Row>& tableRows() const { return m_tableRows; }
+    const QVector<MissRow>& tableMisses() const { return m_tableMisses; }
     /// Причина промаха словами.
     /// addValueHint — у списка значений подсказать Add Value… (редактор схем:
     /// там у колонки есть меню).
@@ -153,6 +171,8 @@ public:
 signals:
     void computingChanged();
     void variantsChanged();
+    /// Таблица запрошенного варианта готова или сброшена.
+    void tableChanged();
     void aiStateChanged();
     /// Нужно согласие пользователя (первый запрос или уточнение).
     void consentNeeded();
@@ -179,6 +199,13 @@ private:
     /// Сброс подсказчика при смене источника: отмена, ответы и уточнение — прочь.
     void resetAi();
     void rebuildVariants();
+    /// Сбросить таблицу (варианты пересобраны, источник сменился).
+    void dropTable();
+    void onTableComputed();
+    static QVector<Row> computeRows(const FieldExtractor& extractor, const QVector<SchemaFit::Sample>& samples,
+                                    int maxRows, const std::atomic_bool* cancel);
+    static QVector<MissRow> computeMisses(const FieldExtractor& extractor, const QVector<SchemaFit::Miss>& misses,
+                                          const std::atomic_bool* cancel);
 
     QPointer<LogModel> m_model;
     const LogFile* m_file = nullptr;
@@ -201,6 +228,20 @@ private:
     AiSettings m_ai;
     AiSchemaClient* m_client = nullptr;
     QFutureWatcher<AiCheck>* m_checkWatcher = nullptr;
+
+    struct TableOutput {
+        int generation = 0;
+        QVector<Row> rows;
+        QVector<MissRow> misses;
+    };
+    QFutureWatcher<TableOutput>* m_tableWatcher = nullptr;
+    bool m_tableRunning = false;   ///< от setFuture до доставки finished
+    std::shared_ptr<std::atomic_bool> m_tableCancel;
+    int m_tableGeneration = 0;
+    int m_tableVariant = -1;
+    bool m_tableReady = false;
+    QVector<Row> m_tableRows;
+    QVector<MissRow> m_tableMisses;
     std::shared_ptr<std::atomic_bool> m_checkCancel;
     int m_aiGeneration = 0;
     AiState m_aiState = AiState::Off;

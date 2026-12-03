@@ -21,7 +21,8 @@ class QTableWidget;
 // для которой открыто (setView). Слева — варианты: схемы каталога, вывод
 // структуры, AI (кнопка «Ask AI…» / «Set Up AI…»); справа — шаблон, мера,
 // заметки, таблица образцов (колонка — поле, строка — настоящая строка
-// вкладки) и не подошедшие строки с причиной словами. Кнопки: Use for This
+// вкладки) и не подошедшие строки с причиной словами (у медленного
+// извлекателя — в пуле, до итога «Computing…», S-27). Кнопки: Use for This
 // Tab (схема — вкладке окна через FieldSchemaController), Save to My
 // Schemas… (шаблон — файлом каталога), Close.
 //
@@ -67,6 +68,8 @@ private:
     void refreshAiSettings();
     void rebuildList();
     void showVariant();
+    /// Строки таблицы образцов и промахов из готовой таблицы варианта.
+    void fillTable();
     void updateAiControls();
     void onAskAi();
     void onConsentNeeded();
@@ -94,6 +97,7 @@ private:
     QPushButton* m_edit = nullptr;
     QPushButton* m_close = nullptr;
     bool m_consentOpen = false;
+    bool m_inShowVariant = false;
 };
 
 #endif // SCHEMACANDIDATESWINDOW_H

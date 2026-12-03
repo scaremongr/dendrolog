@@ -49,6 +49,7 @@
 #include "schemasamplemodel.h"
 #include "schemastore.h"
 #include "v3schema.h"
+#include "blockingextractor.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -1003,6 +1004,122 @@ void testBusyUntilDelivered(const QDir& tmp)
           "busy: Find a Schema has its variants when it stops computing");
 }
 
+// Таблица образцов окна «Find a Schema» у медленного извлекателя (S-27,
+// инвариант 12): строки и причины промахов считаются в пуле, на GUI-потоке —
+// ни одного extract и explain; пока шлагбаум закрыт, окно «считает» и
+// показывает это, обычный (Inline) вариант — сразу, как прежде.
+void testFindSchemaBackgroundTable(const QDir& tmp)
+{
+    QByteArray bytes;
+    for (int i = 0; i < 200; ++i) {
+        const QString stamp = QStringLiteral("2026-03-05 10:%1:%2.000")
+                                  .arg(i / 60, 2, 10, QLatin1Char('0'))
+                                  .arg(i % 60, 2, 10, QLatin1Char('0'));
+        // Каждая десятая — без [потока]: промах шаблона с причиной.
+        if (i % 10 == 9)
+            bytes += QStringLiteral("%1 WARN no thread here %2\n").arg(stamp).arg(i).toUtf8();
+        else
+            bytes += QStringLiteral("%1 [worker-%2] INFO - message %3\n").arg(stamp).arg(i % 3).arg(i).toUtf8();
+    }
+    const QString logPath = tmp.filePath(QStringLiteral("find-background.log"));
+    writeBytes(logPath, bytes);
+    LogViewWidget tab;
+    tab.addLogFile(logPath);
+    check(waitFor([&] { return !tab.isLoading() && tab.model()->rowCount() == 200 && !tab.model()->isFiltering(); }),
+          "find background: the tab loads");
+
+    auto gate = std::make_shared<testdocs::Gate>();
+    const QString tpl = testdocs::fixtureTemplate();
+    const FieldExtractorPtr blocking = std::make_shared<testdocs::BlockingExtractor>(tpl, gate);
+    SchemaStore::SchemaEntry entry;
+    entry.name = QStringLiteral("Slow schema");
+    entry.schema = LineTemplateSchema::definition(tpl);
+
+    auto window = std::make_unique<SchemaCandidatesWindow>(nullptr);
+    SchemaCandidates* candidates = window->candidates();
+    auto* samplesTable = window->findChild<QTableWidget*>(QStringLiteral("schemaSamplesTable"));
+    auto* missesTable = window->findChild<QTableWidget*>(QStringLiteral("schemaMissesTable"));
+    check(samplesTable && missesTable, "find background: the tables exist");
+    if (!samplesTable || !missesTable)
+        return;
+    candidates->setCatalogue({entry}, {blocking});
+    window->setSourceModel(tab.model(), nullptr);
+    check(waitFor([&] { return !candidates->isComputing() && !candidates->variants().isEmpty(); }, 30000),
+          "find background: the variants are computed");
+    int slow = -1;
+    int inline_ = -1;
+    const auto& variants = candidates->variants();
+    for (int i = 0; i < variants.size(); ++i) {
+        if (variants[i].title == entry.name && slow < 0)
+            slow = i;
+        if (variants[i].source == SchemaCandidates::Variant::Source::Inferred && inline_ < 0
+            && variants[i].extractor->cost() == FieldExtractor::Cost::Inline)
+            inline_ = i;
+    }
+    check(slow >= 0 && inline_ >= 0, "find background: a slow catalogue variant and an inline inferred one");
+    if (slow < 0 || inline_ < 0)
+        return;
+
+    // Открытый шлагбаум: таблица медленного варианта приходит из пула.
+    window->selectVariant(slow);
+    check(waitFor([&] { return !candidates->isComputing(); }) && candidates->tableReady()
+              && candidates->tableVariant() == slow && samplesTable->rowCount() > 0
+              && missesTable->rowCount() > 0,
+          QStringLiteral("find background: the slow table is filled (rows %1, misses %2)")
+              .arg(samplesTable->rowCount()).arg(missesTable->rowCount()));
+    check(!candidates->tableMisses().isEmpty()
+              && candidates->tableMisses().first().reason.contains(QStringLiteral("expected")),
+          "find background: the misses have reasons");
+
+    // Inline — сразу, без задания.
+    window->selectVariant(inline_);
+    check(candidates->tableReady() && candidates->tableVariant() == inline_ && !candidates->isComputing()
+              && samplesTable->rowCount() > 0,
+          "find background: an inline table is ready at once");
+
+    // Закрытый шлагбаум: окно «считает», таблица пуста с подписью.
+    gate->close();
+    window->selectVariant(slow);
+    const QList<QLabel*> missesLabel = window->findChildren<QLabel*>();
+    bool computingShown = false;
+    for (QLabel* label : missesLabel)
+        computingShown = computingShown || label->text().startsWith(QStringLiteral("Computing the fields"));
+    check(candidates->isComputing() && !candidates->tableReady() && samplesTable->rowCount() == 0 && computingShown,
+          "find background: the slow table computes and says so");
+    check(waitFor([&] { return gate->waiting.load() > 0; }), "find background: the worker waits at the gate");
+    // Другой вариант посреди расчёта — сразу; итог медленного отброшен.
+    window->selectVariant(inline_);
+    check(candidates->tableReady() && candidates->tableVariant() == inline_ && samplesTable->rowCount() > 0,
+          "find background: switching away while computing shows the inline table");
+    window->selectVariant(slow);
+    check(!candidates->tableReady() && candidates->isComputing(), "find background: back to the slow variant");
+    gate->release();
+    check(waitFor([&] { return !candidates->isComputing(); }) && candidates->tableReady()
+              && candidates->tableVariant() == slow && samplesTable->rowCount() > 0,
+          "find background: the slow table arrives after the gate opens");
+    check(window->currentVariant() == slow, "find background: the selection stays");
+
+    // Пересчёт вариантов посреди расчёта таблицы отбрасывает её итог.
+    gate->close();
+    window->selectVariant(inline_);
+    window->selectVariant(slow);
+    check(waitFor([&] { return gate->waiting.load() > 0; }), "find background: the worker waits again");
+    gate->release();
+    candidates->recompute();
+    check(waitFor([&] { return !candidates->isComputing(); }, 30000), "find background: recompute settles");
+
+    // Закрытие окна сразу после старта задания не оставляет обращений.
+    window->selectVariant(inline_);
+    window->selectVariant(slow);
+    window.reset();
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
+
+    check(gate->guiCalls.load() == 0 && gate->guiExplains.load() == 0,
+          QStringLiteral("find background: no extract (%1) or explain (%2) on the GUI thread, %3 in workers")
+              .arg(gate->guiCalls.load()).arg(gate->guiExplains.load()).arg(gate->calls.load()));
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1035,6 +1152,7 @@ int main(int argc, char** argv)
     testBuiltinsFromV3();
     testEditor(tmp);
     testBusyUntilDelivered(tmp);
+    testFindSchemaBackgroundTable(tmp);
     testKeyedSchema();
 
     clearPatterns();
