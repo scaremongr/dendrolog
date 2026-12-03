@@ -73,9 +73,27 @@ QString normalize(QStringView line)
 
 int displayStart(const QString& pattern)
 {
+    // Первое слово — первые две буквы подряд.
+    int word = -1;
     for (int i = 0; i + 1 < pattern.size(); ++i) {
-        if (pattern.at(i).isLetter() && pattern.at(i + 1).isLetter())
-            return i;
+        if (pattern.at(i).isLetter() && pattern.at(i + 1).isLetter()) {
+            word = i;
+            break;
+        }
+    }
+    if (word <= 0)
+        return 0;
+    // Открывающие знаки вплотную перед словом — часть сообщения
+    // («[main] DEBUG», «(worker)», «"GET»), U-63.
+    static const QString kOpening = QStringLiteral("[({<\"'\u00AB");
+    int start = word;
+    while (start > 0 && kOpening.contains(pattern.at(start - 1)))
+        --start;
+    // Отрезается только нормализованная метка: впереди есть «#». Шаблон без
+    // метки («/api/# called», «-- separator --») — с начала.
+    for (int i = 0; i < start; ++i) {
+        if (pattern.at(i) == QLatin1Char('#'))
+            return start;
     }
     return 0;
 }

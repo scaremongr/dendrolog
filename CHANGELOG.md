@@ -75,6 +75,17 @@ All notable changes to DendroLog are documented here. The format follows
   small margin on both sides; the gap between one label and the next dot
   shrank from about 24 to about 10 pixels, and the toolbar is shorter.
 
+### Fixed
+
+- **A message pattern keeps its opening bracket** (U-63). The line
+  *2026-12-03 09:00:08.269 [main] DEBUG GET /orders 200* was shown as the
+  pattern *main] DEBUG GET /orders #* — the timestamp was cut off together
+  with the bracket before the first word. Now it reads *[main] DEBUG GET
+  /orders #*; brackets, parentheses and quotes right before the first word
+  stay, a timestamp in brackets is still cut off whole, and a pattern without
+  a timestamp is shown from its start. In the Patterns panel, the top messages
+  of Statistics and **Lines Like This ▸**.
+
 ## [0.7.1] — 2026-12-03
 
 **The schema editor is graphical, and the window explains itself.** An

@@ -80,6 +80,34 @@ void testNormalize()
     const QString stamped = MessageTemplates::normalize(QStringLiteral("2026-07-10 09:00:00,052 INFO started"));
     check(stamped.mid(MessageTemplates::displayStart(stamped)) == QStringLiteral("INFO started"),
           QStringLiteral("displayStart отрезает нормализованную метку: «%1»").arg(stamped));
+    // U-63: открывающие знаки вплотную перед первым словом остаются; метка в
+    // скобках уходит целиком; шаблон без метки — с начала.
+    const struct {
+        QString line;   // строка лога (шаблон — normalize) или сразу шаблон
+        QString shown;
+    } display[] = {
+        {QStringLiteral("2026-12-03 09:00:08.269 [main] DEBUG GET /orders 200 id=7185"),
+         QStringLiteral("[main] DEBUG GET /orders # id=#")},
+        {QStringLiteral("[2026-12-03 09:00:08] INFO started"), QStringLiteral("INFO started")},
+        {QStringLiteral("09:00:08 (worker) picked 5"), QStringLiteral("(worker) picked #")},
+        {QStringLiteral("2026-12-03T09:00:08Z \"GET /x HTTP/1.1\" 200"), QStringLiteral("\"GET /x HTTP/#.#\" #")},
+        {QStringLiteral("2026-12-03 09:00:08 <init> loaded"), QStringLiteral("<init> loaded")},
+        {QStringLiteral("2026-12-03 09:00:08 [(nested)] ok"), QStringLiteral("[(nested)] ok")},
+        {QStringLiteral("09:00:08 Запуск службы 3"), QStringLiteral("Запуск службы #")},
+        {QStringLiteral("09:00:08 [поток-1] готово"), QStringLiteral("[поток-#] готово")},
+        {QStringLiteral("GET /orders 200"), QStringLiteral("GET /orders #")},
+        {QStringLiteral("/api/v1 called"), QStringLiteral("/api/# called")},
+        {QStringLiteral("[main] started"), QStringLiteral("[main] started")},
+        {QStringLiteral("-- separator --"), QStringLiteral("-- separator --")},
+        {QStringLiteral("12 34 56"), QStringLiteral("# # #")},
+        {QString(), QString()},
+    };
+    for (const auto& row : display) {
+        const QString pattern = MessageTemplates::normalize(row.line);
+        const QString shown = pattern.mid(MessageTemplates::displayStart(pattern));
+        check(shown == row.shown,
+              QStringLiteral("displayStart «%1» → «%2» (ждали «%3»)").arg(pattern, shown, row.shown));
+    }
 }
 
 // ---------------------------------------------------------------------------
