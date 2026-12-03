@@ -126,6 +126,12 @@ All notable changes to DendroLog are documented here. The format follows
     read the log of the tab.
 
 ### Fixed
+- The colours and the legend order of the files in a merged tab no longer
+  change from one run to the next: a file takes its colour and place when it
+  is added to the tab (in the order the files were added, a compressed file
+  too, before it is unpacked), not when its first lines happen to arrive.
+  Reloading a file, choosing its encoding, a saved session, reopening a
+  closed tab and merging tabs keep the same order and colours.
 - A tab of a smaller log (read into memory) no longer stutters while
   scrolling on a busy machine: drawing the lines and recounting the marks on
   the scroll bar waited for each other on a lock taken by every conversion

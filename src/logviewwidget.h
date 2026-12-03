@@ -887,6 +887,9 @@ private:
     void finishPendingPosition(const RecordKey* key);
     void retryPendingPosition();
 
+    // Файл — в список вкладки и номер цвета по порядку добавления (Q-27).
+    void appendLoadedFile(const LogFilePtr& logFile);
+
     // ---- Память файла (R-4, шаг 2) -------------------------------------------------
     bool fileMemoryActive() const;
     // Найти и применить память файла; true — файл уже добавлен (applyState

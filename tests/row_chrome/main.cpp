@@ -30,6 +30,11 @@
 //   • высокая строка: полоса цвета — в любой видимой части, метка — у верха
 //     вьюпорта с путём в подсказке;
 //   • hit-test: выделение мышью попадает в те же символы с колонкой и без.
+// Q-27, порядок файлов: номер цвета и место в легенде — по порядку
+// добавления во вкладку (до порций и до конца распаковки .gz), на обоих
+// бэкендах; не меняются после перечитывания, полной перезагрузки, снимка
+// (снять → открыть) и объединения вкладок; порции, пришедшие в обратном
+// порядке, на уровне модели (оба стора) порядка не меняют.
 // ============================================================================
 
 #include "LogListView.h"
@@ -43,6 +48,8 @@
 #include "shortcount.h"
 #include "shortcutmanager.h"
 #include "testdocuments.h"
+#include "gzipbytes.h"
+#include "documentstate.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -631,6 +638,155 @@ static void checkLegendCounts(LogViewWidget& tab, const QString& label)
         const int expected = rows.value(legend->chipFile(i));
         CHECK(legend->chipText(i).endsWith(QLatin1Char(' ') + QString::number(expected)),
               QStringLiteral("%1: chip %2 '%3' counts %4 lines").arg(label).arg(i).arg(legend->chipText(i)).arg(expected));
+    }
+}
+
+// Q-27: номер цвета и место в легенде файл получает, когда его ДОБАВИЛИ во
+// вкладку, а не когда пришла его первая порция (у резидентной это решала
+// гонка парсеров). Сразу после добавления — до порций и до конца
+// распаковки сжатого — номера известны и равны порядку добавления, после
+// загрузки, перечитывания, снимка и объединения вкладок не меняются.
+static void checkAddOrder(const QDir& dir, bool indexed)
+{
+    const QString label = indexed ? QStringLiteral("indexed") : QStringLiteral("resident");
+    section(indexed ? "add order, indexed: colour ordinals" : "add order, resident: colour ordinals");
+    AppSettings& settings = AppSettings::instance();
+    settings.setIndexedThresholdMB(indexed ? 0 : 512);
+    settings.setFileLabelMode(FileLabelMode::Name);
+    const bool rememberBefore = settings.rememberFileState();
+    settings.setRememberFileState(false);
+    const auto restore = qScopeGuard([&] { settings.setRememberFileState(rememberBefore); });
+
+    // A — большой (его строки придут последними), B — сжатый, C — маленький.
+    const QString a = testdocs::writeFile(dir, QStringLiteral("order-a-%1.log").arg(label),
+                                          fileLines(QStringLiteral("aa"), 20000, 0));
+    const QString b = testdocs::writeFile(dir, QStringLiteral("order-b-%1.log.gz").arg(label),
+                                          testgzip::gzip(fileLines(QStringLiteral("bb"), 30, 1)));
+    const QString c = testdocs::writeFile(dir, QStringLiteral("order-c-%1.log").arg(label),
+                                          fileLines(QStringLiteral("cc"), 20, 3));
+    const QStringList sources{a, b, c};
+    const auto sourceOf = [](const LogFilePtr& lf) { return lf ? lf->source().path : QString(); };
+
+    // Номера и легенда против заданного порядка источников.
+    const auto checkOrder = [&](LogViewWidget& tab, const QStringList& expected, const QString& what,
+                                bool loaded) {
+        LogModel& model = *tab.model();
+        const QList<LogFilePtr> files = tab.loadedFiles();
+        CHECK(files.size() == expected.size(), QStringLiteral("%1 %2: %3 files").arg(label, what).arg(files.size()));
+        for (int i = 0; i < files.size(); ++i) {
+            CHECK(sourceOf(files[i]) == expected.value(i),
+                  QStringLiteral("%1 %2: file %3 is %4").arg(label, what).arg(i).arg(sourceOf(files[i])));
+            CHECK(model.fileColorOrdinal(files[i]->filePath) == i,
+                  QStringLiteral("%1 %2: ordinal of %3 = %4").arg(label, what, sourceOf(files[i]))
+                      .arg(model.fileColorOrdinal(files[i]->filePath)));
+        }
+        const QVector<LogModel::LabeledFile>& labeled = model.labeledFiles();
+        if (!loaded)
+            return; // до порций — только номера
+        CHECK(labeled.size() == expected.size(), QStringLiteral("%1 %2: %3 labeled").arg(label, what).arg(labeled.size()));
+        for (int i = 0; i < labeled.size(); ++i)
+            CHECK(sourceOf(labeled[i].file) == expected.value(i) && labeled[i].colorOrdinal == i,
+                  QStringLiteral("%1 %2: labeled %3 is %4 (#%5)").arg(label, what).arg(i)
+                      .arg(sourceOf(labeled[i].file)).arg(labeled[i].colorOrdinal));
+        FileLegend* legend = tab.fileLegend();
+        CHECK(legend->chipCount() == expected.size(), QStringLiteral("%1 %2: chips").arg(label, what));
+        for (int i = 0; i < legend->chipCount(); ++i)
+            CHECK(legend->chipFile(i) && sourceOf(model.labeledFiles()[i].file) == expected.value(i)
+                      && legend->chipFile(i) == model.labeledFiles()[i].file.get(),
+                  QStringLiteral("%1 %2: chip %3").arg(label, what).arg(i));
+    };
+
+    LogViewWidget tab;
+    tab.setParserPattern(testdocs::buildSchema());
+    tab.resize(900, 500);
+    tab.show();
+    tab.addLogFile(a);
+    tab.addLogFile(b);
+    tab.addLogFile(c);
+    checkOrder(tab, sources, QStringLiteral("right after adding"), false);
+    CHECK(settledTab(tab), label + ": files load");
+    checkOrder(tab, sources, QStringLiteral("loaded"), true);
+
+    // Перечитывание (выбор кодировки) и полная перезагрузка цвет не меняют.
+    const QList<LogFilePtr> files = tab.loadedFiles();
+    if (files.size() == 3) {
+        tab.setFileEncoding(files[2], TextEncoding::Windows1251);
+        CHECK(settledTab(tab), label + ": re-read settles");
+        checkOrder(tab, sources, QStringLiteral("after re-read"), true);
+        testdocs::writeFile(dir, QFileInfo(c).fileName(), fileLines(QStringLiteral("rw"), 25, 5));
+        tab.reloadChangedFiles(true);
+        CHECK(settledTab(tab), label + ": full reload settles");
+        checkOrder(tab, sources, QStringLiteral("after full reload"), true);
+    }
+
+    // Снимок: снять → закрыть → открыть — тот же порядок и цвета.
+    const TabState state = tab.captureState();
+    {
+        LogViewWidget restored;
+        restored.setParserPattern(testdocs::buildSchema());
+        restored.resize(900, 500);
+        restored.show();
+        restored.applyState(state);
+        checkOrder(restored, sources, QStringLiteral("snapshot, right after applying"), false);
+        CHECK(settledTab(restored), label + ": snapshot loads");
+        checkOrder(restored, sources, QStringLiteral("snapshot loaded"), true);
+    }
+
+    // Объединение: свои файлы принимающей вкладки первыми, затем файлы
+    // исходной в её порядке.
+    {
+        LogViewWidget merged;
+        merged.setParserPattern(testdocs::buildSchema());
+        merged.resize(900, 500);
+        merged.show();
+        merged.addLogFile(c);
+        CHECK(settledTab(merged), label + ": merge target loads");
+        merged.addFilesFrom(tab);
+        checkOrder(merged, {c, a, b}, QStringLiteral("merged, right after"), false);
+        CHECK(settledTab(merged), label + ": merged tab loads");
+        checkOrder(merged, {c, a, b}, QStringLiteral("merged loaded"), true);
+    }
+}
+
+// Q-27 на уровне модели: файлы зарегистрированы в порядке A, B, а порции
+// приходят в обратном (B целиком раньше A) — у резидентного стора
+// (слияние батчей) и у индексного (подключение B раньше A). Номера и
+// легенда — по регистрации.
+static void checkReversedPortions(const QDir& dir)
+{
+    section("add order: portions arrive in reverse order");
+    const QString a = testdocs::writeFile(dir, QStringLiteral("reverse-a.log"),
+                                          fileLines(QStringLiteral("aa"), 50, 0));
+    const QString b = testdocs::writeFile(dir, QStringLiteral("reverse-b.log"),
+                                          fileLines(QStringLiteral("bb"), 30, 1));
+    for (const bool indexed : {false, true}) {
+        const QString label = indexed ? QStringLiteral("indexed") : QStringLiteral("resident");
+        testdocs::Document doc;
+        doc.model = std::make_unique<LogModel>();
+        doc.model->registerFile(a);
+        doc.model->registerFile(b);
+        CHECK(doc.model->fileColorOrdinal(a) == 0 && doc.model->fileColorOrdinal(b) == 1,
+              label + ": ordinals before any portion");
+        if (indexed)
+            testdocs::addIndexedFiles(doc, {b, a}, testdocs::buildSchema());
+        else
+            testdocs::addResidentFiles(doc, {b, a}, testdocs::buildSchema());
+        CHECK(testdocs::settle(*doc.model), label + ": settles");
+        const QVector<LogModel::LabeledFile>& files = doc.model->labeledFiles();
+        CHECK(files.size() == 2 && files[0].file->filePath == a && files[0].colorOrdinal == 0
+                  && files[1].file->filePath == b && files[1].colorOrdinal == 1,
+              QStringLiteral("%1: legend order A, B (%2 files)").arg(label).arg(files.size()));
+        // Файл без регистрации (запасной путь) — номер с первой порции, после.
+        const QString c = testdocs::writeFile(dir, QStringLiteral("reverse-c-%1.log").arg(label),
+                                              fileLines(QStringLiteral("cc"), 10, 3));
+        if (indexed)
+            testdocs::addIndexedFiles(doc, {c}, testdocs::buildSchema());
+        else
+            testdocs::addResidentFiles(doc, {c}, testdocs::buildSchema());
+        CHECK(testdocs::settle(*doc.model), label + ": third file settles");
+        CHECK(doc.model->fileColorOrdinal(c) == 2 && doc.model->fileColorOrdinal(a) == 0
+                  && doc.model->fileColorOrdinal(b) == 1,
+              label + ": unregistered file gets the next ordinal, others keep theirs");
     }
 }
 
@@ -1574,6 +1730,9 @@ int main(int argc, char** argv)
     checkScrollRepaint(dir);
     checkFileLabelWrap();
     checkFileLabelsTable();
+    checkReversedPortions(dir);
+    checkAddOrder(dir, false);
+    checkAddOrder(dir, true);
     checkMergedTab(dir, false);
     checkMergedTab(dir, true);
     checkMergedTab(dir, false, 16);

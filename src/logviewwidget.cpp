@@ -1283,6 +1283,16 @@ QStringList LogViewWidget::parserFieldNames() const
     return m_fieldLayout.columns;
 }
 
+void LogViewWidget::appendLoadedFile(const LogFilePtr& logFile)
+{
+    // Q-27: номер цвета и место в легенде — по порядку добавления во
+    // вкладку, а не по приходу первой порции (резидентные парсеры файлов
+    // идут параллельно). У сжатого источника путь копии известен уже здесь,
+    // до распаковки.
+    m_loadedFiles.append(logFile);
+    m_model->registerFile(logFile->filePath);
+}
+
 void LogViewWidget::addLogFile(const QString &filePath)
 {
     addLogFile(filePath, FileEncoding());
@@ -1367,7 +1377,7 @@ void LogViewWidget::addFilesFrom(const LogViewWidget& other)
         copy->lastModified = lf->lastModified;
         copy->setSource(lf->source());
         copy->spool = lf->spool;
-        m_loadedFiles.append(copy);
+        appendLoadedFile(copy);
         adoptPendingSchema(copy);
         ArchiveState& as = m_archives[copy->filePath];
         as.unpacked = true;
@@ -1439,7 +1449,7 @@ void LogViewWidget::addLogFile(const QString &requestedPath, const FileEncoding&
         return;
 
     auto logFile = std::make_shared<LogFile>(filePath);
-    m_loadedFiles.append(logFile);
+    appendLoadedFile(logFile);
     adoptPendingSchema(logFile);
     startLoad(logFile, initial);
 }
@@ -1467,7 +1477,7 @@ void LogViewWidget::addStream(const std::shared_ptr<SpoolItem>& spool, const QSt
     source.label = label;
     logFile->setSource(source);
     logFile->spool = spool;
-    m_loadedFiles.append(logFile);
+    appendLoadedFile(logFile);
     adoptPendingSchema(logFile);
     startLoad(logFile, initial);
 }
@@ -1790,7 +1800,7 @@ void LogViewWidget::addArchive(const QString& archivePath, const FileEncoding& i
     source.member = member;
     logFile->setSource(source);
     logFile->spool = item;
-    m_loadedFiles.append(logFile);
+    appendLoadedFile(logFile);
     adoptPendingSchema(logFile);
 
     ArchiveState& as = m_archives[logFile->filePath];

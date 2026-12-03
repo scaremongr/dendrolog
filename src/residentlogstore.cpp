@@ -346,8 +346,8 @@ void ResidentLogStore::setEntries(const QVector<std::shared_ptr<LogEntry>>& entr
     m_allEntries = entries;
     recountFileLines();
 
-    // Полное обновление: цвета файлов назначаются заново в порядке появления.
-    m_model.resetFileColors();
+    // Полное обновление: номера цветов уже назначенных файлов остаются
+    // (Q-27: порядок добавления), новые файлы — в порядке появления.
     for (const auto& entry : m_allEntries) {
         if (entry && entry->sourceFile())
             m_model.ensureFileColor(entry->sourceFile()->filePath);
