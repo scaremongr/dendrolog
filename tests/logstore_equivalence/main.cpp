@@ -1042,12 +1042,30 @@ static BruteRange bruteRange(const LogScanSnapshot& snap)
     return r;
 }
 
-// Корзины перебором: логическая запись — серия строк одной записи одного файла.
-static QVector<quint32> bruteBins(const LogScanSnapshot& snap, qint64 tMin, qint64 tMax,
-                                  int bins, bool errorsOnly)
+// Корзина момента перебором (U-52): первая корзина сетки, полуоткрытый
+// интервал которой содержит момент, — без деления, сравнением с границами;
+// момент вне сетки — в крайнюю (так считает и расчёт: шкала покрывает
+// данные, фильтр — только расширяет). -1 — сетка не покрывает момент,
+// хотя должна.
+static int bruteBinOf(const TimeBins::Grid& g, qint64 ts)
 {
-    QVector<quint32> out(bins, 0);
-    const qint64 span = qMax<qint64>(1, tMax - tMin);
+    if (ts < g.startMs)
+        return 0;
+    qint64 lo = g.startMs;
+    for (int b = 0; b < g.count; ++b, lo += g.stepMs) {
+        if (ts >= lo && ts < lo + g.stepMs)
+            return b;
+    }
+    return g.count - 1;
+}
+
+// Корзины перебором: логическая запись — серия строк одной записи одного
+// файла. part — номер файла в files (U-45), -1 — «прочие», -2 — все файлы.
+static QVector<quint32> bruteBins(const LogScanSnapshot& snap, const TimeBins::Grid& g,
+                                  bool errorsOnly, const QVector<const LogFile*>& files = {},
+                                  int part = -2)
+{
+    QVector<quint32> out(g.count, 0);
     int prevId = 0;
     const LogFile* prevFile = nullptr;
     for (qint64 row = 0; row < snap.rowCount(); ++row) {
@@ -1059,34 +1077,35 @@ static QVector<quint32> bruteBins(const LogScanSnapshot& snap, qint64 tMin, qint
             continue;
         if (errorsOnly && m.level != LogLevel::Error)
             continue;
-        const qint64 ts = qBound(tMin, m.timestampMs, tMax);
-        ++out[int(qMin<qint64>(bins - 1, (ts - tMin) * bins / span))];
+        if (part != -2 && files.indexOf(m.sourceFile) != part)
+            continue;
+        ++out[bruteBinOf(g, m.timestampMs)];
     }
     return out;
 }
 
-// Корзины по файлам (U-45) перебором: part — номер файла в files, -1 —
-// «прочие» (файл не из списка).
-static QVector<quint32> bruteFileBins(const LogScanSnapshot& snap, qint64 tMin, qint64 tMax,
-                                      int bins, const QVector<const LogFile*>& files, int part)
+// Сетка таймлайна (U-52): шкала — края сетки, сетка покрывает диапазон
+// [lo, hi], корзин не больше maxBins, длительность — из ряда, границы
+// кратны ей в местном времени, и меньшая длительность ряда дала бы больше
+// maxBins корзин (наименьшая подходящая).
+static void checkGrid(const QString& tag, const TimeHistogram& h, qint64 lo, qint64 hi, int maxBins)
 {
-    QVector<quint32> out(bins, 0);
-    const qint64 span = qMax<qint64>(1, tMax - tMin);
-    int prevId = 0;
-    const LogFile* prevFile = nullptr;
-    for (qint64 row = 0; row < snap.rowCount(); ++row) {
-        const LogEntryMeta m = snap.metaAt(row);
-        const bool continuation = row > 0 && m.logicalEntryId == prevId && m.sourceFile == prevFile;
-        prevId = m.logicalEntryId;
-        prevFile = m.sourceFile;
-        if (continuation || !hasTimestampMs(m.timestampMs))
-            continue;
-        if (files.indexOf(m.sourceFile) != part)
-            continue;
-        const qint64 ts = qBound(tMin, m.timestampMs, tMax);
-        ++out[int(qMin<qint64>(bins - 1, (ts - tMin) * bins / span))];
+    const TimeBins::Grid& g = h.grid;
+    const qint64 off = TimeBins::localOffsetMs(lo);
+    const QVector<qint64>& steps = TimeBins::niceSteps();
+    const int at = int(steps.indexOf(g.stepMs));
+    bool minimal = at >= 0;
+    if (at > 0) {
+        const qint64 prev = steps[at - 1];
+        minimal = TimeBins::floorDiv(hi + off, prev) - TimeBins::floorDiv(lo + off, prev) + 1 > qMax(2, maxBins);
     }
-    return out;
+    CHECK(h.hasData && h.tMin == g.startMs && h.tMax == g.endMs() && g.startMs <= lo && g.endMs() > hi
+              && g.count >= 1 && g.count <= qMax(2, maxBins) && at >= 0
+              && TimeBins::floorDiv(g.startMs + off, g.stepMs) * g.stepMs == g.startMs + off && minimal
+              && h.totalPrefix.size() == g.count + 1,
+          tag + QStringLiteral(": сетка %1 + %2 × %3 (шкала %4 — %5) для %6 — %7, %8 корзин")
+                    .arg(g.startMs).arg(g.count).arg(g.stepMs).arg(h.tMin).arg(h.tMax)
+                    .arg(lo).arg(hi).arg(maxBins));
 }
 
 static QVector<quint32> binsOf(const QVector<quint32>& prefix)
@@ -1128,15 +1147,26 @@ static void checkTimeRangeAgainstScan(const QString& what, const LogModel& m)
             continue;
         }
 
-        // Таймлайн без фильтра времени: шкала — диапазон данных, корзины — перебор.
+        // Таймлайн без фильтра времени: шкала — сетка над диапазоном данных
+        // (U-52: «круглые» корзины, выровненные), корзины — перебор.
         const TimeHistogram h = TimeHistogram::build(snap, kTestBins, 0, 0, false);
-        CHECK(h.hasData && h.tMin == want.lo && h.tMax == want.hi,
-              tag + QStringLiteral(": шкала таймлайна %1 — %2, ожидалось %3 — %4")
-                        .arg(h.tMin).arg(h.tMax).arg(want.lo).arg(want.hi));
-        CHECK_EQ(describe(binsOf(h.totalPrefix)), describe(bruteBins(snap, want.lo, want.hi, kTestBins, false)),
+        CHECK(h.rangeMin == want.lo && h.rangeMax == want.hi,
+              tag + QStringLiteral(": диапазон таймлайна %1 — %2, ожидалось %3 — %4")
+                        .arg(h.rangeMin).arg(h.rangeMax).arg(want.lo).arg(want.hi));
+        checkGrid(tag, h, want.lo, want.hi, kTestBins);
+        const TimeBins::Grid grid = h.grid;
+        CHECK_EQ(describe(binsOf(h.totalPrefix)), describe(bruteBins(snap, grid, false)),
                  tag + QStringLiteral(": корзины таймлайна"));
-        CHECK_EQ(describe(binsOf(h.errorPrefix)), describe(bruteBins(snap, want.lo, want.hi, kTestBins, true)),
+        CHECK_EQ(describe(binsOf(h.errorPrefix)), describe(bruteBins(snap, grid, true)),
                  tag + QStringLiteral(": корзины ошибок"));
+        // Другая ширина — та же сумма, своя сетка.
+        for (const int width : { 1, 7, 300 }) {
+            const TimeHistogram wh = TimeHistogram::build(snap, width, 0, 0, false);
+            checkGrid(tag + QStringLiteral(" / %1 корзин").arg(width), wh, want.lo, want.hi, width);
+            CHECK(wh.totalPrefix.last() == h.totalPrefix.last()
+                      && describe(binsOf(wh.totalPrefix)) == describe(bruteBins(snap, wh.grid, false)),
+                  tag + QStringLiteral(": корзины при %1 корзинах").arg(width));
+        }
 
         // Части по файлам (U-45): файлы вкладки в порядке первой встречи (все
         // строки, скрытые фильтром тоже), затем только первый — остальные
@@ -1158,22 +1188,22 @@ static void checkTimeRangeAgainstScan(const QString& what, const LogModel& m)
             CHECK(fh.totalPrefix == h.totalPrefix && fh.errorPrefix == h.errorPrefix,
                   ftag + QStringLiteral(": части меняют итог"));
             CHECK(fh.files == files && fh.filePrefix.size() == files.size()
-                      && fh.otherPrefix.size() == kTestBins + 1,
+                      && fh.otherPrefix.size() == grid.count + 1 && fh.grid == grid,
                   ftag + QStringLiteral(": набор частей"));
-            if (fh.filePrefix.size() != files.size() || fh.otherPrefix.size() != kTestBins + 1)
+            if (fh.filePrefix.size() != files.size() || fh.otherPrefix.size() != grid.count + 1)
                 continue;
             for (int k = 0; k < files.size(); ++k) {
                 CHECK_EQ(describe(binsOf(fh.filePrefix[k])),
-                         describe(bruteFileBins(snap, want.lo, want.hi, kTestBins, files, k)),
+                         describe(bruteBins(snap, grid, false, files, k)),
                          ftag + QStringLiteral(": файл %1").arg(k));
                 if (files[k] && m.hiddenFiles().contains(files[k]->filePath))
                     CHECK(fh.filePrefix[k].last() == 0, ftag + QStringLiteral(": скрытый файл %1 в таймлайне").arg(k));
             }
             CHECK_EQ(describe(binsOf(fh.otherPrefix)),
-                     describe(bruteFileBins(snap, want.lo, want.hi, kTestBins, files, -1)),
+                     describe(bruteBins(snap, grid, false, files, -1)),
                      ftag + QStringLiteral(": прочие файлы"));
             bool sums = true;
-            for (int b = 0; b <= kTestBins && sums; ++b) {
+            for (int b = 0; b <= grid.count && sums; ++b) {
                 quint32 sum = fh.otherPrefix[b];
                 for (const QVector<quint32>& part : fh.filePrefix)
                     sum += part[b];
@@ -1202,13 +1232,101 @@ static void checkTimeRangeAgainstScan(const QString& what, const LogModel& m)
             const TimeHistogram fh = TimeHistogram::build(snap, kTestBins, f.from, f.to, true);
             const qint64 expMin = TimeBins::clampMs(qMin(f.from, want.lo));
             const qint64 expMax = TimeBins::clampMs(qMax(f.to, want.hi));
-            CHECK(fh.hasData && fh.tMin == expMin && fh.tMax == expMax,
-                  tag + QStringLiteral(": фильтр %1 — шкала %2 — %3, ожидалось %4 — %5")
-                            .arg(QString::fromUtf8(f.name)).arg(fh.tMin).arg(fh.tMax)
+            CHECK(fh.hasData && fh.rangeMin == expMin && fh.rangeMax == expMax,
+                  tag + QStringLiteral(": фильтр %1 — диапазон %2 — %3, ожидалось %4 — %5")
+                            .arg(QString::fromUtf8(f.name)).arg(fh.rangeMin).arg(fh.rangeMax)
                             .arg(expMin).arg(expMax));
-            CHECK_EQ(describe(binsOf(fh.totalPrefix)), describe(bruteBins(snap, expMin, expMax, kTestBins, false)),
+            checkGrid(tag + QStringLiteral(": фильтр ") + QString::fromUtf8(f.name), fh, expMin, expMax, kTestBins);
+            CHECK_EQ(describe(binsOf(fh.totalPrefix)), describe(bruteBins(snap, fh.grid, false)),
                      tag + QStringLiteral(": фильтр ") + QString::fromUtf8(f.name) + QStringLiteral(": корзины"));
         }
+    }
+}
+
+// Выбор сетки таймлайна (U-52) — таблица «диапазон, число корзин, смещение
+// зоны → длительность и выровненные границы» и случайные диапазоны против
+// свойств: сетка покрывает диапазон, корзин не больше заданного, начало
+// кратно длительности в местном времени, длительность — наименьшая из ряда.
+static void testTimelineGrid()
+{
+    g_context = QStringLiteral("U-52 / сетка таймлайна");
+    g_contextFailures = 0;
+    constexpr qint64 kS = 1000, kMin = 60 * kS, kH = 60 * kMin, kDay = 24 * kH;
+    const qint64 t0908 = QDateTime(QDate(2026, 3, 5), QTime(9, 8), QTimeZone::UTC).toMSecsSinceEpoch();
+    const qint64 t0010 = QDateTime(QDate(2026, 3, 5), QTime(0, 10), QTimeZone::UTC).toMSecsSinceEpoch();
+    const qint64 year1 = QDateTime(QDate(1, 1, 1), QTime(0, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+    const qint64 year9999 = QDateTime(QDate(9999, 12, 31), QTime(0, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+    const struct {
+        const char* name;
+        qint64 lo, hi;
+        int maxBins;
+        qint64 offset;
+        qint64 start, step;
+        int count;
+    } cases[] = {
+        { "одна точка", 0, 0, 100, 0, 0, 1, 1 },
+        { "одна точка, не круглая", 1234567, 1234567, 100, 0, 1234567, 1, 1 },
+        { "13 500 записей за полчаса, 1264 px", t0908 + 3417, t0908 + 3417 + 30 * kMin, 1264 / 5, 0,
+          t0908, 10 * kS, 181 },
+        { "сутки, зона +05:30 — часы по местному", t0010, t0010 + kDay, 30, 5 * kH + 30 * kMin,
+          t0010 - 40 * kMin, kH, 25 },
+        { "через эпоху", -1500, 1500, 10, 0, -1500, 500, 7 },
+        { "конец перед началом — точка", 5000, 1000, 10, 0, 5000, 1, 1 },
+        { "ноль корзин — не больше двух", t0908, t0908 + 10 * kDay, 0, 0, 0, 0, 0 },
+        { "годы 0001–9999", year1, year9999, 100, 0, 0, 200 * 365 * kDay, 0 },
+        { "неделя, 1 корзина в час не помещается", t0908, t0908 + 7 * kDay, 50, 0, 0, 6 * kH, 0 },
+    };
+    for (const auto& c : cases) {
+        const TimeBins::Grid g = TimeBins::chooseGrid(c.lo, c.hi, c.maxBins, c.offset);
+        const QString what = QString::fromUtf8(c.name);
+        if (c.step)
+            CHECK(g.stepMs == c.step, what + QStringLiteral(": длительность %1, ожидалась %2").arg(g.stepMs).arg(c.step));
+        if (c.count)
+            CHECK(g.count == c.count && g.startMs == c.start,
+                  what + QStringLiteral(": %1 корзин с %2, ожидалось %3 с %4")
+                             .arg(g.count).arg(g.startMs).arg(c.count).arg(c.start));
+        CHECK(g.count >= 1 && g.count <= qMax(2, c.maxBins) && g.startMs <= TimeBins::clampMs(c.lo)
+                  && g.endMs() > TimeBins::clampMs(qMax(c.lo, c.hi))
+                  && TimeBins::floorDiv(g.startMs + c.offset, g.stepMs) * g.stepMs == g.startMs + c.offset,
+              what + QStringLiteral(": сетка %1 + %2 × %3").arg(g.startMs).arg(g.count).arg(g.stepMs));
+    }
+    // Ряд «круглых» длительностей.
+    const QVector<qint64>& steps = TimeBins::niceSteps();
+    for (const qint64 want : { qint64(1), qint64(2), qint64(5), 10 * kS, 15 * kS, 30 * kS, kMin, 15 * kMin,
+                               kH, 3 * kH, 12 * kH, kDay, 365 * kDay })
+        CHECK(steps.contains(want), QStringLiteral("в ряду длительностей нет %1 мс").arg(want));
+    CHECK(std::is_sorted(steps.begin(), steps.end()) && steps.last() >= 100000LL * 365 * kDay,
+          QStringLiteral("ряд длительностей не по возрастанию или короток"));
+
+    // Случайные диапазоны (и до 1970, и годы 0001–9999) против свойств.
+    QRandomGenerator rng(52u);
+    const qint64 minMs = TimeBins::supportedMinMs(), maxMs = TimeBins::supportedMaxMs();
+    for (int i = 0; i < 4000; ++i) {
+        const int scale = int(rng.bounded(15));
+        qint64 span = 1;
+        for (int k = 0; k < scale; ++k)
+            span *= 10;
+        span = qint64(rng.generateDouble() * double(span));
+        const qint64 lo = minMs + qint64(rng.generateDouble() * double(maxMs - minMs - span));
+        const qint64 hi = lo + span;
+        const int maxBins = int(rng.bounded(1, 1200));
+        const qint64 offset = (qint64(rng.bounded(57)) - 28) * 30 * kMin; // −14:00 … +14:00
+        const TimeBins::Grid g = TimeBins::chooseGrid(lo, hi, maxBins, offset);
+        const int at = int(steps.indexOf(g.stepMs));
+        bool minimal = at >= 0;
+        if (at > 0) {
+            const qint64 prev = steps[at - 1];
+            minimal = TimeBins::floorDiv(hi + offset, prev) - TimeBins::floorDiv(lo + offset, prev) + 1 > qMax(2, maxBins);
+        }
+        bool placed = true;
+        for (const qint64 ts : { lo, hi, lo + span / 2 }) {
+            const int b = g.binOf(ts);
+            placed = placed && g.binStartMs(b) <= ts && ts < g.binStartMs(b) + g.stepMs;
+        }
+        CHECK(g.count >= 1 && g.count <= qMax(2, maxBins) && g.startMs <= lo && g.endMs() > hi && minimal && placed
+                  && TimeBins::floorDiv(g.startMs + offset, g.stepMs) * g.stepMs == g.startMs + offset,
+              QStringLiteral("случайный диапазон %1 — %2, %3 корзин, смещение %4: сетка %5 + %6 × %7")
+                  .arg(lo).arg(hi).arg(maxBins).arg(offset).arg(g.startMs).arg(g.count).arg(g.stepMs));
     }
 }
 
@@ -3056,6 +3174,7 @@ int main(int argc, char** argv)
         }
     }
 
+    if (qEnvironmentVariableIsSet("EQ_ONLY_GRID")) { testTimelineGrid(); testUnorderedTimeRange(dir, schema, fieldNames, fileA); return g_failures ? 1 : 0; }
     if (qEnvironmentVariableIsSet("EQ_ONLY_KEYED")) { testKeyedSchemas(dir); return g_failures ? 1 : 0; }
     if (qEnvironmentVariableIsSet("EQ_ONLY_MIXED")) { testMixedSchemas(dir); return g_failures ? 1 : 0; }
     if (qEnvironmentVariableIsSet("EQ_ONLY_ANSI")) { testAnsiSequences(dir, schema, fieldNames); return g_failures ? 1 : 0; }
@@ -3086,6 +3205,7 @@ int main(int argc, char** argv)
 
     testSingleFileOrdering(fileA, fileC, schema, fieldNames);
     testSingleFileUnsortedLookups(fileC, schema, fieldNames);
+    testTimelineGrid();
     testUnorderedTimeRange(dir, schema, fieldNames, fileA);
     testZonedMerge(dir, schema);
     testPre1970Merge(dir, schema);

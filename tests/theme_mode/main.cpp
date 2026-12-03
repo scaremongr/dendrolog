@@ -58,6 +58,8 @@
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
+#include <QRegularExpression>
 #include <QToolButton>
 #include <QSettings>
 #include <QSplitter>
@@ -1118,6 +1120,101 @@ static void checkTimelineFileColors(const QDir& dir)
         }
         CHECK(named[0] && named[1], QStringLiteral("timeline: column hovers do not name the files with their counts (%1, %2)")
                                         .arg(named[0]).arg(named[1]));
+    }
+
+    // Столбики шире пикселя (U-52): 40 минут на 504 px графика — корзины по
+    // 30 с (меньшие из ряда дали бы больше 100 корзин), границы — :00 и :30;
+    // столбик — от края корзины до следующей за вычетом зазора в 1 px;
+    // плашка — «интервал · N entries»; столбик под курсором подсвечен.
+    {
+        const TimeBins::Grid grid = timeline.grid();
+        CHECK(grid.stepMs == 30000 && grid.count > 50 && grid.count <= 100
+                  && QDateTime::fromMSecsSinceEpoch(grid.startMs).time().second() % 30 == 0
+                  && QDateTime::fromMSecsSinceEpoch(grid.startMs).time().msec() == 0,
+              QStringLiteral("timeline: grid %1 × %2 ms from %3, expected 30 s bins on :00/:30")
+                  .arg(grid.count).arg(grid.stepMs)
+                  .arg(QDateTime::fromMSecsSinceEpoch(grid.startMs).toString(QStringLiteral("HH:mm:ss.zzz"))));
+
+        const QImage image = grabOf(timeline);
+        const QRgb background = timeline.palette().color(QPalette::Base).rgb();
+        int measured = 0;
+        for (int b = 0; b < grid.count && measured < 6; ++b) {
+            const QRect r = timeline.binRect(b);
+            // Строка, где у столбика корзины есть цвет файла.
+            int y = -1;
+            QRgb bar = 0;
+            for (int yy = r.bottom(); yy >= r.top() && y < 0; --yy) {
+                for (int i = 0; i < 2 && y < 0; ++i) {
+                    if (image.pixel(r.left(), yy) == colorOf(i).rgb()) {
+                        y = yy;
+                        bar = colorOf(i).rgb();
+                    }
+                }
+            }
+            if (y < 0)
+                continue;
+            int run = 0;
+            while (r.left() + run < image.width() && image.pixel(r.left() + run, y) == bar)
+                ++run;
+            ++measured;
+            CHECK(run >= 4 && run == r.width() - 1 && image.pixel(r.right(), y) == background,
+                  QStringLiteral("timeline: bin %1 is %2 px wide, its bar %3 px, expected the bin minus a 1 px gap")
+                      .arg(b).arg(r.width()).arg(run));
+        }
+        CHECK(measured > 0, QStringLiteral("timeline: no bar measured"));
+
+        const QRegularExpression rx(QStringLiteral("^(\\d\\d:\\d\\d:\\d\\d) – (\\d\\d:\\d\\d:\\d\\d) · (\\d+) entr(y|ies)$"));
+        int checked = 0;
+        for (int b = 0; b < grid.count; ++b) {
+            const QRect r = timeline.binRect(b);
+            const QStringList lines = timeline.hoverText(r.left() - 8 + r.width() / 2);
+            const QRegularExpressionMatch m = rx.match(lines.value(0));
+            const QTime from = QTime::fromString(m.captured(1), QStringLiteral("HH:mm:ss"));
+            const QTime to = QTime::fromString(m.captured(2), QStringLiteral("HH:mm:ss"));
+            const QDateTime start = QDateTime::fromMSecsSinceEpoch(grid.binStartMs(b));
+            CHECK(m.hasMatch() && from == start.time() && from.secsTo(to) == 30,
+                  QStringLiteral("timeline: bin %1 hover «%2», expected «%3 – … · N entries»")
+                      .arg(b).arg(lines.value(0), start.toString(QStringLiteral("HH:mm:ss"))));
+            checked += m.hasMatch() && m.captured(3).toInt() > 0 ? 1 : 0;
+        }
+        CHECK(checked >= 40, QStringLiteral("timeline: %1 bins with entries in hovers").arg(checked));
+
+        // Подсветка столбика под курсором: пиксель столбика другой, пока
+        // курсор над ним; ушёл — картинка прежняя.
+        int b = 0;
+        QPoint at;
+        for (; b < grid.count; ++b) {
+            const QRect r = timeline.binRect(b);
+            for (int yy = r.bottom(); yy >= r.top() && at.isNull(); --yy)
+                if (image.pixel(r.left(), yy) == colorOf(0).rgb())
+                    at = QPoint(r.left(), yy);
+            if (!at.isNull())
+                break;
+        }
+        QMouseEvent move(QEvent::MouseMove, QPointF(at), timeline.mapToGlobal(QPointF(at)),
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&timeline, &move);
+        const QImage hovered = grabOf(timeline);
+        CHECK(!at.isNull() && hovered.pixel(at) != image.pixel(at),
+              QStringLiteral("timeline: the bar under the cursor is not highlighted"));
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&timeline, &leave);
+        QString where;
+        CHECK(differingPixels(grabOf(timeline), image, &where) == 0,
+              QStringLiteral("timeline: highlight stays after the cursor left: ") + where);
+
+        // Ширина: пересчёт только при смене длительности корзины.
+        timeline.resize(515, 160);
+        CHECK(!timeline.isRebuildPending() && timeline.grid() == grid,
+              QStringLiteral("timeline: a 5 px resize rebuilds the bins"));
+        timeline.resize(260, 160);
+        CHECK(timeline.isRebuildPending(), QStringLiteral("timeline: a narrow dock keeps 30 s bins"));
+        settled();
+        CHECK(timeline.grid().stepMs == 60000 && timeline.grid().count <= 244 / 5,
+              QStringLiteral("timeline: narrow dock — %1 × %2 ms").arg(timeline.grid().count).arg(timeline.grid().stepMs));
+        timeline.resize(520, 160);
+        settled();
+        CHECK(timeline.grid() == grid, QStringLiteral("timeline: the grid after widening back"));
     }
 
     // Файл скрыт фильтром по файлу: его цвета нет, часть одна.

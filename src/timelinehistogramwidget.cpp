@@ -69,10 +69,10 @@ TimelineHistogramWidget::TimelineHistogramWidget(QWidget* parent)
     setMouseTracking(true);
     setCursor(Qt::CrossCursor);
 
-    m_totalPrefix.resize(kBins + 1);
-    m_warnPrefix.resize(kBins + 1);
-    m_errorPrefix.resize(kBins + 1);
-    m_fatalPrefix.resize(kBins + 1);
+    m_totalPrefix.resize(m_grid.count + 1);
+    m_warnPrefix.resize(m_grid.count + 1);
+    m_errorPrefix.resize(m_grid.count + 1);
+    m_fatalPrefix.resize(m_grid.count + 1);
 
     // Режим меток Hidden (U-45): легенды нет — и частей по файлам нет.
     m_fileLabelsHidden = AppSettings::instance().fileLabelMode() == FileLabelMode::Hidden;
@@ -237,13 +237,14 @@ void TimelineHistogramWidget::rebuildHistogram()
     }
 
     const int rows = m_model ? m_model->rowCount() : 0;
+    const int maxBins = maxBinsForWidth(layoutForSize(size()).plotW);
     if (rows <= kAsyncRebuildThresholdRows) {
         // Малые логи: синхронно, поведение прежнее.
         cancelRebuildJob();
         QVector<FilePart> parts = filePartsForModel();
         TimeHistogram h = TimeHistogram::build(
             m_model ? m_model->scanSnapshot(/*filteredOnly=*/true) : LogScanSnapshot(),
-            kBins, fMin, fMax, fValid, nullptr, partFiles(parts));
+            maxBins, fMin, fMax, fValid, nullptr, partFiles(parts));
         applyHistogram(std::move(h), std::move(parts));
         return;
     }
@@ -259,11 +260,11 @@ void TimelineHistogramWidget::rebuildHistogram()
         m_rebuildTimer->start(int(kMinRebuildGapMs - m_lastRebuild.elapsed()));
         return;
     }
-    startRebuildJob(fMin, fMax, fValid);
+    startRebuildJob(fMin, fMax, fValid, maxBins);
 }
 
-void TimelineHistogramWidget::startRebuildJob(qint64 filterMinMs,
-                                              qint64 filterMaxMs, bool filterValid)
+void TimelineHistogramWidget::startRebuildJob(qint64 filterMinMs, qint64 filterMaxMs,
+                                              bool filterValid, int maxBins)
 {
     m_rebuildJobActive = true;
     m_rebuildAgain = false;
@@ -299,8 +300,8 @@ void TimelineHistogramWidget::startRebuildJob(qint64 filterMinMs,
                 }
             });
     watcher->setFuture(QtConcurrent::run(
-        [snap, filterMinMs, filterMaxMs, filterValid, cancel, files]() {
-            return TimeHistogram::build(snap, kBins, filterMinMs, filterMaxMs, filterValid,
+        [snap, filterMinMs, filterMaxMs, filterValid, cancel, files, maxBins]() {
+            return TimeHistogram::build(snap, maxBins, filterMinMs, filterMaxMs, filterValid,
                                         cancel.get(), files);
         }));
 }
@@ -334,6 +335,10 @@ void TimelineHistogramWidget::applyHistogram(HistogramData&& h, QVector<FilePart
     m_fatalPrefix = std::move(h.fatalPrefix);
     m_tMin = h.tMin;
     m_tMax = h.tMax;
+    m_grid = h.grid;
+    m_rangeMin = h.rangeMin;
+    m_rangeMax = h.rangeMax;
+    m_utcOffsetMs = h.utcOffsetMs;
     m_hasData = h.hasData;
     m_cacheDirty = true;
 }
@@ -378,14 +383,35 @@ TimelineHistogramWidget::Layout TimelineHistogramWidget::layoutForSize(const QSi
     return l;
 }
 
-void TimelineHistogramWidget::columnBins(int x, int plotW, int& b0, int& b1) const
+int TimelineHistogramWidget::maxBinsForWidth(int plotW) const
 {
-    b0 = int(qint64(x) * kBins / plotW);
-    b1 = int(qint64(x + 1) * kBins / plotW);
-    if (b1 <= b0)
-        b1 = b0 + 1;
-    b0 = qMin(b0, kBins - 1);
-    b1 = qMin(b1, kBins);
+    return qMax(1, plotW / (kBarPx + kGapPx));
+}
+
+int TimelineHistogramWidget::binAtX(int x, int plotW) const
+{
+    const int count = qMax(1, m_grid.count);
+    return qBound(0, int(qint64(qBound(0, x, plotW - 1)) * count / plotW), count - 1);
+}
+
+int TimelineHistogramWidget::binLeft(int b, int plotW) const
+{
+    const int count = qMax(1, m_grid.count);
+    // Наименьшая колонка x с binAtX(x) == b: ceil(b · plotW / count).
+    return int((qint64(b) * plotW + count - 1) / count);
+}
+
+int TimelineHistogramWidget::binAtColumn(int column) const
+{
+    return binAtX(column, layoutForSize(size()).plotW);
+}
+
+QRect TimelineHistogramWidget::binRect(int bin) const
+{
+    const Layout l = layoutForSize(size());
+    const int x0 = binLeft(bin, l.plotW);
+    const int x1 = binLeft(bin + 1, l.plotW);
+    return QRect(l.plotX + x0, l.plot1.top(), qMax(1, x1 - x0), l.plot2.bottom() - l.plot1.top() + 1);
 }
 
 qint64 TimelineHistogramWidget::timeAtX(int x, const Layout& l) const
@@ -427,15 +453,13 @@ void TimelineHistogramWidget::renderCache()
     p.drawLine(l.plot1.left(), l.plot1.bottom(), l.plot1.right(), l.plot1.bottom());
     p.drawLine(l.plot2.left(), l.plot2.bottom(), l.plot2.right(), l.plot2.bottom());
 
-    // Максимумы по пиксельным колонкам; масштаб каждой дорожки свой.
+    // Максимумы по корзинам; масштаб каждой дорожки свой.
+    const int bins = m_grid.count;
     quint32 max1 = 0, max2 = 0;
-    for (int x = 0; x < l.plotW; ++x) {
-        int b0, b1;
-        columnBins(x, l.plotW, b0, b1);
-        max1 = qMax(max1, rangeCount(m_totalPrefix, b0, b1));
-        max2 = qMax(max2, rangeCount(m_warnPrefix, b0, b1)
-                          + rangeCount(m_errorPrefix, b0, b1)
-                          + rangeCount(m_fatalPrefix, b0, b1));
+    for (int b = 0; b < bins; ++b) {
+        max1 = qMax(max1, binCount(m_totalPrefix, b));
+        max2 = qMax(max2, binCount(m_warnPrefix, b) + binCount(m_errorPrefix, b)
+                          + binCount(m_fatalPrefix, b));
     }
 
     QColor totalColor = t.logDebug;
@@ -451,21 +475,28 @@ void TimelineHistogramWidget::renderCache()
         partColors.append(AppTheme::fileColor(part.colorOrdinal, palette()));
     const bool byFile = !partColors.isEmpty();
 
-    for (int x = 0; x < l.plotW; ++x) {
-        int b0, b1;
-        columnBins(x, l.plotW, b0, b1);
-        const int px = l.plotX + x;
+    // Столбик корзины (U-52): от её левой колонки до левой колонки следующей
+    // за вычетом зазора; столбик не шире kBarPx — без зазора (пусть лучше
+    // сливаются, чем пропадают).
+    for (int b = 0; b < bins; ++b) {
+        const int x0 = binLeft(b, l.plotW);
+        const int x1 = binLeft(b + 1, l.plotW);
+        const int full = x1 - x0;
+        if (full <= 0)
+            continue;
+        const int bw = full > kBarPx ? full - kGapPx : full;
+        const int px = l.plotX + x0;
 
         if (max1 > 0) {
-            const quint32 c = rangeCount(m_totalPrefix, b0, b1);
+            const quint32 c = binCount(m_totalPrefix, b);
             if (c > 0) {
-                // Ненулевые колонки — минимум 1px: одиночная запись должна быть видна.
+                // Ненулевые корзины — минимум 1px: одиночная запись должна быть видна.
                 const int h = qMax(1, qRound(qreal(c) / max1 * (l.plot1.height() - 1)));
                 if (!byFile) {
-                    p.fillRect(px, l.plot1.bottom() - h, 1, h, totalColor);
+                    p.fillRect(px, l.plot1.bottom() - h, bw, h, totalColor);
                 } else {
-                    // Высота столбика — прежняя (итог корзин); части делят её
-                    // по накопленной доле, без зазоров и перекрытий.
+                    // Высота столбика — итог корзины; части делят её по
+                    // накопленной доле, без зазоров и перекрытий.
                     quint64 cum = 0;
                     int y0 = 0;
                     const auto part = [&](quint32 n, const QColor& color) {
@@ -474,12 +505,12 @@ void TimelineHistogramWidget::renderCache()
                         cum += n;
                         const int y1 = int((cum * quint64(h) + c / 2) / c);
                         if (y1 > y0)
-                            p.fillRect(px, l.plot1.bottom() - y1, 1, y1 - y0, color);
+                            p.fillRect(px, l.plot1.bottom() - y1, bw, y1 - y0, color);
                         y0 = y1;
                     };
                     for (int k = 0; k < partColors.size(); ++k)
-                        part(rangeCount(m_filePrefix[k], b0, b1), partColors[k]);
-                    part(rangeCount(m_otherPrefix, b0, b1), totalColor);
+                        part(binCount(m_filePrefix[k], b), partColors[k]);
+                    part(binCount(m_otherPrefix, b), totalColor);
                 }
             }
         }
@@ -493,12 +524,12 @@ void TimelineHistogramWidget::renderCache()
                 h = qMin(h, y - l.plot2.top()); // стопка не выше дорожки
                 if (h <= 0)
                     return;
-                p.fillRect(px, y - h, 1, h, color);
+                p.fillRect(px, y - h, bw, h, color);
                 y -= h;
             };
-            stack(rangeCount(m_warnPrefix, b0, b1), warnColor);
-            stack(rangeCount(m_errorPrefix, b0, b1), errorColor);
-            stack(rangeCount(m_fatalPrefix, b0, b1), fatalColor);
+            stack(binCount(m_warnPrefix, b), warnColor);
+            stack(binCount(m_errorPrefix, b), errorColor);
+            stack(binCount(m_fatalPrefix, b), fatalColor);
         }
     }
 
@@ -618,34 +649,46 @@ void TimelineHistogramWidget::paintAxis(QPainter& p, const Layout& l) const
     }
 }
 
-void TimelineHistogramWidget::hoverLines(int col, int plotW, QVector<InfoLine>* left,
+QString TimelineHistogramWidget::binIntervalText(int b) const
+{
+    constexpr qint64 kDay = 86400000LL;
+    const qint64 step = m_grid.stepMs;
+    const qint64 t0 = m_grid.binStartMs(b);
+    const qint64 t1 = t0 + step;
+    const QDateTime from = QDateTime::fromMSecsSinceEpoch(t0);
+    const QString dateFmt = QStringLiteral("dd.MM.yyyy");
+    if (step >= kDay) {
+        // Сутки и больше: дни корзины включительно.
+        const QDateTime last = QDateTime::fromMSecsSinceEpoch(t1 - 1);
+        if (last.date() == from.date())
+            return from.toString(dateFmt);
+        return from.toString(dateFmt) + QStringLiteral(" – ") + last.toString(dateFmt);
+    }
+    const QDateTime to = QDateTime::fromMSecsSinceEpoch(t1);
+    const QString timeFmt = step < 1000  ? QStringLiteral("HH:mm:ss.zzz")
+                          : step < 60000 ? QStringLiteral("HH:mm:ss")
+                                         : QStringLiteral("HH:mm");
+    // Дата — только если шкала тянется на несколько дней; у конца — если
+    // день другой (корзина до полуночи).
+    const bool severalDays = QDateTime::fromMSecsSinceEpoch(m_tMin).date()
+                          != QDateTime::fromMSecsSinceEpoch(m_tMax - 1).date();
+    const QString fromFmt = severalDays ? dateFmt + QLatin1Char(' ') + timeFmt : timeFmt;
+    const QString toFmt = to.date() != from.date() ? dateFmt + QLatin1Char(' ') + timeFmt : timeFmt;
+    return from.toString(fromFmt) + QStringLiteral(" – ") + to.toString(toFmt);
+}
+
+void TimelineHistogramWidget::hoverLines(int b, QVector<InfoLine>* left,
                                          QVector<InfoLine>* right) const
 {
-    int b0, b1;
-    columnBins(col, plotW, b0, b1);
-    const quint32 total = rangeCount(m_totalPrefix, b0, b1);
-    const quint32 warn  = rangeCount(m_warnPrefix, b0, b1);
-    const quint32 error = rangeCount(m_errorPrefix, b0, b1);
-    const quint32 fatal = rangeCount(m_fatalPrefix, b0, b1);
-
-    // Временной интервал колонки.
-    const qint64 span = qMax<qint64>(1, m_tMax - m_tMin);
-    const qint64 t0 = m_tMin + qint64(col) * span / plotW;
-    const qint64 t1 = m_tMin + qint64(col + 1) * span / plotW;
-    const QDateTime from = QDateTime::fromMSecsSinceEpoch(t0);
-    const QDateTime to   = QDateTime::fromMSecsSinceEpoch(t1);
-    const qint64 colSpan = qMax<qint64>(1, t1 - t0);
-    const QString timeFmt = colSpan < 1000  ? QStringLiteral("HH:mm:ss.zzz")
-                          : colSpan < 60000 ? QStringLiteral("HH:mm:ss")
-                                            : QStringLiteral("HH:mm");
-    const QString timeText =
-        from.toString(QStringLiteral("dd.MM.yyyy ") + timeFmt) + QStringLiteral(" – ")
-        + to.toString(from.date() == to.date() ? timeFmt
-                                               : QStringLiteral("dd.MM.yyyy ") + timeFmt);
+    const quint32 total = binCount(m_totalPrefix, b);
+    const quint32 warn  = binCount(m_warnPrefix, b);
+    const quint32 error = binCount(m_errorPrefix, b);
+    const quint32 fatal = binCount(m_fatalPrefix, b);
 
     const QLocale loc;
-    left->append({ QColor(), timeText });
-    left->append({ QColor(), tr("Records: %1").arg(loc.toString(qlonglong(total))) });
+    const QString entries = total == 1 ? tr("1 entry")
+                                       : tr("%1 entries").arg(loc.toString(qlonglong(total)));
+    left->append({ QColor(), binIntervalText(b) + QStringLiteral(" · ") + entries });
     if (warn > 0)
         left->append({ levelBarColor(LogLevel::Warn),
                        tr("Warn: %1").arg(loc.toString(qlonglong(warn))) });
@@ -666,11 +709,11 @@ void TimelineHistogramWidget::hoverLines(int col, int plotW, QVector<InfoLine>* 
     };
     QVector<FileCount> counts;
     for (int k = 0; k < m_fileParts.size(); ++k) {
-        const quint32 n = rangeCount(m_filePrefix[k], b0, b1);
+        const quint32 n = binCount(m_filePrefix[k], b);
         if (n > 0)
             counts.append({ k, n });
     }
-    quint32 other = rangeCount(m_otherPrefix, b0, b1);
+    quint32 other = binCount(m_otherPrefix, b);
     const int room = kMaxTooltipFiles - (other > 0 ? 1 : 0);
     if (counts.size() > room) {
         const int keep = kMaxTooltipFiles - 1;
@@ -708,7 +751,7 @@ QStringList TimelineHistogramWidget::hoverText(int column) const
         return out;
     const Layout l = layoutForSize(size());
     QVector<InfoLine> left, right;
-    hoverLines(qBound(0, column, l.plotW - 1), l.plotW, &left, &right);
+    hoverLines(binAtX(column, l.plotW), &left, &right);
     for (const InfoLine& ln : std::as_const(left))
         out << ln.text;
     for (const InfoLine& ln : std::as_const(right))
@@ -722,16 +765,26 @@ void TimelineHistogramWidget::paintHoverOverlay(QPainter& p, const Layout& l) co
     if (hx < l.plotX || hx >= l.plotX + l.plotW || m_hoverPos.y() < 0)
         return;
 
-    // Перекрестие через обе дорожки до оси.
-    QColor cross = palette().color(QPalette::Text);
-    cross.setAlpha(80);
-    p.setPen(cross);
-    p.drawLine(hx, l.plot1.top(), hx, l.axis.top() + 3);
+    // Столбик под курсором (U-52): полоса корзины через обе дорожки —
+    // подсветка поверх столбиков и рамка, чтобы было видно, о чём плашка.
+    const int bin = binAtX(hx - l.plotX, l.plotW);
+    {
+        const int x0 = l.plotX + binLeft(bin, l.plotW);
+        const int x1 = l.plotX + binLeft(bin + 1, l.plotW);
+        const QRect band(x0, l.plot1.top(), qMax(1, x1 - x0), l.plot2.bottom() - l.plot1.top() + 1);
+        QColor fill = palette().color(QPalette::Highlight);
+        fill.setAlpha(60);
+        p.fillRect(band, fill);
+        QColor edge = palette().color(QPalette::Highlight);
+        edge.setAlpha(200);
+        p.setPen(edge);
+        p.drawRect(band.adjusted(0, 0, -1, -1));
+    }
 
-    // Два столбца: время, записи и уровни слева, файлы колонки справа
+    // Два столбца: интервал, записи и уровни слева, файлы корзины справа
     // (U-45) — в высоту дока помещается и у слитой вкладки.
     QVector<InfoLine> left, right;
-    hoverLines(hx - l.plotX, l.plotW, &left, &right);
+    hoverLines(bin, &left, &right);
 
     const QFontMetrics fm = fontMetrics();
     const int chip = 8, pad = 6, columnGap = 14;
@@ -899,6 +952,15 @@ void TimelineHistogramWidget::paintEvent(QPaintEvent* /*event*/)
 void TimelineHistogramWidget::resizeEvent(QResizeEvent* event)
 {
     m_cacheDirty = true;
+    // Число корзин зависит от ширины (U-52): пересчёт — только если сетка
+    // для новой ширины другая, и через дебаунс таймера пересборки (протяжка
+    // края дока не считает на каждый пиксель); до него прежние корзины
+    // растягиваются по новой ширине.
+    if (m_hasData) {
+        const int maxBins = maxBinsForWidth(layoutForSize(event->size()).plotW);
+        if (!(TimeBins::chooseGrid(m_rangeMin, m_rangeMax, maxBins, m_utcOffsetMs) == m_grid))
+            scheduleRebuild();
+    }
     QWidget::resizeEvent(event);
 }
 

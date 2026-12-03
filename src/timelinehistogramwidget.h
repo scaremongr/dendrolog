@@ -34,8 +34,14 @@ enum class LogLevel;
 //   • нижняя — только Warn/Error/Fatal, стопкой цветами уровней.
 //     Отдельная дорожка, а не слой поверх общей: у ошибок пики обычно
 //     на порядки ниже общего фона и на общей шкале были бы невидимы.
-// Общая ось времени снизу. Ховер — перекрестие и плашка с точными
-// счётчиками колонки; клик — сигнал timeClicked (клик по дорожке
+// Корзины (U-52) — «круглой» длительности (TimeBins::chooseGrid: 1, 2, 5,
+// 10, 15, 30 с, мин…), выровнены по ней в местном времени; их столько, чтобы
+// столбик был около kBarPx пикселей с зазором kGapPx (на узком доке — уже),
+// обе дорожки — одними корзинами, столбики друг под другом. Смена ширины
+// пересчитывает корзины, только если меняется длительность корзины
+// (дебаунс таймером пересборки; до неё прежние корзины растягиваются).
+// Общая ось времени снизу. Ховер — подсвеченный столбик (полоса через обе
+// дорожки) и плашка с интервалом корзины и точными счётчиками; клик — сигнал timeClicked (клик по дорожке
 // ошибок просит перейти к ближайшей ошибке). setCurrentTime() рисует
 // маркер позиции текущей строки списка.
 //
@@ -45,8 +51,7 @@ enum class LogLevel;
 // без метки — в конце; одно-файловая индексная — порядок файла): шкала —
 // настоящие минимум и максимум меток (TimeHistogram, S-13), получатель клика
 // ищет строку через LogModel::firstVisibleRowAtOrAfter.
-// Сборка: один проход по записям → kBins корзин + префикс-суммы
-// (O(1) на пиксельную колонку при отрисовке, независимо от ширины).
+// Сборка: один проход по записям → корзины + префикс-суммы.
 // Перестройка дебаунсится таймером (rowsInserted при слиянии батчей
 // приходит сериями); статичная картинка кэшируется в QPixmap, при
 // ховере/смене маркера перерисовываются только оверлеи.
@@ -77,9 +82,16 @@ public:
 
     // Для тестов: пересборка ждёт таймера или идёт в воркере.
     bool isRebuildPending() const;
+    // Сетка корзин последнего расчёта (U-52).
+    TimeBins::Grid grid() const { return m_grid; }
+    // Корзина пиксельной колонки column графика и её полоса в координатах
+    // виджета (по x — от начала корзины до начала следующей).
+    int binAtColumn(int column) const;
+    QRect binRect(int bin) const;
     // Строки плашки наведения для пиксельной колонки column графика (0 …
-    // ширина графика − 1): левый столбец (время, записи, уровни), затем
-    // правый — файлы колонки (U-45). Тот же текст, что рисует плашка.
+    // ширина графика − 1) — о её корзине: левый столбец («интервал · N
+    // entries», уровни), затем правый — файлы корзины (U-45). Тот же текст,
+    // что рисует плашка.
     QStringList hoverText(int column) const;
     // Файлы — части столбика (U-45), в порядке частей; пусто — одна серия.
     QStringList filePartLabels() const;
@@ -138,16 +150,22 @@ private:
     // обрезанный отменой результат отбрасывается проверкой поколения).
     using HistogramData = TimeHistogram;
     void applyHistogram(HistogramData&& h, QVector<FilePart> parts);
-    void startRebuildJob(qint64 filterMinMs, qint64 filterMaxMs, bool filterValid);
+    void startRebuildJob(qint64 filterMinMs, qint64 filterMaxMs, bool filterValid, int maxBins);
     // Обесценить полётный джоб (поколение++, cancel-флаг воркеру).
     void cancelRebuildJob();
 
-    // Диапазон корзин [b0, b1) пиксельной колонки x (0..plotW-1).
-    void columnBins(int x, int plotW, int& b0, int& b1) const;
-    static quint32 rangeCount(const QVector<quint32>& prefix, int b0, int b1)
+    // Корзина колонки x (0..plotW-1) и левый край корзины b (0..count)
+    // в колонках графика.
+    int binAtX(int x, int plotW) const;
+    int binLeft(int b, int plotW) const;
+    // Сколько корзин помещается в ширину графика (столбик + зазор).
+    int maxBinsForWidth(int plotW) const;
+    static quint32 binCount(const QVector<quint32>& prefix, int b)
     {
-        return prefix[b1] - prefix[b0];
+        return prefix[b + 1] - prefix[b];
     }
+    // «09:08:00 – 09:08:10» — интервал корзины b.
+    QString binIntervalText(int b) const;
 
     // Части для текущей модели: файлы легенды (≥ 2) без скрытых, не больше
     // maxFileParts(); пусто — одна серия (один файл, режим меток Hidden).
@@ -158,7 +176,7 @@ private:
         QColor  chip; // invalid — строка без чипа
         QString text;
     };
-    void hoverLines(int column, int plotW, QVector<InfoLine>* left, QVector<InfoLine>* right) const;
+    void hoverLines(int bin, QVector<InfoLine>* left, QVector<InfoLine>* right) const;
 
     // Цвет столбиков Warn/Error/Fatal с учётом светлой/тёмной палитры:
     // насыщенные logWarn/logError на светлом фоне не читаются в 1px-колонках,
@@ -189,12 +207,14 @@ private:
     bool m_rebuildAgain = false;
     std::shared_ptr<std::atomic_bool> m_rebuildCancel;
 
-    static constexpr int kBins = 4096;
+    // Столбик и зазор между столбиками (U-52), пиксели.
+    static constexpr int kBarPx = 4;
+    static constexpr int kGapPx = 1;
     // Предел различаемых файлов — число цветов файлов (AppTheme): дальше
     // цвета повторялись бы, и части соседних файлов не различить.
     static int maxFileParts();
 
-    // Префикс-суммы счётчиков по корзинам (размер kBins + 1): количество
+    // Префикс-суммы счётчиков по корзинам (размер m_grid.count + 1): количество
     // в диапазоне корзин — разность двух элементов, последний элемент —
     // итог по всему диапазону (для подписей дорожек).
     QVector<quint32> m_totalPrefix, m_warnPrefix, m_errorPrefix, m_fatalPrefix;
@@ -209,6 +229,10 @@ private:
     // В плашке — не больше стольких файлов, остальные одной строкой.
     static constexpr int kMaxTooltipFiles = 5;
     qint64 m_tMin = 0, m_tMax = 0;   // мс epoch; валидно при m_hasData
+    TimeBins::Grid m_grid;           // корзины; m_tMin/m_tMax — её края
+    // Диапазон и смещение зоны, по которым выбрана сетка: смена ширины
+    // пересчитывает корзины, только если chooseGrid даёт другую.
+    qint64 m_rangeMin = 0, m_rangeMax = 0, m_utcOffsetMs = 0;
     bool   m_hasData = false;
 
     QDateTime m_currentTime;         // маркер текущей строки списка

@@ -54,6 +54,17 @@ All notable changes to DendroLog are documented here. The format follows
   with…**, **Copy Value** and **Edit This Field in the Schema…**.
 
 ### Changed
+- **Timeline bars are several pixels wide.** A bar used to be one pixel, so
+  a busy log looked like noise. Now each bar covers a round interval — 1, 2,
+  5, 10, 15 or 30 seconds or minutes, 1, 2, 3, 6 or 12 hours, a day and so
+  on, the shortest that keeps bars about 4 pixels wide with a 1-pixel gap —
+  and the intervals start on round times (09:08:00 – 09:08:10, not
+  09:08:03.417). Both lanes use the same intervals, so the error bars stand
+  under the bars of all entries. The hover box names the interval and its
+  entries (**09:08:00 – 09:08:10 · 132 entries**), and the bar under the
+  cursor is highlighted. The scale may start a little before the first line
+  and end a little after the last one. Clicks, drags, the time filter and
+  zooming work as before, to the point under the mouse.
 - **Menu items for a tab are greyed out in an empty window.** Without a tab
   every command that acts on one — Go to, bookmarks, time zero, new lines,
   errors and warnings, levels, Show in Full Log, Reset Filters, Save View
