@@ -850,6 +850,12 @@ void FieldSchemaController::onRowsArrived(LogViewWidget* view)
     });
 }
 
+// Строки файла уже в модели вкладки (S-35): их увидит снапшот задания.
+static bool hasPlainRows(const LogViewWidget* view, const LogFilePtr& file)
+{
+    return view && view->model() && view->model()->storedLinesOf(file.get()) > 0;
+}
+
 void FieldSchemaController::startPick(LogViewWidget* view, bool pick, bool userRequested)
 {
     if (!view || !view->model())
@@ -858,12 +864,12 @@ void FieldSchemaController::startPick(LogViewWidget* view, bool pick, bool userR
     // здесь делать нечего.
     // Строки и имя — первого файла вкладки в обычном тексте (у слитой вкладки
     // с JSON-файлом первым меры по его строкам сняли бы схему соседа).
-    // Сначала — файл, чьи строки уже есть (слитая вкладка грузит файлы
-    // порциями вперемешку).
+    // Сначала — файл, чьи строки уже в модели (слитая вкладка грузит файлы
+    // порциями вперемешку; S-35: строки в модели, а не «загрузка идёт»).
     LogFilePtr plainFile;
     for (const bool needRows : {true, false}) {
         for (const LogFilePtr& f : view->loadedFiles())
-            if (f && !view->lineFormat(f).isStructured() && (!needRows || view->fileHasRows(f))) {
+            if (f && !view->lineFormat(f).isStructured() && (!needRows || hasPlainRows(view, f))) {
                 plainFile = f;
                 break;
             }
@@ -966,15 +972,18 @@ void FieldSchemaController::onPickFinished(LogViewWidget* view)
     if (st.job->outcome().sampled == 0 && !st.userRequested) {
         // Строк файла в снапшоте ещё не было: решить по следующей порции.
         // Но порции, пришедшие, пока шло задание, подбор не запускали
-        // (вкладка уже «начала»): если строки текстового файла уже есть —
-        // заново сейчас, иначе вкладка, догрузившаяся за время задания,
-        // осталась бы без подбора (S-33: слитая индексная вкладка — строки
-        // файла в индексе раньше, чем в снапшоте). Предел — на случай, если
-        // снапшот так и не догоняет строки.
+        // (вкладка уже «начала»): если строки текстового файла уже в модели —
+        // заново сейчас (их увидит снапшот нового задания), иначе вкладка,
+        // догрузившаяся за время задания, осталась бы без подбора (S-33).
+        // Строк в модели нет — ждать порции с ними, а не повторять: повторы
+        // «пока файл читается» (прежнее `fileHasRows`) тратили предел до
+        // прихода строк, и строки, пришедшие во время последнего задания,
+        // подбор уже не запускали (S-35). Предел — страховка на случай, если
+        // снапшот так и не догоняет модель.
         st.started = false;
         bool rowsNow = false;
         for (const LogFilePtr& f : view->loadedFiles())
-            if (f && !view->lineFormat(f).isStructured() && view->fileHasRows(f)) {
+            if (f && !view->lineFormat(f).isStructured() && hasPlainRows(view, f)) {
                 rowsNow = true;
                 break;
             }

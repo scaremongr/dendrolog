@@ -1072,6 +1072,87 @@ static void checkPickRowsDuringJob(const QDir& dir)
     tab.reset();
 }
 
+// Пустой итог подбора, пока строк текстового файла в модели нет (S-35).
+// Прежнее правило «у файла есть строки» смотрело на загрузку
+// (`fileHasRows` — проход идёт или кончился), а не на модель: пока строки
+// пустого или ещё читаемого файла не пришли, задания одно за другим давали
+// пустой итог и тратили все повторы (`kPickRetries`), и строки, пришедшие во
+// время последнего задания, подбор уже не запускали — слитая индексная
+// вкладка под нагрузкой оставалась без схемы (`logview_lifecycle`, «merged
+// tab — the schema is picked», jobs=6 на вкладку). Детерминированно: JSON-файл
+// и пустой текстовый — повторов без строк нет; затем задание стоит в пуле за
+// «шлагбаумом», а строки текстового файла приходят — итог задания пуст, и
+// подбор обязан повториться по ним.
+static void checkPickEmptyWithoutRows(const QDir& dir)
+{
+    const QString label = QStringLiteral("auto pick, empty text file");
+    ConfigDir config;
+    AppSettings::instance().setIndexedThresholdMB(512);
+    AppSettings::instance().setAutoPickSchema(true);
+    std::unique_ptr<LogViewWidget> tab;
+    FieldSchemaController c;
+    c.setWindow({ [&]() { return tab ? QList<LogViewWidget*>{tab.get()} : QList<LogViewWidget*>{}; } });
+    SchemaFit::Budget unlimited;
+    unlimited.maxMs = 0;
+    c.setFitBudget(unlimited);
+    {
+        QSettings s(config.ini(), QSettings::IniFormat);
+        s.beginGroup(QStringLiteral("View"));
+        c.load(s);
+        s.endGroup();
+    }
+    QString logbackName;
+    const builtinsamples::SchemaCase logback = builtinsamples::cases().constFirst();
+    for (const auto& e : c.schemas())
+        if (e.fileName == logback.file)
+            logbackName = e.name;
+
+    const QString json = writeFile(dir, QStringLiteral("empty-plain.jsonl"), jsonBytes(40));
+    const QString plain = writeFile(dir, QStringLiteral("empty-plain.log"), QByteArray());
+    const int jobsBefore = c.pickJobsStarted();
+    tab = std::make_unique<LogViewWidget>();
+    c.configureView(tab.get());
+    tab->addLogFile(json);
+    tab->addLogFile(plain);
+    CHECK(waitFor([&] { return !tab->isLoading() && !c.isPicking(tab.get()) && c.pickJobsStarted() > jobsBefore; },
+                  30000),
+          label + ": the first pick job ran");
+    testdocs::pump(50);
+    CHECK(!c.isPicking(tab.get()) && c.pickJobsStarted() == jobsBefore + 1,
+          QStringLiteral("%1: no repeated jobs while the text file has no rows in the tab (%2 jobs)")
+              .arg(label).arg(c.pickJobsStarted() - jobsBefore));
+
+    // Задание по дозаписи JSON стоит в пуле; строки текстового файла
+    // приходят до того, как оно снимет итог.
+    QThreadPool* pool = QThreadPool::globalInstance();
+    const int threads = pool->maxThreadCount();
+    auto gate = std::make_shared<testdocs::Gate>();
+    gate->close();
+    QList<QFuture<void>> blockers;
+    for (int i = 0; i < threads; ++i)
+        blockers << QtConcurrent::run(pool, [gate]() { gate->pass(); });
+    CHECK(waitFor([&] { return gate->waiting.load() == threads; }, 30000), label + ": the pool is blocked");
+    CHECK(testdocs::appendToFile(json, jsonBytes(3)), label + ": append JSON lines");
+    tab->reloadChangedFiles(/*force=*/true);
+    CHECK(waitFor([&] { return !tab->isLoading() && c.isPicking(tab.get()); }, 30000),
+          label + ": the JSON lines start a pick job, it waits in the pool");
+    CHECK(testdocs::appendToFile(plain, corpusBytes(logback)), label + ": append the text lines");
+    tab->reloadChangedFiles(/*force=*/true);
+    CHECK(waitFor([&] { return !tab->isLoading() && tab->model()->rowCount() > 43; }, 30000),
+          label + ": the text lines arrive while the job waits");
+
+    gate->release();
+    for (QFuture<void>& f : blockers)
+        f.waitForFinished();
+    waitFor([&] { return !c.isPicking(tab.get()) && c.coverageOf(tab.get()); }, 30000);
+    CHECK(tab->fieldSettings().schemaName == logbackName
+              && tab->fieldSettings().origin == FieldSettings::Origin::Auto,
+          QStringLiteral("%1: the schema is picked by the rows that came during the job: \"%2\"")
+              .arg(label, tab->fieldSettings().schemaName));
+    pool->waitForDone();
+    tab.reset();
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1099,6 +1180,7 @@ int main(int argc, char** argv)
     checkAutoPick(dir, false);
     checkAutoPick(dir, true);
     checkPickRowsDuringJob(dir);
+    checkPickEmptyWithoutRows(dir);
 
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
