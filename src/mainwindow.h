@@ -26,6 +26,8 @@ class QuickSearchField;
 struct TextQuery;
 class QProgressBar;
 class QLabel;
+class FieldValuesPanel;
+class QSplitter;
 class LogFieldsList;
 class PatternsPanel;
 class LogViewWidget;
@@ -397,9 +399,12 @@ private:
     // Список полей дока Log Fields (U-31): строка на поле — цвет, галочка,
     // значение у выбранной строки лога, действия над значением.
     LogFieldsList* m_fieldsList = nullptr;
+    FieldValuesPanel* m_fieldValues = nullptr;   // секция Values дока Log Fields (F-20)
+    QSplitter* m_fieldsSplitter = nullptr;
     QMetaObject::Connection m_fieldsReadyConnection;
     void updateLogFieldValues();
     void onFieldValueAction(const QString& field, const QString& value, int action);
+    void showFieldValues(int column);
     // «Показать только / скрыть строки с текстом» одним правилом: общий путь
     // контекстного меню лога (вся строка) и списка полей (поле fieldName).
     // regex — text это регулярное выражение (шаблон сообщения дока Patterns):

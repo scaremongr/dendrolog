@@ -131,7 +131,7 @@ public:
         more->setText(QString(QChar(0x22EF)));   // ⋯
         more->setAutoRaise(true);
         more->setFocusPolicy(Qt::TabFocus);
-        more->setToolTip(LogFieldsList::tr("Filter, highlight or copy the value of this field"));
+        more->setToolTip(LogFieldsList::tr("Filter, highlight or copy the value of this field; see all its values"));
         row->addWidget(more);
         QObject::connect(more, &QToolButton::clicked, this, [this]() {
             showMenu(more->mapToGlobal(QPoint(0, more->height())));
@@ -331,6 +331,12 @@ QMenu* LogFieldsList::createMenu(int column)
         none->setEnabled(false);
     }
     menu->addSeparator();
+    // Что встречается в этом поле и сколько (F-20) — от выбранной строки не
+    // зависит.
+    QAction* values = menu->addAction(tr("Values…"));
+    values->setObjectName(QStringLiteral("fieldValues"));
+    values->setToolTip(tr("The most frequent values of %1 among the shown lines").arg(name));
+    connect(values, &QAction::triggered, this, [this, column]() { emit valuesRequested(column); });
     QAction* edit = menu->addAction(tr("Edit This Field in the Schema…"));
     edit->setObjectName(QStringLiteral("fieldEdit"));
     connect(edit, &QAction::triggered, this, [this, column]() { emit editRequested(column); });

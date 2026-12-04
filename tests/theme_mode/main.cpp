@@ -47,6 +47,7 @@
 #include "markerpanelwidget.h"
 #include "bookmarkpanelwidget.h"
 #include "logfieldslist.h"
+#include "fieldvaluespanel.h"
 #include "patternspanel.h"
 #include "logviewwidget.h"
 #include "statisticspanel.h"
@@ -1033,6 +1034,24 @@ static void checkOpenPanels(const QDir& dir)
         });
         checkRepaintsOnThemeChange("Patterns, empty", []() -> std::unique_ptr<QWidget> {
             return std::make_unique<PatternsPanel>();
+        });
+        // Секция Values дока Log Fields (F-20): отметка поля, полоски доли и
+        // приглушённые служебные строки — из палитры при отрисовке.
+        doc->model->setAvailableFields(doc->layout.columns);
+        checkRepaintsOnThemeChange("Field values", [doc]() -> std::unique_ptr<QWidget> {
+            auto panel = std::make_unique<FieldValuesPanel>();
+            panel->setAttribute(Qt::WA_ShowWithoutActivating);
+            panel->resize(360, 260);
+            panel->move(300, 300);
+            panel->show();   // скрытая секция не считает
+            panel->setModel(doc->model.get());
+            panel->setField(2, QStringLiteral("Level"));
+            FieldValuesPanel* p = panel.get();
+            testdocs::waitFor([p]() { return p->hasResult() && !p->isComputing(); }, 30000);
+            return panel;
+        });
+        checkRepaintsOnThemeChange("Field values, no field", []() -> std::unique_ptr<QWidget> {
+            return std::make_unique<FieldValuesPanel>();
         });
         // Окно «Find a Schema» (F-17, шаг 5): варианты посчитаны, таблица образцов.
         checkRepaintsOnThemeChange("Find a Schema", [doc]() -> std::unique_ptr<QWidget> {

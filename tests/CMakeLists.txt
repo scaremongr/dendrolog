@@ -184,6 +184,7 @@ add_subdirectory(time_delta)
 add_subdirectory(filter_summary)
 add_subdirectory(level_counts)
 add_subdirectory(message_templates)
+add_subdirectory(field_values)
 add_subdirectory(baseline_dump)
 add_subdirectory(mainwindow_smoke)
 

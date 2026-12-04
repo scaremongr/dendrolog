@@ -8,6 +8,15 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **What values a field has, and how many** (F-20). **Values…** in the menu of
+  a field in the Log Fields panel shows the most frequent values of that field
+  among the shown lines: the value, the number of records and a bar of its
+  share, with **(empty)**, **(no value)** and, past 10,000 distinct values,
+  **(other values)**. Which threads, hosts or status codes are here and which
+  one is noisy — at a glance; it follows the filters and the appended lines.
+  Double-click a value to show only its records (a rule on the field that
+  matches exactly this value); the menu also hides, highlights and copies it.
+
 - **Bookmarks on the timeline** (U-55). Each bookmark of the active tab is a
   small flag above the timeline bar of its line's time, in the colour of the
   bookmark marks on the scroll bar: the story of your investigation on the

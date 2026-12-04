@@ -26,7 +26,8 @@ class QVBoxLayout;
 //     целиком — в подсказке;
 //   • «⋯» и правый щелчок по строке — действия над этим значением: показать
 //     только такие строки, скрыть их, подсветить, скопировать значение,
-//     открыть поле в редакторе схем.
+//     открыть поле в редакторе схем; «Values…» — что встречается в поле и
+//     сколько (F-20, секция Values дока — FieldValuesPanel).
 //
 // Только вид: действия выполняет окно (valueActionRequested, editRequested).
 // Цвета — из палитры при отрисовке, кэша нет (смена темы — перерисовка).
@@ -69,6 +70,8 @@ signals:
     void checkedChanged();
     void valueActionRequested(const QString& field, const QString& value, LogFieldsList::ValueAction action);
     void editRequested(int column);
+    /// «Values…» (F-20): значения поля среди показанных строк.
+    void valuesRequested(int column);
 
 private:
     class Row;
