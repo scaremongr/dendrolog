@@ -1219,8 +1219,8 @@ static void checkShiftSelection(const QString& name, LogListView& view)
 
     // Shift+щелчок дальше экрана: строка 20 выбрана, вид ушёл к строке 300.
     selectRow(view, 20);
-    const QModelIndex far = view.model()->index(300, 0);
-    view.scrollTo(far, QAbstractItemView::PositionAtTop);
+    const QModelIndex farIndex = view.model()->index(300, 0);
+    view.scrollTo(farIndex, QAbstractItemView::PositionAtTop);
     idle();
     CHECK(!rowIntersectsViewport(view, 20), QStringLiteral("строка 20 ушла с экрана %1").arg(viewState(view)));
     const QRect target = view.visualRect(view.model()->index(305, 0));
