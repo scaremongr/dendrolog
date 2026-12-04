@@ -1,5 +1,6 @@
 #include "timelinehistogramwidget.h"
 #include "apptheme.h"
+#include "bookmarkstore.h"
 #include "appsettings.h"
 #include "filelabels.h"
 #include "logmodel.h"
@@ -17,6 +18,8 @@
 #include <QPainter>
 #include <QPolygon>
 #include <QSet>
+#include <QToolTip>
+#include <QHelpEvent>
 #include <QTimer>
 #include <QWheelEvent>
 #include <QtConcurrent/QtConcurrentRun>
@@ -125,9 +128,14 @@ void TimelineHistogramWidget::setModel(LogModel* model)
 
     if (m_model)
         disconnect(m_model, nullptr, this, nullptr);
+    disconnect(m_bookmarksConnection);
 
     // Протяжка прежней вкладки не переносится на новую.
     endPress();
+    m_flagPressBin = -1;
+    m_lastFlagBin = -1;
+    m_lastFlagIds.clear();
+    m_flagsDirty = true;
     m_model = model;
     m_currentTime = QDateTime();
 
@@ -143,9 +151,16 @@ void TimelineHistogramWidget::setModel(LogModel* model)
         // Набор файлов, их метки и цвета (U-45).
         connect(m_model, &LogModel::fileSetChanged,
                 this, &TimelineHistogramWidget::scheduleRebuild);
+        // Флажки закладок (U-55): статус Visible / Hidden меняют фильтр и
+        // reset, набор и заметки — хранилище; гистограмма не пересчитывается.
+        connect(m_model, &LogModel::modelFiltered, this, &TimelineHistogramWidget::markFlagsDirty);
+        connect(m_model, &QAbstractItemModel::modelReset, this, &TimelineHistogramWidget::markFlagsDirty);
+        m_bookmarksConnection = connect(&m_model->bookmarks(), &BookmarkStore::changed,
+                                        this, &TimelineHistogramWidget::markFlagsDirty);
         // Страховка: вкладка может быть закрыта без setModel(nullptr).
         connect(m_model, &QObject::destroyed, this, [this]() {
             m_model = nullptr;
+            m_flagsDirty = true;
             m_rebuildTimer->stop();
             rebuildHistogram();
             update();
@@ -348,6 +363,8 @@ void TimelineHistogramWidget::applyHistogram(HistogramData&& h, QVector<FilePart
     m_utcOffsetMs = h.utcOffsetMs;
     m_hasData = h.hasData;
     m_cacheDirty = true;
+    ++m_buildCount;
+    m_flagsDirty = true; // сетка могла смениться — места флажков заново
 }
 
 QColor TimelineHistogramWidget::levelBarColor(LogLevel level) const
@@ -373,13 +390,18 @@ TimelineHistogramWidget::Layout TimelineHistogramWidget::layoutForSize(const QSi
     l.plotX = mLeft;
     l.plotW = qMax(1, size.width() - mLeft - mRight);
 
-    const int availH = qMax(18, size.height() - mTop - 2 * labelH - laneGap - axisH - 2);
+    // Полоса флажков закладок (U-55) — всегда, с закладками и без: вид не
+    // «скачет» при первой закладке.
+    const int flagsH = qBound(7, fm.height() / 2, 10) + 2;
+    const int availH = qMax(18, size.height() - mTop - 2 * labelH - flagsH - laneGap - axisH - 2);
     const int lane1H = qMax(12, availH * 3 / 5);
     const int lane2H = qMax(6, availH - lane1H);
 
     int y = mTop;
     l.label1 = QRect(l.plotX, y, l.plotW, labelH);
     y += labelH;
+    l.flags = QRect(l.plotX, y, l.plotW, flagsH);
+    y += flagsH;
     l.plot1 = QRect(l.plotX, y, l.plotW, lane1H);
     y += lane1H + laneGap;
     l.label2 = QRect(l.plotX, y, l.plotW, labelH);
@@ -975,12 +997,268 @@ void TimelineHistogramWidget::paintEvent(QPaintEvent* /*event*/)
         }
     }
 
+    paintBookmarkFlags(p, l);
+
     if (m_dragging)
         paintDragOverlay(p, l);
     else if (m_zoomPending)
         paintZoomOverlay(p, l);
-    else
+    else if (!flagAtPoint(m_hoverPos)) // над флажком — его подсказка, не корзины
         paintHoverOverlay(p, l);
+}
+
+// ---------------------------------------------------------------------------
+// Закладки на шкале (U-55)
+// ---------------------------------------------------------------------------
+
+void TimelineHistogramWidget::markFlagsDirty()
+{
+    m_flagsDirty = true;
+    update();
+}
+
+void TimelineHistogramWidget::ensureFlags() const
+{
+    if (!m_flagsDirty)
+        return;
+    m_flagsDirty = false;
+    m_flags.clear();
+    if (!m_model || !m_hasData)
+        return;
+    const BookmarkStore& store = m_model->bookmarks();
+    if (store.isEmpty())
+        return;
+
+    // Фильтр времени: шкала — его диапазон (сетка выходит за него на долю
+    // корзины), закладка вне фильтра флажка не получает.
+    const bool timeFiltered = m_model->startTimeFilter().isValid() || m_model->endTimeFilter().isValid();
+    struct Item {
+        int bin;
+        qint64 ms;
+        QString path;
+        qint64 line;
+        int id;
+        bool hidden;
+    };
+    QVector<Item> items;
+    const QVector<Bookmark> list = store.bookmarks();
+    items.reserve(list.size());
+    for (const Bookmark& b : list) {
+        if (!b.key.isValid() || !b.key.hasTimestamp())
+            continue;
+        const qint64 ms = b.key.timestampMs;
+        if (ms < m_grid.startMs || ms >= m_grid.endMs())
+            continue;
+        if (timeFiltered && (ms < m_rangeMin || ms > m_rangeMax))
+            continue;
+        bool hidden = false;
+        switch (store.status(b.id)) {
+        case BookmarkStore::Status::Visible:
+            break;
+        case BookmarkStore::Status::Hidden:
+            hidden = true;
+            break;
+        case BookmarkStore::Status::Pending:
+        case BookmarkStore::Status::Missing:
+            continue;
+        }
+        items.append({ m_grid.binOf(ms), ms, b.filePath, b.line, b.id, hidden });
+    }
+    std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+        if (a.bin != b.bin)
+            return a.bin < b.bin;
+        if (a.ms != b.ms)
+            return a.ms < b.ms;
+        if (a.path != b.path)
+            return a.path < b.path;
+        if (a.line != b.line)
+            return a.line < b.line;
+        return a.id < b.id;
+    });
+    for (const Item& it : std::as_const(items)) {
+        if (m_flags.isEmpty() || m_flags.last().bin != it.bin) {
+            BookmarkFlag f;
+            f.bin = it.bin;
+            f.muted = true;
+            m_flags.append(f);
+        }
+        BookmarkFlag& f = m_flags.last();
+        f.ids.append(it.id);
+        f.times.append(it.ms);
+        f.muted = f.muted && it.hidden;
+    }
+}
+
+const TimelineHistogramWidget::BookmarkFlag* TimelineHistogramWidget::flagAt(int bin) const
+{
+    ensureFlags();
+    const auto it = std::lower_bound(m_flags.cbegin(), m_flags.cend(), bin,
+                                     [](const BookmarkFlag& f, int b) { return f.bin < b; });
+    return it != m_flags.cend() && it->bin == bin ? &*it : nullptr;
+}
+
+QRect TimelineHistogramWidget::flagRectFor(int bin, const Layout& l) const
+{
+    // Середина столбика корзины (столбик — корзина минус зазор, как в
+    // renderCache); флажок — лента с вырезом снизу, высотой в полосу.
+    const int x0 = binLeft(bin, l.plotW);
+    const int full = qMax(1, binLeft(bin + 1, l.plotW) - x0);
+    const int bw = full > kBarPx ? full - kGapPx : full;
+    const int cx = l.plotX + x0 + bw / 2;
+    const int h = l.flags.height() - 2;
+    const int w = qMax(5, (h * 3 / 4) | 1);
+    return QRect(cx - w / 2, l.flags.top() + 1, w, h);
+}
+
+const TimelineHistogramWidget::BookmarkFlag* TimelineHistogramWidget::flagAtPoint(const QPoint& pos) const
+{
+    if (!m_model || !m_hasData || pos.x() < 0)
+        return nullptr;
+    const Layout l = layoutForSize(size());
+    if (pos.y() < l.flags.top() || pos.y() > l.flags.bottom())
+        return nullptr;
+    ensureFlags();
+    // Ближайший флажок, в чей прямоугольник (с запасом 2 px) попала точка.
+    const BookmarkFlag* best = nullptr;
+    int bestDist = 0;
+    for (const BookmarkFlag& f : std::as_const(m_flags)) {
+        const QRect r = flagRectFor(f.bin, l).adjusted(-2, 0, 2, 0);
+        if (pos.x() < r.left() || pos.x() > r.right())
+            continue;
+        const int d = qAbs(pos.x() - r.center().x());
+        if (!best || d < bestDist) {
+            best = &f;
+            bestDist = d;
+        }
+    }
+    return best;
+}
+
+QColor TimelineHistogramWidget::bookmarkFlagColor(bool muted) const
+{
+    // Цвет отметки закладки на полосе прокрутки (R-6); скрытая фильтром —
+    // треть его на фоне графика.
+    const QColor c = AppTheme::instance().gutterBookmark;
+    if (!muted)
+        return c;
+    const QColor base = palette().color(QPalette::Base);
+    const auto mix = [](int a, int b) { return (a + 2 * b + 1) / 3; };
+    return QColor(mix(c.red(), base.red()), mix(c.green(), base.green()), mix(c.blue(), base.blue()));
+}
+
+void TimelineHistogramWidget::paintBookmarkFlags(QPainter& p, const Layout& l) const
+{
+    ensureFlags();
+    if (m_flags.isEmpty())
+        return;
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setPen(Qt::NoPen);
+    // Приглушённые — первыми: яркий флажок соседней корзины поверх.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const BookmarkFlag& f : std::as_const(m_flags)) {
+            if (f.muted != (pass == 0))
+                continue;
+            const QRect r = flagRectFor(f.bin, l);
+            const int notch = qMax(2, r.height() / 3);
+            p.setBrush(bookmarkFlagColor(f.muted));
+            p.drawPolygon(QPolygon({ QPoint(r.left(), r.top()),
+                                     QPoint(r.left() + r.width(), r.top()),
+                                     QPoint(r.left() + r.width(), r.top() + r.height()),
+                                     QPoint(r.left() + r.width() / 2, r.top() + r.height() - notch),
+                                     QPoint(r.left(), r.top() + r.height()) }));
+        }
+    }
+    p.restore();
+}
+
+void TimelineHistogramWidget::activateFlag(const BookmarkFlag& flag)
+{
+    if (flag.ids.isEmpty())
+        return;
+    // Повторный щелчок по тому же флажку (тот же набор закладок) — следующая.
+    int index = 0;
+    if (flag.bin == m_lastFlagBin && flag.ids == m_lastFlagIds)
+        index = (m_lastFlagIndex + 1) % flag.ids.size();
+    m_lastFlagBin = flag.bin;
+    m_lastFlagIds = flag.ids;
+    m_lastFlagIndex = index;
+    emit bookmarkActivated(flag.ids[index]);
+}
+
+QVector<int> TimelineHistogramWidget::bookmarkFlagBins() const
+{
+    ensureFlags();
+    QVector<int> bins;
+    for (const BookmarkFlag& f : std::as_const(m_flags))
+        bins.append(f.bin);
+    return bins;
+}
+
+QRect TimelineHistogramWidget::bookmarkFlagRect(int bin) const
+{
+    return flagAt(bin) ? flagRectFor(bin, layoutForSize(size())) : QRect();
+}
+
+QVector<int> TimelineHistogramWidget::bookmarkFlagIds(int bin) const
+{
+    const BookmarkFlag* f = flagAt(bin);
+    return f ? f->ids : QVector<int>();
+}
+
+bool TimelineHistogramWidget::bookmarkFlagMuted(int bin) const
+{
+    const BookmarkFlag* f = flagAt(bin);
+    return f && f->muted;
+}
+
+QStringList TimelineHistogramWidget::bookmarkFlagText(int bin) const
+{
+    QStringList out;
+    const BookmarkFlag* f = flagAt(bin);
+    if (!f || !m_model)
+        return out;
+    const BookmarkStore& store = m_model->bookmarks();
+    // Дата — только если шкала тянется на несколько дней.
+    const bool severalDays = QDateTime::fromMSecsSinceEpoch(m_tMin).date()
+                          != QDateTime::fromMSecsSinceEpoch(m_tMax - 1).date();
+    const QString timeFmt = severalDays ? QStringLiteral("dd.MM.yyyy HH:mm:ss.zzz")
+                                        : QStringLiteral("HH:mm:ss.zzz");
+    const int shown = qMin<int>(int(f->ids.size()), kMaxFlagTipLines);
+    for (int i = 0; i < shown; ++i) {
+        const Bookmark* b = store.find(f->ids[i]);
+        if (!b)
+            continue;
+        QString preview = b->preview.simplified();
+        if (preview.size() > 80)
+            preview = preview.left(79) + QChar(0x2026);
+        QString line = QDateTime::fromMSecsSinceEpoch(f->times[i]).toString(timeFmt) + QStringLiteral("  ");
+        if (!b->note.isEmpty())
+            line += b->note + QStringLiteral(" — ");
+        line += preview;
+        if (store.status(b->id) == BookmarkStore::Status::Hidden)
+            line += tr("  (hidden by filter)");
+        out << line;
+    }
+    if (f->ids.size() > shown)
+        out << tr("+%1 more").arg(f->ids.size() - shown);
+    return out;
+}
+
+bool TimelineHistogramWidget::event(QEvent* event)
+{
+    if (event->type() == QEvent::ToolTip) {
+        auto* help = static_cast<QHelpEvent*>(event);
+        if (const BookmarkFlag* f = flagAtPoint(help->pos())) {
+            QToolTip::showText(help->globalPos(), bookmarkFlagText(f->bin).join(QLatin1Char('\n')), this,
+                               flagRectFor(f->bin, layoutForSize(size())));
+        } else {
+            QToolTip::hideText();
+            event->ignore();
+        }
+        return true;
+    }
+    return QWidget::event(event);
 }
 
 void TimelineHistogramWidget::resizeEvent(QResizeEvent* event)
@@ -1008,6 +1286,10 @@ void TimelineHistogramWidget::changeEvent(QEvent* event)
 void TimelineHistogramWidget::mouseMoveEvent(QMouseEvent* event)
 {
     m_hoverPos = event->pos();
+    const Qt::CursorShape shape = m_pressPos.x() < 0 && flagAtPoint(event->pos())
+        ? Qt::PointingHandCursor : Qt::CrossCursor;
+    if (cursor().shape() != shape)
+        setCursor(shape);
     if (m_pressPos.x() >= 0) {
         const Layout l = layoutForSize(size());
         m_dragCurX = qBound(l.plotX, event->pos().x(), l.plotX + l.plotW - 1);
@@ -1028,6 +1310,15 @@ void TimelineHistogramWidget::mousePressEvent(QMouseEvent* event)
         update();
         event->accept();
         return;
+    }
+    // Нажатие на флажок закладки (U-55) — переход по отпусканию над ним;
+    // протяжку не начинает.
+    if (event->button() == Qt::LeftButton) {
+        if (const BookmarkFlag* f = flagAtPoint(event->pos())) {
+            m_flagPressBin = f->bin;
+            event->accept();
+            return;
+        }
     }
     if (event->button() == Qt::LeftButton && m_hasData) {
         const Layout l = layoutForSize(size());
@@ -1054,6 +1345,17 @@ void TimelineHistogramWidget::mousePressEvent(QMouseEvent* event)
 
 void TimelineHistogramWidget::mouseReleaseEvent(QMouseEvent* event)
 {
+    if (event->button() == Qt::LeftButton && m_flagPressBin >= 0) {
+        const int bin = m_flagPressBin;
+        m_flagPressBin = -1;
+        const BookmarkFlag* f = flagAtPoint(event->pos());
+        if (f && f->bin == bin) {
+            const BookmarkFlag flag = *f; // сигнал может пересчитать флажки
+            activateFlag(flag);
+        }
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::LeftButton && m_pressPos.x() >= 0) {
         const QPoint press = m_pressPos;
         const bool wasDragging = m_dragging;
@@ -1090,6 +1392,13 @@ void TimelineHistogramWidget::mouseDoubleClickEvent(QMouseEvent* event)
     // Первый щелчок пары уже перешёл к строке (timeClicked); второй нажатием
     // не считается — протяжка не начинается, отпускание ничего не шлёт.
     if (event->button() == Qt::LeftButton) {
+        // Второе нажатие двойного щелчка по флажку — ещё один щелчок по нему
+        // (следующая закладка корзины), фильтр корзины не ставится.
+        if (const BookmarkFlag* f = flagAtPoint(event->pos())) {
+            m_flagPressBin = f->bin;
+            event->accept();
+            return;
+        }
         const int bin = binAtPoint(event->pos());
         if (bin >= 0) {
             endPress();
@@ -1190,6 +1499,26 @@ QMenu* TimelineHistogramWidget::createContextMenu(const QPoint& pos)
     const QString interval = haveBin ? binIntervalText(bin) : QString();
     const auto range = haveBin ? binFilterRange(bin) : QPair<QDateTime, QDateTime>();
 
+    // Над флажком закладки (U-55): переход и снятие — первыми.
+    if (const BookmarkFlag* f = flagAtPoint(pos)) {
+        const QVector<int> ids = f->ids;
+        QAction* go = menu->addAction(tr("Go to Bookmark"));
+        go->setObjectName(QStringLiteral("timelineGoToBookmark"));
+        connect(go, &QAction::triggered, this, [this, first = ids.first()]() {
+            emit bookmarkActivated(first);
+        });
+        QAction* remove = menu->addAction(ids.size() == 1 ? tr("Remove Bookmark")
+                                                          : tr("Remove %n Bookmarks", nullptr, int(ids.size())));
+        remove->setObjectName(QStringLiteral("timelineRemoveBookmark"));
+        connect(remove, &QAction::triggered, this, [this, ids]() {
+            if (!m_model)
+                return;
+            for (int id : ids)
+                m_model->bookmarks().remove(id);
+        });
+        menu->addSeparator();
+    }
+
     QAction* show = menu->addAction(haveBin ? tr("Show Only This Interval (%1)").arg(interval)
                                             : tr("Show Only This Interval"));
     show->setObjectName(QStringLiteral("timelineShowInterval"));
@@ -1221,6 +1550,8 @@ QMenu* TimelineHistogramWidget::createContextMenu(const QPoint& pos)
 void TimelineHistogramWidget::leaveEvent(QEvent* event)
 {
     m_hoverPos = QPoint(-1, -1);
+    if (cursor().shape() != Qt::CrossCursor)
+        setCursor(Qt::CrossCursor);
     update();
     QWidget::leaveEvent(event);
 }

@@ -58,6 +58,21 @@ enum class LogLevel;
 // действующем фильтре времени модели. Протяжку отменяют Esc (фильтр событий
 // приложения на время нажатой кнопки) и правая кнопка — фильтр не меняется.
 //
+// Закладки на шкале (U-55): закладки модели — флажки в полосе между
+// подписью «All entries» и графиком, над корзиной метки закладки (середина
+// столбика). Цвет — отметки закладки полосы прокрутки (AppTheme::
+// gutterBookmark, при отрисовке); закладка, скрытая фильтром, — приглушённый
+// флажок; без метки, не найденная и ещё не сверенная — без флажка; метка вне
+// диапазона шкалы (фильтр времени) — без флажка. Закладки одной корзины —
+// один флажок (приглушён, только если скрыты все), в подсказке — все по
+// времени (до kMaxFlagTipLines, дальше «+N more»). Места флажков — O(K log N)
+// на GUI-потоке лениво при отрисовке после BookmarkStore::changed, фильтра,
+// reset и новой сетки; гистограмма от закладок не пересчитывается. Щелчок по
+// флажку — bookmarkActivated(первая по времени), повторный по тому же —
+// следующая той же корзины; протяжку флажок не начинает, двойной щелчок по
+// нему фильтр корзины не ставит. Курсор над флажком — «рука», подсказка —
+// QToolTip. Меню над флажком: Go to Bookmark, Remove Bookmark.
+//
 // Данные берутся из видимых строк модели активной вкладки (обход
 // метаданных scanSnapshot(true), без текста), поэтому гистограмма всегда
 // соответствует видимому списку. Список отсортирован по времени (строки
@@ -118,6 +133,20 @@ public:
     // Идёт протяжка выделения (кнопка зажата и сдвинута за порог).
     bool isDragging() const { return m_dragging; }
 
+    // Закладки на шкале (U-55), швы теста. Корзины с флажками по
+    // возрастанию; прямоугольник флажка корзины (пусто — флажка нет);
+    // закладки корзины по времени; флажок приглушён (все скрыты фильтром);
+    // строки подсказки; цвет флажка в текущей палитре.
+    QVector<int> bookmarkFlagBins() const;
+    QRect bookmarkFlagRect(int bin) const;
+    QVector<int> bookmarkFlagIds(int bin) const;
+    bool bookmarkFlagMuted(int bin) const;
+    QStringList bookmarkFlagText(int bin) const;
+    QColor bookmarkFlagColor(bool muted) const;
+    // Сколько раз гистограмма посчитана (синхронно или применён итог
+    // воркера) — тест проверяет, что закладки её не пересчитывают.
+    int histogramBuildCount() const { return m_buildCount; }
+
 signals:
     // Клик по гистограмме. preferErrors — клик пришёлся в дорожку ошибок:
     // получатель должен перейти к ближайшей записи Warn/Error/Fatal,
@@ -135,6 +164,10 @@ signals:
     // (отменить зум), не открывая док Time Filter.
     void resetRequested();
 
+    // Щелчок по флажку закладки или «Go to Bookmark» (U-55): перейти к
+    // закладке id вкладки (LogViewWidget::goToBookmarkId).
+    void bookmarkActivated(int id);
+
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -148,6 +181,7 @@ protected:
     void wheelEvent(QWheelEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void leaveEvent(QEvent* event) override;
+    bool event(QEvent* event) override;
 
 private:
     // Файл — часть столбика (U-45): держит файл живым (сравнение указателей
@@ -161,6 +195,7 @@ private:
     // Геометрия дорожек для текущего размера виджета.
     struct Layout {
         QRect label1, plot1;   // подпись и график «все записи»
+        QRect flags;           // полоса флажков закладок между ними (U-55)
         QRect label2, plot2;   // подпись-легенда и график Warn/Error/Fatal
         QRect axis;            // полоса тиков и подписей оси времени
         int   plotX = 0, plotW = 1;
@@ -212,6 +247,23 @@ private:
     // насыщенные logWarn/logError на светлом фоне не читаются в 1px-колонках,
     // а тёмные badge-варианты пропадают на тёмном.
     QColor levelBarColor(LogLevel level) const;
+
+    // Флажки закладок (U-55): корзина, закладки по времени, все скрыты.
+    struct BookmarkFlag {
+        int bin = 0;
+        QVector<int> ids;
+        QVector<qint64> times;
+        bool muted = false;
+    };
+    // Пересчитать флажки, если помечены устаревшими. O(K log N).
+    void ensureFlags() const;
+    void markFlagsDirty();
+    const BookmarkFlag* flagAt(int bin) const;
+    // Флажок под точкой pos (с запасом по краям); nullptr — нет.
+    const BookmarkFlag* flagAtPoint(const QPoint& pos) const;
+    QRect flagRectFor(int bin, const Layout& l) const;
+    void paintBookmarkFlags(QPainter& p, const Layout& l) const;
+    void activateFlag(const BookmarkFlag& flag);
 
     void renderCache();     // статичная часть: фон, дорожки, подписи, ось
     void paintAxis(QPainter& p, const Layout& l) const;
@@ -287,6 +339,21 @@ private:
 
     QPixmap m_cache;                 // отрисованная статичная часть
     bool    m_cacheDirty = true;
+
+    int m_buildCount = 0;            // посчитанных гистограмм (шов теста)
+
+    // Флажки закладок (U-55): считаются лениво (ensureFlags), пометка —
+    // на изменение закладок, фильтр, reset, новую сетку.
+    mutable QVector<BookmarkFlag> m_flags;
+    mutable bool m_flagsDirty = true;
+    QMetaObject::Connection m_bookmarksConnection;
+    // Нажатие на флажок (корзина; −1 — нет): переход — по отпусканию над ним.
+    int m_flagPressBin = -1;
+    // Последний активированный флажок: повторный щелчок — следующая закладка.
+    int m_lastFlagBin = -1;
+    int m_lastFlagIndex = -1;
+    QVector<int> m_lastFlagIds;
+    static constexpr int kMaxFlagTipLines = 8;
 };
 
 #endif // TIMELINEHISTOGRAMWIDGET_H

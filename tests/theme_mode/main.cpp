@@ -1772,6 +1772,248 @@ static void checkTimelineFileColors(const QDir& dir)
     s.setThemeMode(ThemeMode::System);
 }
 
+// Закладки на шкале (U-55): флажок над корзиной метки закладки, цветом
+// отметки закладки полосы прокрутки; закладка без метки — без флажка;
+// скрытая фильтром — приглушённый; две одной корзины — один флажок с обеими
+// в подсказке; постановка, снятие и заметка гистограмму не пересчитывают;
+// щелчок по флажку — сигнал закладки (повторный — следующая той же корзины),
+// без перехода по времени и без протяжки; меню над флажком; вид после смены
+// темы — как созданный в новой.
+static void checkTimelineBookmarks(const QDir& dir)
+{
+    ColorSchemeController controller;
+    AppSettings& s = AppSettings::instance();
+    s.setThemeMode(ThemeMode::Light);
+    testdocs::pump(20);
+
+    QByteArray text = "header line without a timestamp\n";
+    for (int i = 0; i < 40; ++i) {
+        text += "2026-03-05 10:" + QByteArray::number(10 + i) + ":00.000 [w] "
+              + (i % 7 == 2 ? "ERROR" : "INFO") + " - mark " + QByteArray::number(i) + '\n';
+        if (i == 10)
+            text += "2026-03-05 10:20:10.000 [w] INFO - twin of mark 10\n";
+    }
+    const QString path = testdocs::writeFile(dir, QStringLiteral("timeline-bookmarks.log"), text);
+    LogViewWidget tab;
+    tab.addLogFile(path);
+    testdocs::waitFor([&tab] { return !tab.isLoading() && tab.model()->rowCount() == 42; });
+    LogModel* model = tab.model();
+    BookmarkStore& store = model->bookmarks();
+
+    const auto rowOf = [model](const QString& needle) {
+        for (int r = 0; r < model->rowCount(); ++r)
+            if (model->entryAt(r)->message().contains(needle))
+                return r;
+        return -1;
+    };
+    const auto msOf = [](const char* hms) {
+        return QDateTime(QDate(2026, 3, 5), QTime::fromString(QLatin1String(hms), QStringLiteral("HH:mm:ss")))
+            .toMSecsSinceEpoch();
+    };
+
+    TimelineHistogramWidget timeline;
+    timeline.setAttribute(Qt::WA_ShowWithoutActivating);
+    timeline.resize(520, 160);
+    timeline.move(300, 300);
+    timeline.show();
+    timeline.setModel(model);
+    const auto settled = [&]() {
+        testdocs::waitFor([&] { return !model->isFiltering() && !timeline.isRebuildPending(); });
+        testdocs::pump(20);
+    };
+    settled();
+    QVector<int> activated;
+    int clicks = 0, ranges = 0;
+    QObject::connect(&timeline, &TimelineHistogramWidget::bookmarkActivated, &timeline,
+                     [&](int id) { activated.append(id); });
+    QObject::connect(&timeline, &TimelineHistogramWidget::timeClicked, &timeline,
+                     [&](const QDateTime&, bool) { ++clicks; });
+    QObject::connect(&timeline, &TimelineHistogramWidget::timeRangeSelected, &timeline,
+                     [&](const QDateTime&, const QDateTime&) { ++ranges; });
+
+    CHECK(timeline.bookmarkFlagBins().isEmpty(), QStringLiteral("timeline bookmarks: flags without bookmarks"));
+    const QImage plain = grabOf(timeline);
+    const QRect plotBand = timeline.binRect(0);
+    const int builds = timeline.histogramBuildCount();
+
+    // Закладка на 10:20:00 — флажок над её корзиной, выше графика.
+    const int first = store.add(rowOf(QStringLiteral("mark 10")), QStringLiteral("deploy started"));
+    testdocs::pump(20);
+    const int bin = timeline.grid().binOf(msOf("10:20:00"));
+    CHECK(timeline.bookmarkFlagBins() == QVector<int>({ bin }),
+          QStringLiteral("timeline bookmarks: flag bins %1, expected the bin %2 of 10:20:00")
+              .arg(timeline.bookmarkFlagBins().size()).arg(bin));
+    const QRect flag = timeline.bookmarkFlagRect(bin);
+    const QRect band = timeline.binRect(bin);
+    CHECK(!flag.isEmpty() && flag.center().x() >= band.left() && flag.center().x() <= band.right()
+              && flag.bottom() < plotBand.top() && flag.top() >= 0 && flag.height() >= 6,
+          QStringLiteral("timeline bookmarks: flag %1,%2 %3x%4 over the bin %5..%6 (plot top %7)")
+              .arg(flag.x()).arg(flag.y()).arg(flag.width()).arg(flag.height())
+              .arg(band.left()).arg(band.right()).arg(plotBand.top()));
+    const auto flagPixels = [&](const QImage& image, const QRect& r, const QColor& color) {
+        int n = 0;
+        for (int y = r.top(); y <= r.bottom(); ++y)
+            for (int x = r.left(); x <= r.right(); ++x)
+                n += image.pixel(x, y) == color.rgb() ? 1 : 0;
+        return n;
+    };
+    {
+        const QImage image = grabOf(timeline);
+        const int n = flagPixels(image, flag, timeline.bookmarkFlagColor(false));
+        CHECK(n >= flag.width() * flag.height() / 3,
+              QStringLiteral("timeline bookmarks: the flag has %1 px of the bookmark colour in %2x%3")
+                  .arg(n).arg(flag.width()).arg(flag.height()));
+        CHECK(timeline.bookmarkFlagColor(false).rgb() == AppTheme::instance().gutterBookmark.rgb(),
+              QStringLiteral("timeline bookmarks: the flag colour is not the scrollbar bookmark mark's"));
+        // Флажок — только над корзиной: остальная картинка прежняя.
+        QImage masked = image;
+        for (int y = flag.top(); y <= flag.bottom(); ++y)
+            for (int x = flag.left(); x <= flag.right(); ++x)
+                masked.setPixel(x, y, plain.pixel(x, y));
+        QString where;
+        CHECK(differingPixels(masked, plain, &where) == 0,
+              QStringLiteral("timeline bookmarks: the flag changes pixels outside its rect: ") + where);
+    }
+    const QStringList tip = timeline.bookmarkFlagText(bin);
+    CHECK(tip.size() == 1 && tip[0].contains(QStringLiteral("deploy started"))
+              && tip[0].contains(QStringLiteral("mark 10")) && tip[0].contains(QStringLiteral("10:20:00")),
+          QStringLiteral("timeline bookmarks: tooltip «%1»").arg(tip.join(QLatin1Char('|'))));
+
+    // Вторая закладка той же корзины — тот же флажок, в подсказке обе (по времени).
+    const int second = store.add(rowOf(QStringLiteral("twin of mark 10")));
+    // Закладка на строке без метки — флажка нет.
+    const int untimed = store.add(rowOf(QStringLiteral("header line")));
+    const int third = store.add(rowOf(QStringLiteral("mark 30")));
+    testdocs::pump(20);
+    CHECK(first >= 0 && second >= 0 && untimed >= 0 && third >= 0,
+          QStringLiteral("timeline bookmarks: bookmarks were not set"));
+    const int bin30 = timeline.grid().binOf(msOf("10:40:00"));
+    CHECK(timeline.bookmarkFlagBins() == QVector<int>({ bin, bin30 }),
+          QStringLiteral("timeline bookmarks: %1 flag(s) with two bookmarks in one bin, one untimed and one more")
+              .arg(timeline.bookmarkFlagBins().size()));
+    CHECK(timeline.bookmarkFlagIds(bin) == QVector<int>({ first, second }),
+          QStringLiteral("timeline bookmarks: the bin's bookmarks are not in time order"));
+    {
+        const QStringList both = timeline.bookmarkFlagText(bin);
+        CHECK(both.size() == 2 && both[0].contains(QStringLiteral("deploy started"))
+                  && both[1].contains(QStringLiteral("twin of mark 10")),
+              QStringLiteral("timeline bookmarks: two-bookmark tooltip «%1»").arg(both.join(QLatin1Char('|'))));
+    }
+    store.setNote(second, QStringLiteral("rollback"));
+    testdocs::pump(20);
+    CHECK(timeline.bookmarkFlagText(bin).value(1).contains(QStringLiteral("rollback")),
+          QStringLiteral("timeline bookmarks: a note edit is not in the tooltip"));
+    store.remove(third);
+    testdocs::pump(20);
+    CHECK(timeline.bookmarkFlagBins() == QVector<int>({ bin }),
+          QStringLiteral("timeline bookmarks: a removed bookmark keeps its flag"));
+    CHECK(timeline.histogramBuildCount() == builds && !timeline.isRebuildPending(),
+          QStringLiteral("timeline bookmarks: bookmark edits rebuilt the histogram %1 time(s)")
+              .arg(timeline.histogramBuildCount() - builds));
+
+    // Щелчок по флажку — к первой по времени, повторный — к следующей;
+    // ни перехода по времени, ни протяжки.
+    const QPoint at = timeline.bookmarkFlagRect(bin).center();
+    QTest::mouseClick(&timeline, Qt::LeftButton, {}, at);
+    QTest::mouseClick(&timeline, Qt::LeftButton, {}, at, 400);
+    QTest::mouseClick(&timeline, Qt::LeftButton, {}, at, 400);
+    CHECK(activated == QVector<int>({ first, second, first }),
+          QStringLiteral("timeline bookmarks: clicks activated %1 bookmark(s), expected first, second, first")
+              .arg(activated.size()));
+    CHECK(clicks == 0 && ranges == 0 && !timeline.isDragging(),
+          QStringLiteral("timeline bookmarks: a flag click also made %1 jump(s), %2 range(s)").arg(clicks).arg(ranges));
+    {
+        const auto cursorAt = [&](const QPoint& p) {
+            QMouseEvent move(QEvent::MouseMove, QPointF(p), timeline.mapToGlobal(QPointF(p)),
+                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&timeline, &move);
+            return timeline.cursor().shape();
+        };
+        const Qt::CursorShape overFlag = cursorAt(at);
+        const Qt::CursorShape overBar = cursorAt(band.center());
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&timeline, &leave);
+        CHECK(overFlag == Qt::PointingHandCursor && overBar != Qt::PointingHandCursor,
+              QStringLiteral("timeline bookmarks: cursor %1 over a flag, %2 over a bar").arg(overFlag).arg(overBar));
+    }
+
+    // Меню над флажком — Go to и Remove; над столбиком — их нет.
+    {
+        std::unique_ptr<QMenu> menu(timeline.createContextMenu(at));
+        auto* go = menu->findChild<QAction*>(QStringLiteral("timelineGoToBookmark"));
+        auto* remove = menu->findChild<QAction*>(QStringLiteral("timelineRemoveBookmark"));
+        CHECK(go && remove && go->isEnabled() && remove->isEnabled(),
+              QStringLiteral("timeline bookmarks: the flag menu has no Go to / Remove"));
+        if (go) {
+            activated.clear();
+            go->trigger();
+            CHECK(activated == QVector<int>({ first }), QStringLiteral("timeline bookmarks: Go to Bookmark"));
+        }
+        std::unique_ptr<QMenu> barMenu(timeline.createContextMenu(band.center()));
+        CHECK(!barMenu->findChild<QAction*>(QStringLiteral("timelineGoToBookmark")),
+              QStringLiteral("timeline bookmarks: bookmark actions over a bar"));
+    }
+
+    // Скрытая фильтром (уровни без Info) — приглушённый флажок.
+    model->setLogLevelFilter({ LogLevel::Error });
+    settled();
+    {
+        const QImage image = grabOf(timeline);
+        const int hiddenBin = timeline.grid().binOf(msOf("10:20:00"));
+        const QRect r = timeline.bookmarkFlagRect(hiddenBin);
+        CHECK(timeline.bookmarkFlagBins().contains(hiddenBin) && timeline.bookmarkFlagMuted(hiddenBin)
+                  && flagPixels(image, r, timeline.bookmarkFlagColor(true)) > 0
+                  && flagPixels(image, r, timeline.bookmarkFlagColor(false)) == 0,
+              QStringLiteral("timeline bookmarks: a hidden bookmark — muted %1, muted px %2, bright px %3")
+                  .arg(timeline.bookmarkFlagMuted(hiddenBin))
+                  .arg(flagPixels(image, r, timeline.bookmarkFlagColor(true)))
+                  .arg(flagPixels(image, r, timeline.bookmarkFlagColor(false))));
+        CHECK(timeline.bookmarkFlagColor(true).rgb() != timeline.bookmarkFlagColor(false).rgb(),
+              QStringLiteral("timeline bookmarks: the muted flag colour is the bright one"));
+    }
+    model->setLogLevelFilter({});
+    settled();
+
+    // Снятие — флажка нет, гистограмма та же.
+    const int before = timeline.histogramBuildCount();
+    store.remove(second);
+    store.remove(first);
+    testdocs::pump(20);
+    CHECK(timeline.bookmarkFlagBins().isEmpty() && timeline.histogramBuildCount() == before,
+          QStringLiteral("timeline bookmarks: after removal %1 flag(s), %2 rebuild(s)")
+              .arg(timeline.bookmarkFlagBins().size()).arg(timeline.histogramBuildCount() - before));
+    {
+        QString where;
+        CHECK(differingPixels(grabOf(timeline), plain, &where) == 0,
+              QStringLiteral("timeline bookmarks: the view without bookmarks differs: ") + where);
+    }
+
+    // Обе темы: флажок цветом закладки темы; после смены — как созданный в новой.
+    store.add(rowOf(QStringLiteral("mark 5")), QStringLiteral("note"));
+    store.add(rowOf(QStringLiteral("mark 25")));
+    testdocs::pump(20);
+    for (const ThemeMode mode : { ThemeMode::Light, ThemeMode::Dark }) {
+        s.setThemeMode(mode);
+        testdocs::pump(40);
+        const QImage image = grabOf(timeline);
+        int n = 0;
+        for (int b : timeline.bookmarkFlagBins())
+            n += flagPixels(image, timeline.bookmarkFlagRect(b), timeline.bookmarkFlagColor(false));
+        CHECK(timeline.bookmarkFlagBins().size() == 2 && n > 0
+                  && timeline.bookmarkFlagColor(false).rgb() == AppTheme::instance().gutterBookmark.rgb(),
+              QStringLiteral("timeline bookmarks: %1 theme — %2 flag(s), %3 px")
+                  .arg(mode == ThemeMode::Dark ? QStringLiteral("dark") : QStringLiteral("light"))
+                  .arg(timeline.bookmarkFlagBins().size()).arg(n));
+    }
+    checkRepaintsOnThemeChange("Timeline with bookmarks", [model]() -> std::unique_ptr<QWidget> {
+        auto w = std::make_unique<TimelineHistogramWidget>();
+        w->setModel(model);
+        return w;
+    });
+    timeline.setModel(nullptr);
+    s.setThemeMode(ThemeMode::System);
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1797,6 +2039,7 @@ int main(int argc, char** argv)
     checkOpenPanels(QDir(temporary.path()));
     checkScrollbarMarks(QDir(temporary.path()));
     checkTimelineFileColors(QDir(temporary.path()));
+    checkTimelineBookmarks(QDir(temporary.path()));
     checkMutedLabelInSplitter();
     checkTabActivityMarks();
 

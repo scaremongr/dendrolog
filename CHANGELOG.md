@@ -19,6 +19,16 @@ All notable changes to DendroLog are documented here. The format follows
   the time a pattern is first seen; **Pattern** — alphabetically (new in the
   order list too). The header and the order list always agree.
 
+- **Bookmarks on the timeline** (U-55). Each bookmark of the active tab is a
+  small flag above the timeline bar of its line's time, in the colour of the
+  bookmark marks on the scroll bar: the story of your investigation on the
+  time axis, next to the bursts and errors. A bookmark hidden by the filters
+  has a pale flag; one without a timestamp has none; bookmarks of one bar
+  share a flag. Hover a flag for the time, note and start of each bookmarked
+  line; click it to go to the bookmark (again — to the next one of that bar),
+  `Alt+←` comes back. The right-click menu over a flag has Go to Bookmark and
+  Remove Bookmark.
+
 - **Lines like this one.** Right-click a line of the log: **Lines Like This ▸**
   shows its message pattern (numbers and ids replaced with `#`; for a line of
   a stack trace — the pattern of its record) and offers **Show Only**,
