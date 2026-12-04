@@ -42,6 +42,8 @@
 #include "filteremptynotice.h"
 #include "panelflash.h"
 #include "filterpanelwidget.h"
+#include "fieldvalues.h"
+#include "fieldvaluespanel.h"
 #include "logfieldslist.h"
 #include "messagetemplates.h"
 #include "patternspanel.h"
@@ -1788,6 +1790,78 @@ void scenarioGlue(MainWindow& win, const Fixtures& fx, const QDir& dir)
             check(!model->startTimeFilter().isValid() && !model->endTimeFilter().isValid()
                       && model->rowCount() == allRows && !chipOn(win, QStringLiteral("Time")),
                   QStringLiteral("Reset Time Filter from the timeline menu clears the filter"));
+
+            // «Compare with Previous Interval» (F-24): фильтр времени —
+            // корзиной, док Patterns — в режиме сравнения; числа первой
+            // строки — против перебора записей вкладки без фильтра.
+            section(QStringLiteral("timeline compare"));
+            auto* patternsDock = win.findChild<QDockWidget*>(QStringLiteral("patternsDockWidget"));
+            auto* patterns = patternsDock ? patternsDock->findChild<PatternsPanel*>() : nullptr;
+            const bool patternsShown = patternsDock && patternsDock->isVisible();
+            struct HeadRow {
+                QString pattern;
+                qint64 ms;
+            };
+            QVector<HeadRow> heads;
+            {
+                int prevId = 0;
+                const LogFile* prevFile = nullptr;
+                const QSet<LogLevel> levels = model->logLevelFilter();
+                for (int row = 0; row < model->rowCount(); ++row) {
+                    const auto e = model->entryAt(row);
+                    const bool first = e->isPlainText() || row == 0 || e->logicalEntryId() != prevId
+                                       || e->sourceFile().get() != prevFile;
+                    prevId = e->logicalEntryId();
+                    prevFile = e->sourceFile().get();
+                    if (first && (levels.isEmpty() || levels.contains(e->level())))
+                        heads.append({MessageTemplates::normalize(e->message()), e->timestampMs()});
+                }
+            }
+            std::unique_ptr<QMenu> compareMenu(timeline->createContextMenu(at));
+            auto* compare = compareMenu->findChild<QAction*>(QStringLiteral("timelineCompareInterval"));
+            check(patterns && compare && compare->isEnabled(), QStringLiteral("timeline menu offers Compare with Previous Interval"));
+            if (patterns && compare) {
+                compare->trigger();
+                check(testdocs::settle(*model), QStringLiteral("compare filter settles"));
+                check(model->startTimeFilter() == range.first && model->endTimeFilter() == range.second,
+                      QStringLiteral("Compare sets the time filter to the bin"));
+                check(patternsDock->isVisible() && patterns->isCompareMode(),
+                      QStringLiteral("Compare opens Patterns in the compare mode"));
+                check(waitFor([&]() { return patterns->hasComparison() && !patterns->isComputing(); }, 30000),
+                      QStringLiteral("the comparison is computed"));
+                const MessageTemplates::Interval after{range.first.toMSecsSinceEpoch(),
+                                                       range.second.toMSecsSinceEpoch() + 1};
+                const MessageTemplates::Interval before = MessageTemplates::previousInterval(after);
+                patterns->setShowUnchanged(true);
+                const MessageTemplates::ChangeRow* first = patterns->changeAt(0);
+                qint64 wantBefore = 0, wantAfter = 0;
+                for (const HeadRow& h : heads) {
+                    if (!first || h.pattern != first->text || !hasTimestampMs(h.ms))
+                        continue;
+                    wantAfter += after.contains(h.ms) ? 1 : 0;
+                    wantBefore += before.contains(h.ms) ? 1 : 0;
+                }
+                check(first && first->after == wantAfter && first->before == wantBefore && first->after + first->before > 0,
+                      QStringLiteral("the first change row: %1 → %2, the records say %3 → %4 («%5»)")
+                          .arg(first ? first->before : -1).arg(first ? first->after : -1).arg(wantBefore).arg(wantAfter)
+                          .arg(first ? first->text : QString()));
+                check(patterns->compareTitle().contains(QStringLiteral(" vs ")),
+                      QStringLiteral("the compare title «%1»").arg(patterns->compareTitle()));
+                patterns->setShowUnchanged(false);
+                auto* back = patterns->findChild<QToolButton*>(QStringLiteral("patternsBack"));
+                if (back)
+                    back->click();
+                check(back && !patterns->isCompareMode(), QStringLiteral("Back to Patterns leaves the comparison"));
+                // Сброс — как пользователь (док Time Filter тоже сбрасывается).
+                std::unique_ptr<QMenu> resetMenu(timeline->createContextMenu(at));
+                if (auto* resetCompare = resetMenu->findChild<QAction*>(QStringLiteral("timelineResetTimeFilter")))
+                    resetCompare->trigger();
+                check(testdocs::settle(*model) && model->rowCount() == allRows
+                          && !model->startTimeFilter().isValid(),
+                      QStringLiteral("compare: time filter reset"));
+                if (!patternsShown)
+                    patternsDock->hide();
+            }
         }
 
         // Закладки на шкале (U-55): флажок над корзиной закладки, подсказка
@@ -6837,7 +6911,7 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
                 auto* showOnly = menu->findChild<QAction*>(QStringLiteral("fieldShowOnly"));
                 check(names == QStringList({QStringLiteral("fieldShowOnly"), QStringLiteral("fieldHide"),
                                             QStringLiteral("fieldHighlight"), QStringLiteral("fieldCopy"),
-                                            QStringLiteral("fieldEdit")})
+                                            QStringLiteral("fieldValues"), QStringLiteral("fieldEdit")})
                           && showOnly && showOnly->text().contains(QStringLiteral("Level")) && showOnly->text().contains(level),
                       QStringLiteral("fields list: the menu of a value (%1)").arg(names.join(QStringLiteral(", "))));
             }
@@ -6895,6 +6969,77 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
                 check(list->valueOf(levelColumn) == level, QStringLiteral("fields list: the value stays with selected fields"));
                 whole->click();
                 check(waitAllLoaded(win) && !levelBox->isEnabled(), QStringLiteral("fields list: back to the whole line"));
+            }
+            // «Values…» (F-20): секция Values — значения поля среди показанных
+            // строк, числа против перебора записей; Show Only — правило по полю
+            // с регексом ровно значения в Text Filters; × прячет секцию.
+            {
+                auto* values = fieldsDock->findChild<FieldValuesPanel*>(QStringLiteral("fieldValuesPanel"));
+                check(values && !values->isVisibleTo(fieldsDock), QStringLiteral("values: the section is hidden at first"));
+                std::unique_ptr<QMenu> menu(list->createMenu(levelColumn));
+                if (auto* open = menu->findChild<QAction*>(QStringLiteral("fieldValues")))
+                    open->trigger();
+                check(values && values->isVisibleTo(fieldsDock) && values->field() == QStringLiteral("Level")
+                          && waitFor([&]() { return values->hasResult() && !values->isComputing(); }, 30000),
+                      QStringLiteral("values: Values… opens the section of the field"));
+                // Перебор записей: поле первой строки записи.
+                QHash<QString, qint64> perValue;
+                qint64 records = 0;
+                {
+                    int prevId = 0;
+                    const LogFile* prevFile = nullptr;
+                    for (int r = 0; r < allRows; ++r) {
+                        const auto entry = model->entryAt(r);
+                        const bool fresh = r == 0 || entry->isPlainText() || entry->logicalEntryId() != prevId
+                                           || entry->sourceFile().get() != prevFile;
+                        prevId = entry->logicalEntryId();
+                        prevFile = entry->sourceFile().get();
+                        if (!fresh)
+                            continue;
+                        ++records;
+                        const QString v = valuesOf(r).value(levelColumn);
+                        if (!v.isEmpty())
+                            ++perValue[v];
+                    }
+                }
+                if (values && values->hasResult() && values->rowCount() > 0) {
+                    const QString top = values->valueAt(0);
+                    check(values->result().records == records && values->countAt(0) == perValue.value(top)
+                              && values->result().values.size() == perValue.size(),
+                          QStringLiteral("values: the first value «%1» — %2 records (%3 expected), %4 values (%5)")
+                              .arg(top).arg(values->countAt(0)).arg(perValue.value(top))
+                              .arg(values->result().values.size()).arg(perValue.size()));
+                    if (panel)
+                        panel->setRuleSet(FilterRuleSet());
+                    int expectedRows = 0;
+                    for (int r = 0; r < allRows; ++r)
+                        expectedRows += valuesOf(r).value(levelColumn) == top ? 1 : 0;
+                    values->requestAction(0, FieldValuesPanel::Action::ShowOnly);
+                    check(testdocs::settle(*model), QStringLiteral("values: Show Only settles"));
+                    const FilterRuleSet rules = model->filterRules();
+                    check(!rules.rules.isEmpty() && rules.rules.constLast().fieldName == QStringLiteral("Level")
+                              && rules.rules.constLast().isRegex
+                              && rules.rules.constLast().text == FieldValues::exactRegex(top) && panel
+                              && panel->ruleSet() == rules,
+                          QStringLiteral("values: Show Only adds a rule on the field to Text Filters"));
+                    check(model->rowCount() == expectedRows,
+                          QStringLiteral("values: Show Only — the lines of these records (%1, %2 expected)")
+                              .arg(model->rowCount()).arg(expectedRows));
+                    check(waitFor([&]() { return values->hasResult() && !values->isComputing(); }, 30000)
+                              && values->rowCount() == 1 && values->valueAt(0) == top
+                              && values->countAt(0) == perValue.value(top) && model->rowCount() < allRows,
+                          QStringLiteral("values: Show Only keeps exactly the records with «%1» (%2 rows of %3)")
+                              .arg(top).arg(model->rowCount()).arg(allRows));
+                    pressCommand(win, QStringLiteral("resetFilters"));
+                    check(testdocs::settle(*model) && model->rowCount() == allRows,
+                          QStringLiteral("values: Reset Filters"));
+                    if (panel)
+                        panel->setRuleSet(FilterRuleSet());
+                    showDock(win, textDock, false);
+                }
+                if (auto* close = values ? values->findChild<QToolButton*>(QStringLiteral("fieldValuesClose")) : nullptr)
+                    close->click();
+                check(values && !values->isVisibleTo(fieldsDock), QStringLiteral("values: × hides the section"));
             }
             // «Edit This Field…» — редактор схем с этим полем.
             {

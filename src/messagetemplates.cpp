@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <memory>
 
 namespace MessageTemplates {
 
@@ -222,6 +223,200 @@ Result collect(const LogScanSnapshot& snapshot, const std::atomic_bool* cancel)
         if (ta && a.firstMs != b.firstMs)
             return a.firstMs < b.firstMs;
         return a.firstRow < b.firstRow;
+    });
+    return result;
+}
+
+// ---- F-24 ---------------------------------------------------------------------
+
+Change classify(qint64 before, qint64 after)
+{
+    if (before == 0)
+        return after > 0 ? Change::New : Change::Same;
+    if (after == 0)
+        return Change::Gone;
+    if (after - before >= kMinChangeRecords && double(after) >= kChangeRatio * double(before))
+        return Change::Up;
+    if (before - after >= kMinChangeRecords && double(before) >= kChangeRatio * double(after))
+        return Change::Down;
+    return Change::Same;
+}
+
+Interval previousInterval(const Interval& after)
+{
+    Interval before;
+    before.toMs = after.fromMs;
+    before.fromMs = after.fromMs - after.lengthMs();
+    return before;
+}
+
+int Comparison::count(Change change) const
+{
+    int n = 0;
+    for (const ChangeRow& row : rows)
+        n += row.change == change ? 1 : 0;
+    return n;
+}
+
+namespace {
+
+struct Side {
+    qint64 count = 0;
+    qint64 firstMs = kNoTimestampMs;
+    qint64 lastMs = kNoTimestampMs;
+    QString example;
+    LogLevel level = LogLevel::Unknown;
+};
+
+struct Pair {
+    Side before;
+    Side after;
+};
+
+int changeRank(Change c)
+{
+    switch (c) {
+    case Change::New: return 0;
+    case Change::Up: return 1;
+    case Change::Down: return 2;
+    case Change::Gone: return 3;
+    case Change::Same: return 4;
+    }
+    return 4;
+}
+
+} // namespace
+
+Comparison compare(const LogScanSnapshot& snapshot, const Interval& before, const Interval& after,
+                   const RecordFilter* filter, const std::atomic_bool* cancel)
+{
+    Comparison result;
+    result.before = before;
+    result.after = after;
+    const auto cancelled = [cancel]() { return cancel && cancel->load(std::memory_order_relaxed); };
+
+    // Прочие фильтры вкладки — по первой строке записи.
+    const bool byLevel = filter && !filter->levels.isEmpty();
+    const bool byFile = filter && !filter->hiddenFiles.isEmpty();
+    const bool byRules = filter && filter->rules.isActive();
+    std::unique_ptr<FieldRecordCursor> cursor;
+    if (byRules && filter->rules.needsRecord())
+        cursor = std::make_unique<FieldRecordCursor>(&filter->scanner);
+    quint64 token = 0;
+    QHash<const LogFile*, bool> hiddenOf;
+    QString head;
+
+    QHash<QString, Pair> patterns;
+    patterns.reserve(1024);
+    int prevId = 0;
+    const LogFile* prevFile = nullptr;
+    bool firstRow = true;
+    bool stopped = false;
+    snapshot.forEachLine(0, [&](qint64 row, const LogEntryMeta& meta, QStringView text) -> bool {
+        if ((row & kCancelMask) == 0 && cancelled()) {
+            stopped = true;
+            return false;
+        }
+        const bool newRecord = meta.isPlainText || firstRow || meta.logicalEntryId != prevId
+                               || meta.sourceFile != prevFile;
+        firstRow = false;
+        prevId = meta.logicalEntryId;
+        prevFile = meta.sourceFile;
+        if (!newRecord)
+            return true;
+        const qint64 ms = meta.timestampMs;
+        if (!hasTimestampMs(ms))
+            return true;
+        if (byLevel && !filter->levels.contains(meta.level))
+            return true;
+        if (byFile && meta.sourceFile) {
+            auto it = hiddenOf.constFind(meta.sourceFile);
+            if (it == hiddenOf.constEnd())
+                it = hiddenOf.insert(meta.sourceFile, filter->hiddenFiles.contains(meta.sourceFile->filePath));
+            if (*it)
+                return true;
+        }
+        if (byRules) {
+            if (cursor) {
+                head = text.toString();
+                cursor->setLine(++token, meta.sourceFile, 0, &head, meta.isPlainText);
+            }
+            if (!filter->rules.matchesLine(text, cursor.get()))
+                return true;
+        }
+        result.hasTimestamps = true;
+        const bool inBefore = before.contains(ms);
+        const bool inAfter = after.contains(ms);
+        if (!inBefore && !inAfter)
+            return true;
+        const QString key = normalize(text);
+        auto it = patterns.find(key);
+        if (it == patterns.end()) {
+            if (patterns.size() >= kMaxPatterns) {
+                result.capped = true;
+                return true;
+            }
+            it = patterns.insert(key, Pair());
+        }
+        Side& side = inAfter ? it->after : it->before;
+        ++(inAfter ? result.afterRecords : result.beforeRecords);
+        ++side.count;
+        // Пример — самая ранняя запись интервала (порядок снапшота бывает не
+        // по времени: одно-файловая индексная вкладка).
+        if (!hasTimestampMs(side.firstMs) || ms < side.firstMs) {
+            side.firstMs = ms;
+            side.example = text.left(kInputCap + 1).toString();
+            side.level = meta.level;
+        }
+        side.lastMs = hasTimestampMs(side.lastMs) ? qMax(side.lastMs, ms) : ms;
+        return true;
+    });
+    if (stopped || cancelled()) {
+        result.cancelled = true;
+        return result;
+    }
+
+    result.rows.reserve(patterns.size());
+    for (auto it = patterns.begin(); it != patterns.end(); ++it) {
+        ChangeRow row;
+        row.text = it.key();
+        row.before = it->before.count;
+        row.after = it->after.count;
+        row.change = classify(row.before, row.after);
+        const Side& shown = row.after > 0 ? it->after : it->before;
+        row.example = shown.example;
+        row.level = shown.level;
+        row.lastBeforeMs = it->before.lastMs;
+        result.rows.append(std::move(row));
+    }
+    std::sort(result.rows.begin(), result.rows.end(), [](const ChangeRow& a, const ChangeRow& b) {
+        if (a.change != b.change)
+            return changeRank(a.change) < changeRank(b.change);
+        switch (a.change) {
+        case Change::New:
+        case Change::Same:
+            if (a.after != b.after)
+                return a.after > b.after;
+            break;
+        case Change::Gone:
+            if (a.before != b.before)
+                return a.before > b.before;
+            break;
+        case Change::Up:
+            // a.after / a.before > b.after / b.before — без деления.
+            if (a.after * b.before != b.after * a.before)
+                return a.after * b.before > b.after * a.before;
+            if (a.after != b.after)
+                return a.after > b.after;
+            break;
+        case Change::Down:
+            if (a.before * b.after != b.before * a.after)
+                return a.before * b.after > b.before * a.after;
+            if (a.before != b.before)
+                return a.before > b.before;
+            break;
+        }
+        return a.text < b.text;
     });
     return result;
 }

@@ -5,6 +5,7 @@
 #include "bookmarkpanelwidget.h"
 #include "quicksearchfield.h"
 #include "ui_mainwindow.h"
+#include "fieldvaluespanel.h"
 #include "logfieldslist.h"
 #include "patternspanel.h"
 #include "logviewwidget.h"
@@ -51,6 +52,7 @@
 #include "panelflash.h"
 #include "filelegend.h"
 
+#include <QSplitter>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QProgressBar>
@@ -1840,6 +1842,7 @@ void MainWindow::setupFieldVisibilityDock()
             [this](const QString& field, const QString& value, LogFieldsList::ValueAction action) {
                 onFieldValueAction(field, value, int(action));
             });
+    connect(m_fieldsList, &LogFieldsList::valuesRequested, this, &MainWindow::showFieldValues);
     connect(m_fieldsList, &LogFieldsList::editRequested, this, [this](int column) {
         // Поле — в редакторе схем, выбранным (колонки вкладки с одной схемой
         // — колонки схемы).
@@ -1859,7 +1862,30 @@ void MainWindow::setupFieldVisibilityDock()
     fieldsHostLayout->addWidget(m_fieldFilterControlsWidget);
     fieldsHostLayout->addStretch(1);
     fieldsScroll->setWidget(fieldsHost);
-    rootLayout->addWidget(fieldsScroll, 1);
+
+    // Секция Values (F-20): значения одного поля среди показанных строк —
+    // под списком полей, делит с ним док сплиттером. Скрыта, пока не открыта
+    // пунктом «Values…» меню поля.
+    m_fieldsSplitter = new QSplitter(Qt::Vertical, contents);
+    m_fieldsSplitter->setObjectName(QStringLiteral("logFieldsSplitter"));
+    m_fieldsSplitter->setChildrenCollapsible(false);
+    m_fieldsSplitter->addWidget(fieldsScroll);
+    m_fieldValues = new FieldValuesPanel(m_fieldsSplitter);
+    m_fieldValues->setObjectName(QStringLiteral("fieldValuesPanel"));
+    m_fieldsSplitter->addWidget(m_fieldValues);
+    m_fieldValues->hide();
+    rootLayout->addWidget(m_fieldsSplitter, 1);
+    connect(m_fieldValues, &FieldValuesPanel::closeRequested, this, [this]() { m_fieldValues->hide(); });
+    connect(m_fieldValues, &FieldValuesPanel::filterRequested, this,
+            [this](const QString& field, const QString& regex, bool exclude) {
+                // Правило по полю с регексом ровно этого значения.
+                addQuickFilter(regex, exclude, field, /*regex=*/true);
+            });
+    connect(m_fieldValues, &FieldValuesPanel::highlightRequested, this, [this](const QString& value) {
+        onFieldValueAction(QString(), value, int(LogFieldsList::ValueAction::Highlight));
+    });
+    connect(m_fieldValues, &FieldValuesPanel::statusMessage, this,
+            [this](const QString& text) { statusBar()->showMessage(text, 4000); });
 
     connect(m_schemas, &FieldSchemaController::fieldsChanged, this, &MainWindow::syncFieldControls);
     connect(m_schemas, &FieldSchemaController::filtersRebound, this,
@@ -2045,6 +2071,10 @@ void MainWindow::syncFieldControls()
         m_allFieldsCheckBox->setEnabled(m_schemas->showFields() && !fieldNames.isEmpty());
     // Колонки могли смениться — значения выбранной строки по новым.
     updateLogFieldValues();
+    // Секция Values (F-20): поле — по имени, цвет — по его месту в списке.
+    if (m_fieldValues && !m_fieldValues->field().isEmpty())
+        m_fieldValues->setField(int(qMax<qsizetype>(0, fieldNames.indexOf(m_fieldValues->field()))),
+                                m_fieldValues->field());
     // Кнопка-индикатор Fields тулбара Filters.
     updateFilterStatusButtons();
 }
@@ -2081,6 +2111,31 @@ void MainWindow::updateLogFieldValues()
                           : QString());
     }
     m_fieldsList->setValues(values, true, lookup.state == FieldLookup::State::Pending);
+}
+
+// «Values…» в меню поля (F-20): секция Values дока Log Fields — значения
+// этого поля среди показанных строк активной вкладки.
+void MainWindow::showFieldValues(int column)
+{
+    if (!m_fieldValues || !m_fieldsList)
+        return;
+    const QString name = m_fieldsList->fields().value(column);
+    if (name.isEmpty())
+        return;
+    m_fieldValues->setModel(m_activeLogView ? m_activeLogView->model() : nullptr);
+    m_fieldValues->setField(column, name);
+    const bool wasHidden = m_fieldValues->isHidden();
+    m_fieldValues->show();
+    if (wasHidden && m_fieldsSplitter) {
+        // Делёж — функция состояния, а не истории сплиттера: полям — сколько
+        // им нужно, но не больше двух пятых высоты; остальное — значениям.
+        const int total = m_fieldsSplitter->height();
+        const int fieldsNeed = m_fieldsSplitter->widget(0)->sizeHint().height();
+        const int fields = qBound(qMin(80, total / 2), fieldsNeed, qMax(80, total * 2 / 5));
+        m_fieldsSplitter->setSizes({fields, qMax(1, total - fields)});
+    }
+    ui->fieldVisibilityDockWidget->show();
+    ui->fieldVisibilityDockWidget->raise();
 }
 
 void MainWindow::onFieldValueAction(const QString& field, const QString& value, int action)
@@ -2604,6 +2659,22 @@ void MainWindow::setupTimelineDock()
     // что и кнопка Reset в доке Time Filter.
     connect(m_timelinePanel, &TimelineHistogramWidget::resetRequested,
             this, &MainWindow::onResetTimeFilterClicked);
+    // «Compare with Previous Interval» (F-24): фильтр времени вкладки этим
+    // интервалом (как есть — даже на весь файл), док Patterns — в режиме
+    // сравнения.
+    connect(m_timelinePanel, &TimelineHistogramWidget::compareRequested, this,
+            [this](const QDateTime& from, const QDateTime& to) {
+                if (!from.isValid() || !to.isValid() || from > to || !m_activeLogView
+                    || !m_activeLogView->model() || !m_patternsPanel)
+                    return;
+                LogModel* model = m_activeLogView->model();
+                if (model->startTimeFilter() != from || model->endTimeFilter() != to)
+                    model->setTimeRangeFilter(from, to);
+                seedTimeFilterEditors();
+                m_patternsDockWidget->show();
+                m_patternsDockWidget->raise();
+                m_patternsPanel->setCompareMode(true);
+            });
     // Флажок закладки на шкале (U-55) — переход, как из панели Bookmarks.
     connect(m_timelinePanel, &TimelineHistogramWidget::bookmarkActivated, this, [this](int id) {
         if (!m_activeLogView || m_activeLogView->goToBookmarkId(id))
@@ -3065,12 +3136,19 @@ void MainWindow::connectToLogView(LogViewWidget *logView)
                 m_statsPanel->setLoading(loading);
             if (m_patternsPanel)
                 m_patternsPanel->setLoading(loading);
+            if (m_fieldValues)
+                m_fieldValues->setLoading(loading);
         });
     }
     // Док Patterns — так же: загрузка до модели.
     if (m_patternsPanel) {
         m_patternsPanel->setLoading(logView->isLoading());
         m_patternsPanel->setModel(logView->model());
+    }
+    // Секция Values дока Log Fields (F-20) — так же.
+    if (m_fieldValues) {
+        m_fieldValues->setLoading(logView->isLoading());
+        m_fieldValues->setModel(logView->model());
     }
 
     // Панель результатов следит за моделью активной вкладки: дописанные строки
@@ -3162,6 +3240,10 @@ void MainWindow::disconnectFromLogView(LogViewWidget *logView)
     if (m_patternsPanel) {
         m_patternsPanel->setModel(nullptr);
         m_patternsPanel->setLoading(false);
+    }
+    if (m_fieldValues) {
+        m_fieldValues->setModel(nullptr);
+        m_fieldValues->setLoading(false);
     }
 
     // Выдача уходящей вкладки указывала бы на чужие записи.
@@ -3640,6 +3722,8 @@ void MainWindow::handleFileParsingFinished(const LogFilePtr &logFile, int totalE
         m_statsPanel->scheduleRefresh();
     if (m_patternsPanel)
         m_patternsPanel->scheduleRefresh();
+    if (m_fieldValues)
+        m_fieldValues->scheduleRefresh();
 
     // Update tab text to reflect the loaded file (updateTabLabel сам оставит
     // вкладке спула stdin её имя — файл там технический).

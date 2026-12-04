@@ -6,6 +6,7 @@
 #include "logscan.h"
 
 #include <QAbstractTableModel>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QDateTime>
@@ -319,6 +320,119 @@ private:
     QStringList m_edges;
 };
 
+// ---------------------------------------------------------------------------
+// Таблица изменений (F-24)
+// ---------------------------------------------------------------------------
+
+namespace {
+enum CompareColumn { ChangeColumn, BeforeColumn, AfterColumn, ChangePatternColumn, CompareColumnCount };
+}
+
+class PatternsCompareModel : public QAbstractTableModel {
+public:
+    using QAbstractTableModel::QAbstractTableModel;
+
+    // Строки — своей копией (см. PatternsTableModel::setRows).
+    void setRows(const QVector<MessageTemplates::ChangeRow>& rows, const QVector<int>& order,
+                 const QString& beforeText = QString(), const QString& afterText = QString())
+    {
+        beginResetModel();
+        m_rows = rows;
+        m_order = order;
+        m_beforeText = beforeText;
+        m_afterText = afterText;
+        endResetModel();
+        emit headerDataChanged(Qt::Horizontal, 0, CompareColumnCount - 1);
+    }
+
+    const MessageTemplates::ChangeRow* rowAt(int row) const
+    {
+        return row >= 0 && row < m_order.size() ? &m_rows.at(m_order[row]) : nullptr;
+    }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        return parent.isValid() ? 0 : int(m_order.size());
+    }
+    int columnCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        return parent.isValid() ? 0 : CompareColumnCount;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override
+    {
+        if (orientation != Qt::Horizontal)
+            return QVariant();
+        if (role == Qt::DisplayRole) {
+            switch (section) {
+            case ChangeColumn: return PatternsPanel::tr("Change");
+            case BeforeColumn: return PatternsPanel::tr("Before");
+            case AfterColumn: return PatternsPanel::tr("After");
+            case ChangePatternColumn: return PatternsPanel::tr("Pattern");
+            }
+        }
+        if (role == Qt::ToolTipRole) {
+            switch (section) {
+            case ChangeColumn:
+                return PatternsPanel::tr("New — not seen before; Gone — not seen after; Up and Down — at least "
+                                         "%1 times and by at least %2 records")
+                    .arg(MessageTemplates::kChangeRatio).arg(MessageTemplates::kMinChangeRecords);
+            case BeforeColumn: return PatternsPanel::tr("Records in the previous interval %1").arg(m_beforeText);
+            case AfterColumn: return PatternsPanel::tr("Records in the interval of the time filter %1").arg(m_afterText);
+            case ChangePatternColumn:
+                return PatternsPanel::tr("The message with its changing parts — numbers, ids, addresses — replaced by #");
+            }
+        }
+        return QVariant();
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        const MessageTemplates::ChangeRow* r = rowAt(index.row());
+        if (!r)
+            return QVariant();
+        switch (role) {
+        case Qt::DisplayRole:
+            switch (index.column()) {
+            case ChangeColumn: return PatternsPanel::changeText(*r);
+            case BeforeColumn: return QLocale().toString(qlonglong(r->before));
+            case AfterColumn: return QLocale().toString(qlonglong(r->after));
+            case ChangePatternColumn: return r->text.mid(MessageTemplates::displayStart(r->text));
+            }
+            return QVariant();
+        case Qt::TextAlignmentRole:
+            if (index.column() == BeforeColumn || index.column() == AfterColumn)
+                return int(Qt::AlignRight | Qt::AlignVCenter);
+            return QVariant();
+        case Qt::ForegroundRole:
+            if (index.column() == ChangePatternColumn
+                && (r->level == LogLevel::Warn || r->level == LogLevel::Error || r->level == LogLevel::Fatal))
+                return AppTheme::instance().forLevel(r->level);
+            return QVariant();
+        case Qt::FontRole:
+            // New и Gone — то, ради чего сравнивают: полужирным.
+            if (index.column() == ChangeColumn
+                && (r->change == MessageTemplates::Change::New || r->change == MessageTemplates::Change::Gone)) {
+                QFont f;
+                f.setBold(true);
+                return f;
+            }
+            return QVariant();
+        case Qt::ToolTipRole:
+            return PatternsPanel::tr("%1 → %2 record(s)").arg(QLocale().toString(qlonglong(r->before)),
+                                                               QLocale().toString(qlonglong(r->after)))
+                   + QLatin1Char('\n') + r->example.left(MessageTemplates::kExampleCap);
+        }
+        return QVariant();
+    }
+
+private:
+    QVector<MessageTemplates::ChangeRow> m_rows;
+    QVector<int> m_order;
+    QString m_beforeText;
+    QString m_afterText;
+};
+
 bool SparklineDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option,
                                   const QModelIndex& index)
 {
@@ -410,6 +524,42 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     top->addWidget(m_refreshButton);
     root->addLayout(top);
 
+    // F-24: сравнение с предыдущим интервалом — кнопка в обычном режиме,
+    // строка заголовка в режиме сравнения.
+    auto* modeRow = new QHBoxLayout();
+    m_compareButton = new QToolButton(this);
+    m_compareButton->setObjectName(QStringLiteral("patternsCompare"));
+    m_compareButton->setText(tr("Compare with Previous Interval"));
+    m_compareButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    modeRow->addWidget(m_compareButton);
+    m_compareBar = new QWidget(this);
+    m_compareBar->setObjectName(QStringLiteral("patternsCompareBar"));
+    auto* bar = new QHBoxLayout(m_compareBar);
+    bar->setContentsMargins(0, 0, 0, 0);
+    m_compareTitle = new QLabel(m_compareBar);
+    m_compareTitle->setObjectName(QStringLiteral("patternsCompareTitle"));
+    QFont titleFont = m_compareTitle->font();
+    titleFont.setBold(true);
+    m_compareTitle->setFont(titleFont);
+    m_compareTitle->setToolTip(tr("The interval of the time filter against the interval of the same length "
+                                  "right before it"));
+    bar->addWidget(m_compareTitle);
+    bar->addStretch(1);
+    m_unchangedCheck = new QCheckBox(tr("Show unchanged"), m_compareBar);
+    m_unchangedCheck->setObjectName(QStringLiteral("patternsShowUnchanged"));
+    m_unchangedCheck->setToolTip(tr("Also list the patterns that changed less than %1 times or by fewer than "
+                                    "%2 records")
+                                     .arg(MessageTemplates::kChangeRatio).arg(MessageTemplates::kMinChangeRecords));
+    bar->addWidget(m_unchangedCheck);
+    m_backButton = new QToolButton(m_compareBar);
+    m_backButton->setObjectName(QStringLiteral("patternsBack"));
+    m_backButton->setText(tr("Back to Patterns"));
+    m_backButton->setToolTip(tr("Leave the comparison: the patterns of the shown lines"));
+    bar->addWidget(m_backButton);
+    modeRow->addWidget(m_compareBar, 1);
+    modeRow->addStretch(0);
+    root->addLayout(modeRow);
+
     m_status = new MutedLabel(QString(), this);
     m_status->setObjectName(QStringLiteral("patternsStatus"));
     m_status->setWordWrap(true);
@@ -449,6 +599,26 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     m_view->setToolTip(tr("Double-click a pattern to go to its next line in the log; right-click for more"));
     root->addWidget(m_view, 1);
 
+    m_changes = new PatternsCompareModel(this);
+    m_compareView = new QTreeView(this);
+    m_compareView->setObjectName(QStringLiteral("patternsCompareView"));
+    m_compareView->setModel(m_changes);
+    m_compareView->setRootIsDecorated(false);
+    m_compareView->setUniformRowHeights(true);
+    m_compareView->setItemsExpandable(false);
+    m_compareView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_compareView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_compareView->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_compareView->setTextElideMode(Qt::ElideRight);
+    m_compareView->header()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_compareView->header()->setStretchLastSection(true);
+    m_compareView->header()->setSectionsClickable(false);
+    for (int c = ChangeColumn; c < ChangePatternColumn; ++c)
+        m_compareView->header()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
+    m_compareView->setToolTip(tr("Double-click a pattern to go to its next line in the log; right-click for more"));
+    m_compareView->hide();
+    root->addWidget(m_compareView, 1);
+
     m_refreshTimer->setSingleShot(true);
     m_refreshTimer->setInterval(kRefreshDebounceMs);
     connect(m_refreshTimer, &QTimer::timeout, this, [this]() { startCollection(); });
@@ -460,28 +630,17 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     connect(m_view, &QTreeView::activated, this, [this](const QModelIndex& index) {
         requestAction(index.row(), Action::GoToNext);
     });
-    connect(m_view, &QTreeView::customContextMenuRequested, this, [this](const QPoint& pos) {
-        const QModelIndex index = m_view->indexAt(pos);
-        if (!index.isValid())
-            return;
-        const int row = index.row();
-        auto* menu = new QMenu(this);
-        menu->setAttribute(Qt::WA_DeleteOnClose);
-        const auto add = [&](const QString& text, const QString& name, Action action) {
-            QAction* a = menu->addAction(text);
-            a->setObjectName(name);
-            connect(a, &QAction::triggered, this, [this, row, action]() { requestAction(row, action); });
-        };
-        add(tr("Go to the Next Line of This Pattern"), QStringLiteral("patternGoToNext"), Action::GoToNext);
-        menu->addSeparator();
-        add(tr("Show Only This Pattern"), QStringLiteral("patternShowOnly"), Action::ShowOnly);
-        add(tr("Hide This Pattern"), QStringLiteral("patternHide"), Action::Hide);
-        add(tr("Highlight This Pattern"), QStringLiteral("patternHighlight"), Action::Highlight);
-        menu->addSeparator();
-        add(tr("Copy the Pattern"), QStringLiteral("patternCopy"), Action::CopyPattern);
-        add(tr("Copy an Example Line"), QStringLiteral("patternCopyExample"), Action::CopyExample);
-        menu->popup(m_view->viewport()->mapToGlobal(pos));
+    connect(m_view, &QTreeView::customContextMenuRequested, this,
+            [this](const QPoint& pos) { showContextMenu(m_view, pos); });
+    connect(m_compareView, &QTreeView::activated, this, [this](const QModelIndex& index) {
+        requestAction(index.row(), Action::GoToNext);
     });
+    connect(m_compareView, &QTreeView::customContextMenuRequested, this,
+            [this](const QPoint& pos) { showContextMenu(m_compareView, pos); });
+    connect(m_compareButton, &QToolButton::clicked, this, [this]() { setCompareMode(true); });
+    connect(m_backButton, &QToolButton::clicked, this, [this]() { setCompareMode(false); });
+    connect(m_unchangedCheck, &QCheckBox::toggled, this, &PatternsPanel::setShowUnchanged);
+    updateCompareControls();
 
     showPlaceholder(tr("Open a log file to see the patterns of its messages."));
 }
@@ -493,15 +652,49 @@ PatternsPanel::~PatternsPanel()
     // Вьюпорт и заголовок — дети, живут дольше членов панели.
     m_view->viewport()->removeEventFilter(this);
     disconnect(m_header, nullptr, this, nullptr);
+    disconnect(m_unchangedCheck, nullptr, this, nullptr);
     // View разрушается позже членов панели и по пути спрашивает модель.
     m_table->setRows({}, {});
+    m_changes->setRows({}, {});
+}
+
+void PatternsPanel::showContextMenu(QTreeView* view, const QPoint& pos)
+{
+    const QModelIndex index = view->indexAt(pos);
+    if (!index.isValid())
+        return;
+    const int row = index.row();
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->setToolTipsVisible(true);
+    const auto add = [&](const QString& text, const QString& name, Action action) {
+        QAction* a = menu->addAction(text);
+        a->setObjectName(name);
+        connect(a, &QAction::triggered, this, [this, row, action]() { requestAction(row, action); });
+        return a;
+    };
+    QAction* next = add(tr("Go to the Next Line of This Pattern"), QStringLiteral("patternGoToNext"), Action::GoToNext);
+    QString why;
+    if (!canGoToNext(row, &why)) {
+        next->setEnabled(false);
+        next->setToolTip(why);
+    }
+    menu->addSeparator();
+    add(tr("Show Only This Pattern"), QStringLiteral("patternShowOnly"), Action::ShowOnly);
+    add(tr("Hide This Pattern"), QStringLiteral("patternHide"), Action::Hide);
+    add(tr("Highlight This Pattern"), QStringLiteral("patternHighlight"), Action::Highlight);
+    menu->addSeparator();
+    add(tr("Copy the Pattern"), QStringLiteral("patternCopy"), Action::CopyPattern);
+    add(tr("Copy an Example Line"), QStringLiteral("patternCopyExample"), Action::CopyExample);
+    menu->popup(view->viewport()->mapToGlobal(pos));
 }
 
 void PatternsPanel::showPlaceholder(const QString& text)
 {
     m_placeholder->setText(text);
     m_placeholder->setVisible(!text.isEmpty());
-    m_view->setVisible(text.isEmpty());
+    m_view->setVisible(text.isEmpty() && !m_compareMode);
+    m_compareView->setVisible(text.isEmpty() && m_compareMode);
 }
 
 void PatternsPanel::setModel(LogModel* model)
@@ -517,7 +710,24 @@ void PatternsPanel::setModel(LogModel* model)
     m_table->setRows({}, {});
     m_result = MessageTemplates::Result();
     m_status->setText(QString());
+    // Сравнение — интервалов той вкладки: другая вкладка начинает с шаблонов.
+    const bool wasComparing = m_compareMode;
+    m_compareMode = false;
+    m_hasComparison = false;
+    m_comparison = MessageTemplates::Comparison();
+    m_changes->setRows({}, {});
+    updateCompareControls();
+    if (wasComparing)
+        emit compareModeChanged(false);
     if (m_model) {
+        // F-24: кнопка сравнения — по фильтру времени; снятая граница
+        // заканчивает сравнение.
+        connect(m_model, &LogModel::filterSettingsChanged, this, [this]() {
+            if (m_compareMode && !canCompare())
+                setCompareMode(false);
+            else
+                updateCompareControls();
+        });
         connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() { scheduleRefresh(); });
         connect(m_model, &QAbstractItemModel::rowsRemoved, this, [this]() { scheduleRefresh(); });
         connect(m_model, &QAbstractItemModel::modelReset, this, [this]() { scheduleRefresh(); });
@@ -530,6 +740,13 @@ void PatternsPanel::setModel(LogModel* model)
             m_refreshTimer->stop();
             m_hasResult = false;
             m_table->setRows({}, {});
+            const bool wasComparing = m_compareMode;
+            m_compareMode = false;
+            m_hasComparison = false;
+            m_changes->setRows({}, {});
+            updateCompareControls();
+            if (wasComparing)
+                emit compareModeChanged(false);
             m_result = MessageTemplates::Result();
             m_status->setText(QString());
             showPlaceholder(tr("Open a log file to see the patterns of its messages."));
@@ -732,6 +949,37 @@ void PatternsPanel::startCollection(bool manual)
     const int generation = ++m_generation;
     auto cancel = std::make_shared<std::atomic_bool>(false);
     m_cancel = cancel;
+    if (m_compareMode && !canCompare()) {
+        setCompareMode(false);
+        return;
+    }
+    if (m_compareMode) {
+        // Сравнение (F-24): ВСЕ строки вкладки — фильтр времени скрыл бы
+        // «было»; прочие фильтры — копией, решаются в воркере по первой
+        // строке записи.
+        const LogScanSnapshot all = m_model->scanSnapshot(/*filteredOnly=*/false);
+        MessageTemplates::RecordFilter filter;
+        filter.levels = m_model->logLevelFilter();
+        filter.hiddenFiles = m_model->hiddenFiles();
+        filter.rules = m_model->filterRules();
+        filter.scanner = m_model->fieldSource().scanner();
+        const MessageTemplates::Interval after = filterInterval();
+        const MessageTemplates::Interval before = MessageTemplates::previousInterval(after);
+        m_inFlight = true;
+        if (!m_hasComparison)
+            showPlaceholder(tr("Comparing the intervals…"));
+        m_watcher.setFuture(QtConcurrent::run([all, filter, before, after, cancel, generation]() {
+            Outcome out;
+            out.generation = generation;
+            out.compare = true;
+            QElapsedTimer timer;
+            timer.start();
+            out.comparison = MessageTemplates::compare(all, before, after, &filter, cancel.get());
+            out.ms = timer.elapsed();
+            return out;
+        }));
+        return;
+    }
     // Шаблоны ПОКАЗАННЫХ строк: то, что на экране, и сворачивается.
     const LogScanSnapshot snapshot = m_model->scanSnapshot(/*filteredOnly=*/true);
     m_inFlight = true;
@@ -754,7 +1002,15 @@ void PatternsPanel::onFinished()
     const QFuture<Outcome> future = m_watcher.future();
     if (future.resultCount() > 0) {
         Outcome out = future.result();
-        if (out.generation == m_generation && !out.result.cancelled) {
+        if (out.compare) {
+            if (out.generation == m_generation && m_compareMode && !out.comparison.cancelled) {
+                m_comparison = std::move(out.comparison);
+                m_collectMs = out.ms;
+                m_hasComparison = true;
+                rebuildChangeRows();
+                emit collected();
+            }
+        } else if (out.generation == m_generation && !m_compareMode && !out.result.cancelled) {
             m_result = std::move(out.result);
             m_collectMs = out.ms;
             m_hasResult = true;
@@ -826,6 +1082,28 @@ void PatternsPanel::rebuildRows()
 
 void PatternsPanel::updateStatus()
 {
+    if (m_compareMode) {
+        if (!m_hasComparison) {
+            m_status->setText(QString());
+            return;
+        }
+        const QLocale locale;
+        const auto& c = m_comparison;
+        QString text = tr("%1 new · %2 gone · %3 up · %4 down · %5 unchanged")
+                           .arg(c.count(MessageTemplates::Change::New))
+                           .arg(c.count(MessageTemplates::Change::Gone))
+                           .arg(c.count(MessageTemplates::Change::Up))
+                           .arg(c.count(MessageTemplates::Change::Down))
+                           .arg(c.count(MessageTemplates::Change::Same));
+        text += tr(" · %1 → %2 record(s) · %3 ms")
+                    .arg(locale.toString(qlonglong(c.beforeRecords)), locale.toString(qlonglong(c.afterRecords)))
+                    .arg(m_collectMs);
+        text += QLatin1Char('\n') + tr("All the lines of the tab with its level, text and file filters");
+        if (c.capped)
+            text += QLatin1Char('\n') + tr("Too many distinct messages — the counts are approximate.");
+        m_status->setText(text);
+        return;
+    }
     if (!m_hasResult) {
         m_status->setText(QString());
         return;
@@ -881,14 +1159,31 @@ void PatternsPanel::setSearchText(const QString& text)
 
 void PatternsPanel::requestAction(int row, Action action)
 {
-    const MessageTemplates::Pattern* p = patternAt(row);
-    if (!p)
-        return;
-    const QString regex = MessageTemplates::regexFor(p->example);
+    QString text, example;
+    if (m_compareMode) {
+        const MessageTemplates::ChangeRow* c = changeAt(row);
+        if (!c)
+            return;
+        text = c->text;
+        example = c->example;
+    } else {
+        const MessageTemplates::Pattern* p = patternAt(row);
+        if (!p)
+            return;
+        text = p->text;
+        example = p->example;
+    }
+    const QString regex = MessageTemplates::regexFor(example);
     switch (action) {
-    case Action::GoToNext:
+    case Action::GoToNext: {
+        QString why;
+        if (!canGoToNext(row, &why)) {
+            emit statusMessage(why);
+            break;
+        }
         emit goToNextRequested(regex);
         break;
+    }
     case Action::ShowOnly:
         emit filterRequested(regex, false);
         break;
@@ -899,12 +1194,231 @@ void PatternsPanel::requestAction(int row, Action action)
         emit highlightRequested(regex);
         break;
     case Action::CopyPattern:
-        QGuiApplication::clipboard()->setText(p->text);
+        QGuiApplication::clipboard()->setText(text);
         emit statusMessage(tr("The pattern is copied"));
         break;
     case Action::CopyExample:
-        QGuiApplication::clipboard()->setText(p->example);
+        QGuiApplication::clipboard()->setText(example);
         emit statusMessage(tr("An example line is copied"));
         break;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Сравнение интервалов (F-24)
+// ---------------------------------------------------------------------------
+
+bool PatternsPanel::canCompare() const
+{
+    return m_model && m_model->startTimeFilter().isValid() && m_model->endTimeFilter().isValid()
+           && m_model->startTimeFilter() <= m_model->endTimeFilter();
+}
+
+MessageTemplates::Interval PatternsPanel::filterInterval() const
+{
+    // Фильтр времени включает обе границы: «стало» — [начало, конец + 1 мс).
+    MessageTemplates::Interval after;
+    if (canCompare()) {
+        after.fromMs = m_model->startTimeFilter().toMSecsSinceEpoch();
+        after.toMs = m_model->endTimeFilter().toMSecsSinceEpoch() + 1;
+    }
+    return after;
+}
+
+void PatternsPanel::setCompareMode(bool on)
+{
+    if (on && !canCompare())
+        on = false;
+    if (on == m_compareMode) {
+        if (on && isVisible())
+            startCollection(/*manual=*/true);   // интервал мог смениться — сравнить заново
+        return;
+    }
+    m_compareMode = on;
+    cancelCollection();
+    ++m_generation;
+    m_refreshTimer->stop();
+    m_pendingRefresh = false;
+    m_hasComparison = false;
+    m_comparison = MessageTemplates::Comparison();
+    m_changes->setRows({}, {});
+    updateCompareControls();
+    if (on) {
+        if (isVisible())
+            startCollection(/*manual=*/true);
+        else
+            m_dirty = true;
+    } else {
+        // Шаблоны показанных строк — заново: фильтр за время сравнения мог смениться.
+        if (m_hasResult)
+            rebuildRows();
+        else
+            showPlaceholder(m_model ? tr("Collecting the patterns…")
+                                    : tr("Open a log file to see the patterns of its messages."));
+        if (m_model) {
+            if (isVisible() && !m_loading)
+                startCollection();
+            else
+                m_dirty = true;
+        }
+    }
+    emit compareModeChanged(on);
+}
+
+void PatternsPanel::updateCompareControls()
+{
+    const bool can = canCompare();
+    m_compareButton->setVisible(!m_compareMode);
+    m_compareButton->setEnabled(can);
+    m_compareButton->setToolTip(
+        can ? tr("Compare the patterns of the time filter interval with the interval of the same length right "
+                 "before it: what is new, what is gone, what grew or dropped")
+            : tr("Set a time filter with both bounds — drag over the timeline, double-click its bar or use the "
+                 "Time Filter panel — to compare it with the interval right before it"));
+    m_compareBar->setVisible(m_compareMode);
+    m_sortCombo->setVisible(!m_compareMode);
+    m_compareTitle->setText(compareTitle());
+    if (m_compareMode && !m_hasComparison)
+        showPlaceholder(tr("Comparing the intervals…"));
+}
+
+QString PatternsPanel::compareTitle() const
+{
+    if (!m_compareMode || !canCompare())
+        return QString();
+    const MessageTemplates::Interval after = filterInterval();
+    return intervalsTitle(after, MessageTemplates::previousInterval(after));
+}
+
+QString PatternsPanel::intervalText(const MessageTemplates::Interval& interval, bool dated, bool minutes, bool seconds)
+{
+    QString format = minutes ? QStringLiteral("HH:mm") : seconds ? QStringLiteral("HH:mm:ss") : QStringLiteral("HH:mm:ss.zzz");
+    if (dated)
+        format.prepend(QStringLiteral("dd.MM "));
+    const auto edge = [&format](qint64 ms) { return QDateTime::fromMSecsSinceEpoch(ms).toString(format); };
+    return edge(interval.fromMs) + QChar(0x2013) + edge(interval.toMs);
+}
+
+QString PatternsPanel::intervalsTitle(const MessageTemplates::Interval& after, const MessageTemplates::Interval& before)
+{
+    // Точность — по самой «мелкой» границе: минуты, секунды или миллисекунды.
+    bool minutes = true, seconds = true;
+    for (const qint64 ms : {before.fromMs, before.toMs, after.fromMs, after.toMs}) {
+        const QTime t = QDateTime::fromMSecsSinceEpoch(ms).time();
+        minutes = minutes && t.second() == 0 && t.msec() == 0;
+        seconds = seconds && t.msec() == 0;
+    }
+    // Интервалы в разных сутках — с датой.
+    const bool dated = QDateTime::fromMSecsSinceEpoch(before.fromMs).date()
+                       != QDateTime::fromMSecsSinceEpoch(after.toMs - 1).date();
+    return tr("%1 vs %2").arg(intervalText(after, dated, minutes, seconds),
+                              intervalText(before, dated, minutes, seconds));
+}
+
+QString PatternsPanel::placeholderText() const
+{
+    if (!m_compareMode)
+        return m_placeholder->isVisible() ? m_placeholder->text() : QString();
+    if (!m_hasComparison)
+        return QString();
+    const auto& c = m_comparison;
+    if (!c.hasTimestamps)
+        return tr("No record has a timestamp — the intervals cannot be compared.");
+    if (c.beforeRecords == 0) {
+        const QString title = intervalsTitle(c.after, c.before);
+        return tr("Nothing was logged in the previous interval (%1): it is before the log starts, or the filters "
+                  "hide it. There is nothing to compare with.")
+            .arg(title.mid(title.indexOf(QStringLiteral(" vs ")) + 4));
+    }
+    if (m_changes->rowCount() == 0)
+        return m_search.isEmpty() ? tr("Nothing changed: the same patterns at about the same rate. "
+                                       "Turn on \"Show unchanged\" to list them.")
+                                  : tr("No patterns match the search.");
+    return QString();
+}
+
+void PatternsPanel::rebuildChangeRows()
+{
+    if (!m_hasComparison) {
+        m_changes->setRows({}, {});
+        return;
+    }
+    const auto& rows = m_comparison.rows;
+    QVector<int> order;
+    order.reserve(rows.size());
+    for (int i = 0; i < rows.size(); ++i) {
+        if (!m_showUnchanged && rows[i].change == MessageTemplates::Change::Same)
+            continue;
+        if (!m_search.isEmpty() && !rows[i].text.contains(m_search, Qt::CaseInsensitive))
+            continue;
+        order.append(i);
+    }
+    const QString title = intervalsTitle(m_comparison.after, m_comparison.before);
+    const int vs = title.indexOf(QStringLiteral(" vs "));
+    m_changes->setRows(rows, order, title.mid(vs + 4), title.left(vs));
+    m_compareTitle->setText(title);
+    showPlaceholder(placeholderText());
+    updateStatus();
+}
+
+void PatternsPanel::setShowUnchanged(bool show)
+{
+    if (m_showUnchanged == show)
+        return;
+    m_showUnchanged = show;
+    if (m_unchangedCheck->isChecked() != show) {
+        const QSignalBlocker block(m_unchangedCheck);
+        m_unchangedCheck->setChecked(show);
+    }
+    rebuildChangeRows();
+}
+
+int PatternsPanel::changeRowCount() const
+{
+    return m_changes->rowCount();
+}
+
+const MessageTemplates::ChangeRow* PatternsPanel::changeAt(int row) const
+{
+    return m_changes->rowAt(row);
+}
+
+bool PatternsPanel::canGoToNext(int row, QString* why) const
+{
+    if (!m_compareMode)
+        return patternAt(row) != nullptr;
+    const MessageTemplates::ChangeRow* c = changeAt(row);
+    if (!c)
+        return false;
+    if (c->change == MessageTemplates::Change::Gone) {
+        if (why) {
+            *why = tr("The pattern occurs only in the previous interval, which the time filter hides — reset "
+                      "the time filter to go to its lines");
+            if (hasTimestampMs(c->lastBeforeMs))
+                *why += tr(" (the last one is at %1)").arg(timeText(c->lastBeforeMs));
+        }
+        return false;
+    }
+    return true;
+}
+
+QString PatternsPanel::changeText(const MessageTemplates::ChangeRow& row)
+{
+    // «×2.3», «×5», «×12» — во сколько раз.
+    const auto times = [](qint64 a, qint64 b) {
+        const double ratio = double(a) / double(qMax<qint64>(1, b));
+        const QLocale locale;
+        if (ratio >= 10)
+            return QStringLiteral("×") + locale.toString(qRound64(ratio));
+        const int tenths = qRound(ratio * 10);
+        return QStringLiteral("×") + locale.toString(tenths / 10.0, 'f', tenths % 10 ? 1 : 0);
+    };
+    switch (row.change) {
+    case MessageTemplates::Change::New: return tr("+ New");
+    case MessageTemplates::Change::Gone: return tr("− Gone");
+    case MessageTemplates::Change::Up: return tr("▲ Up %1").arg(times(row.after, row.before));
+    case MessageTemplates::Change::Down: return tr("▼ Down %1").arg(times(row.before, row.after));
+    case MessageTemplates::Change::Same: return tr("= Same");
+    }
+    return QString();
 }

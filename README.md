@@ -63,7 +63,8 @@
   itself** when a log is opened — the one you chose before for files with
   that name, else the best fitting one — without reading the file again. The
   Log Fields panel shows the fields of the selected line; one click keeps or
-  hides the lines with that value.
+  hides the lines with that value. **Values…** of a field lists its most
+  frequent values among the shown lines, with counts and shares.
 - **JSON Lines and logfmt without setup** — the line format of a file is
   detected like its encoding: JSON Lines and logfmt logs open with time, level
   and message taken from keys (epoch numbers and pino levels included) and the
@@ -117,7 +118,7 @@
 - **Statistics panel** — level counts, top repeated messages, rate, anomalies.
 - **Patterns panel** — the log folded into message patterns (`Connection to #.#.#.# lost`): how
   often each occurs and when, the rarest first if you want; hide a noisy pattern or keep only
-  one in a click.
+  one in a click; compare an interval with the one before it — what is new, gone, up or down.
 - **Live reload** — re-read appended lines manually (`F5`) or automatically;
   reading further up, a `↓ N new lines` badge counts what arrived below.
 - **Command output** — run `kubectl logs -f`, `journalctl -f` or `adb logcat`

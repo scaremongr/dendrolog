@@ -15,6 +15,28 @@ All notable changes to DendroLog are documented here. The format follows
   tab once. A plain click toggles as before; the Filters menu items and
   `Alt+1…Alt+6` stay toggles. The button tooltip names the gestures.
 
+- **What changed between two intervals** (F-24). With a time filter set (drag
+  over the timeline, double-click a bar), the Patterns panel has **Compare
+  with Previous Interval**: it compares the message patterns of the interval
+  with those of the interval of the same length right before it —
+  *09:00–09:10 vs 08:50–09:00* — and lists the **New** patterns first, then
+  those that went **Up** or **Down** at least twice and by at least 5 records,
+  then the **Gone** ones, with the numbers before and after (**Show
+  unchanged** lists the rest). The right-click menu of a timeline bar has the
+  same item: it filters to the bar and opens the comparison at once. The
+  other filters of the tab (levels, text, files) apply; the row actions —
+  show only, hide, highlight, go to the next line — work as usual. **Back to
+  Patterns** or removing the time filter ends the comparison.
+
+- **What values a field has, and how many** (F-20). **Values…** in the menu of
+  a field in the Log Fields panel shows the most frequent values of that field
+  among the shown lines: the value, the number of records and a bar of its
+  share, with **(empty)**, **(no value)** and, past 10,000 distinct values,
+  **(other values)**. Which threads, hosts or status codes are here and which
+  one is noisy — at a glance; it follows the filters and the appended lines.
+  Double-click a value to show only its records (a rule on the field that
+  matches exactly this value); the menu also hides, highlights and copies it.
+
 - **A filter rule on the whole entry** (F-25). A Text Filters rule on the
   entire row has a new switch in its advanced settings (⚙): **Whole entry** —
   decide by the first line of a multi-line entry and apply to all its lines.
