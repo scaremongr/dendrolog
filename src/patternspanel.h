@@ -46,6 +46,13 @@ class SparklineDelegate;
 //     пересборе. Наведение на столбик — подсказка «интервал корзины · N
 //     entries» (формат таймлайна, TimeBins::intervalText) и подсветка
 //     столбика;
+//   • узкий док (U-67): колонка Pattern — всё оставшееся место, текст
+//     обрезается «…» (целиком — в подсказке), горизонтальной прокрутки нет;
+//     «Over time» — функция НЫНЕШНЕЙ ширины вьюпорта таблицы: полная, пока
+//     шаблону остаётся kPatternFullChars знаков, иначе половина, а если и
+//     так шаблону меньше kPatternMinChars — скрыта вместе с подписями
+//     диапазона и возвращается при расширении (пересчёт — на resize
+//     вьюпорта, смену шрифта и ширины Count, без таймеров);
 //   • двойной щелчок или Enter — к следующей строке шаблона в логе
 //     (goToNextRequested: окно ищет регексом шаблона, как F3);
 //   • контекстное меню — «только этот шаблон», «скрыть шаблон» (правило
@@ -81,6 +88,12 @@ public:
     enum class Sort { MostFrequent, Rarest, FirstSeen, Alphabetical };
     enum class Action { GoToNext, ShowOnly, Hide, Highlight, CopyPattern, CopyExample };
     Q_ENUM(Action)
+    /// Ширина колонки «Over time» по ширине таблицы (U-67).
+    enum class TimeWidth { Full, Half, Hidden };
+    /// Шаблону — не меньше стольких знаков шрифта при полной «Over time»…
+    static constexpr int kPatternFullChars = 28;
+    /// …и при половинной; меньше — «Over time» скрыта.
+    static constexpr int kPatternMinChars = 20;
 
     explicit PatternsPanel(QWidget* parent = nullptr);
     ~PatternsPanel() override;
@@ -111,6 +124,10 @@ public:
     QStringList rangeLabels() const;
     /// Подпись края сетки: время, дата — у сетки длиннее суток (F-19).
     static QString rangeEdgeText(qint64 ms, const TimeBins::Grid& grid);
+    /// Колонка «Over time» сейчас (U-67).
+    TimeWidth timeWidth() const { return m_timeWidth; }
+    /// Ширина n знаков шрифта таблицы — мера порогов kPattern*Chars.
+    int charsWidth(int n) const;
     // ---- Сравнение интервалов (F-24) -------------------------------------------
     /// Можно ли сравнивать: у вкладки фильтр времени с обеими границами.
     bool canCompare() const;
@@ -167,7 +184,8 @@ private:
     void updateStatus();
     void showPlaceholder(const QString& text);
     void updateSortIndicator();
-    void updateTimeColumnWidth();
+    int fullTimeColumnWidth() const;
+    void updateColumnWidths();
     void onHeaderClicked(int section);
     void setHoveredBar(int row, int bin);
     void rebuildChangeRows();
@@ -196,6 +214,7 @@ private:
     MessageTemplates::Result m_result;
     qint64 m_collectMs = 0;
     Sort m_sort = Sort::MostFrequent;
+    TimeWidth m_timeWidth = TimeWidth::Full;
     QString m_search;
     bool m_compareMode = false;
     bool m_hasComparison = false;

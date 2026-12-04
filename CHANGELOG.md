@@ -115,6 +115,13 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Changed
 
+- **The Patterns panel reads in a narrow dock** (U-67). The pattern column
+  takes all the room left and is cut with "…" (the whole pattern is in its
+  tooltip); the table no longer scrolls sideways. When the pattern would get
+  fewer than 28 characters, the **Over time** chart is half as wide; with
+  fewer than 20 it is hidden and comes back as the panel widens. The same
+  holds for the comparison table.
+
 - **The status bar names the file once** (U-61). In a tab of several files the
   line format and encoding indicators no longer both start with the name of
   the current line's file (*worker-eu-2.log: Plain text (auto)* next to

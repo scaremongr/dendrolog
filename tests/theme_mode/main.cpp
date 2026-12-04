@@ -1037,6 +1037,26 @@ static void checkOpenPanels(const QDir& dir)
                 status->setText(QStringLiteral("patterns"));
             return panel;
         });
+        // Узкий док Patterns (U-67): «Over time» в половину ширины или скрыта,
+        // шаблон — всё оставшееся с «…», без полосы вбок.
+        checkRepaintsOnThemeChange("Patterns, narrow", [doc]() -> std::unique_ptr<QWidget> {
+            auto panel = std::make_unique<PatternsPanel>();
+            panel->setAttribute(Qt::WA_ShowWithoutActivating);
+            panel->resize(300, 360);
+            panel->move(300, 300);
+            panel->show();
+            panel->setModel(doc->model.get());
+            PatternsPanel* p = panel.get();
+            testdocs::waitFor([p]() { return p->hasResult() && !p->isComputing(); }, 30000);
+            auto* view = panel->findChild<QTreeView*>(QStringLiteral("patternsView"));
+            CHECK(view && p->timeWidth() != PatternsPanel::TimeWidth::Full
+                      && !view->horizontalScrollBar()->isVisible(),
+                  QStringLiteral("Patterns, narrow: Over time %1, viewport %2 px")
+                      .arg(int(p->timeWidth())).arg(view ? view->viewport()->width() : -1));
+            if (auto* status = panel->findChild<QLabel*>(QStringLiteral("patternsStatus")))
+                status->setText(QStringLiteral("patterns"));
+            return panel;
+        });
         checkRepaintsOnThemeChange("Patterns, empty", []() -> std::unique_ptr<QWidget> {
             return std::make_unique<PatternsPanel>();
         });

@@ -306,7 +306,11 @@ public:
                 return AppTheme::instance().forLevel(p->level);
             return QVariant();
         case Qt::ToolTipRole: {
-            QString tip = PatternsPanel::tr("%1 record(s)").arg(QLocale().toString(qlonglong(p->count)));
+            // У Pattern — шаблон целиком: в узком доке он обрезан «…» (U-67).
+            QString tip = index.column() == PatternColumn
+                              ? p->text.mid(MessageTemplates::displayStart(p->text)) + QLatin1Char('\n')
+                              : QString();
+            tip += PatternsPanel::tr("%1 record(s)").arg(QLocale().toString(qlonglong(p->count)));
             if (hasTimestampMs(p->firstMs)) {
                 tip += p->firstMs == p->lastMs
                            ? PatternsPanel::tr(" · at %1").arg(timeText(p->firstMs))
@@ -428,7 +432,10 @@ public:
             }
             return QVariant();
         case Qt::ToolTipRole:
-            return PatternsPanel::tr("%1 → %2 record(s)").arg(QLocale().toString(qlonglong(r->before)),
+            return (index.column() == ChangePatternColumn
+                        ? r->text.mid(MessageTemplates::displayStart(r->text)) + QLatin1Char('\n')
+                        : QString())
+                   + PatternsPanel::tr("%1 → %2 record(s)").arg(QLocale().toString(qlonglong(r->before)),
                                                                QLocale().toString(qlonglong(r->after)))
                    + QLatin1Char('\n') + r->example.left(MessageTemplates::kExampleCap);
         }
@@ -478,6 +485,8 @@ void PatternsHeader::paintSection(QPainter* painter, const QRect& rect, int logi
     top.rect = QRect(rect.left(), rect.top(), rect.width(), qMax(1, rect.height() - edgeHeight));
     QStyleOptionHeader label = top;
     label.rect = style()->subElementRect(QStyle::SE_HeaderLabel, &top, this);
+    // Колонка бывает в половину ширины (U-67): название — с «…».
+    label.text = fontMetrics().elidedText(label.text, Qt::ElideRight, label.rect.width());
     style()->drawControl(QStyle::CE_HeaderLabel, &label, painter, this);
     if (top.sortIndicator != QStyleOptionHeader::None) {
         QStyleOptionHeader arrow = top;
@@ -486,9 +495,15 @@ void PatternsHeader::paintSection(QPainter* painter, const QRect& rect, int logi
     }
     // Начало и конец сетки — по краям столбиков, приглушённо (палитра — при отрисовке).
     const QStringList edges = model()->headerData(TimeColumn, Qt::Horizontal, kRangeRole).toStringList();
-    if (edges.size() == 2) {
-        const QRect line(rect.left() + kSparkMargin, rect.bottom() + 1 - edgeHeight - 1,
-                         rect.width() - 2 * kSparkMargin, edgeHeight);
+    const QRect line(rect.left() + kSparkMargin, rect.bottom() + 1 - edgeHeight - 1, rect.width() - 2 * kSparkMargin,
+                     edgeHeight);
+    // Подписи не помещаются (колонка в половину ширины, U-67) — не рисуются:
+    // диапазон есть в подсказке заголовка.
+    const QFontMetrics smallMetrics(small);
+    if (edges.size() == 2
+        && smallMetrics.horizontalAdvance(edges.at(0)) + smallMetrics.horizontalAdvance(edges.at(1))
+                   + smallMetrics.height()
+               <= line.width()) {
         painter->setFont(small);
         painter->setPen(CardFrame::mixedColor(palette().color(QPalette::ButtonText),
                                               palette().color(QPalette::Button), 0.35));
@@ -603,7 +618,10 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     m_header->setSortIndicatorShown(true);
     m_header->setSectionResizeMode(CountColumn, QHeaderView::ResizeToContents);
     m_header->setSectionResizeMode(TimeColumn, QHeaderView::Fixed);
-    updateTimeColumnWidth();
+    // U-67: шаблон — всё оставшееся место с «…», прокрутки вбок нет никогда.
+    m_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_header->setMinimumSectionSize(1);
+    updateColumnWidths();
     updateSortIndicator();
     m_view->setToolTip(tr("Double-click a pattern to go to its next line in the log; right-click for more"));
     root->addWidget(m_view, 1);
@@ -622,6 +640,8 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     m_compareView->header()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_compareView->header()->setStretchLastSection(true);
     m_compareView->header()->setSectionsClickable(false);
+    m_compareView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_compareView->header()->setMinimumSectionSize(1);
     for (int c = ChangeColumn; c < ChangePatternColumn; ++c)
         m_compareView->header()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
     m_compareView->setToolTip(tr("Double-click a pattern to go to its next line in the log; right-click for more"));
@@ -636,6 +656,11 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     connect(m_searchEdit, &QLineEdit::textChanged, this, &PatternsPanel::setSearchText);
     connect(m_sortCombo, &QComboBox::currentIndexChanged, this, [this](int index) { setSort(Sort(index)); });
     connect(m_header, &QHeaderView::sectionClicked, this, &PatternsPanel::onHeaderClicked);
+    // Ширина Count — по содержимому: изменилась — «Over time» по новой ширине.
+    connect(m_header, &QHeaderView::sectionResized, this, [this](int section) {
+        if (section == CountColumn)
+            updateColumnWidths();
+    });
     connect(m_view, &QTreeView::activated, this, [this](const QModelIndex& index) {
         requestAction(index.row(), Action::GoToNext);
     });
@@ -809,13 +834,15 @@ void PatternsPanel::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
     if (event->type() == QEvent::FontChange)
-        updateTimeColumnWidth();
+        updateColumnWidths();
 }
 
 bool PatternsPanel::eventFilter(QObject* watched, QEvent* event)
 {
     if (m_view && watched == m_view->viewport()) {
-        if (event->type() == QEvent::MouseMove) {
+        if (event->type() == QEvent::Resize) {
+            updateColumnWidths();
+        } else if (event->type() == QEvent::MouseMove) {
             const QPoint pos = static_cast<QMouseEvent*>(event)->position().toPoint();
             const QModelIndex index = m_view->indexAt(pos);
             int row = -1, bin = -1;
@@ -893,7 +920,12 @@ QString PatternsPanel::rangeEdgeText(qint64 ms, const TimeBins::Grid& grid)
     return t.toString(grid.stepMs < 60000 ? QStringLiteral("HH:mm:ss") : QStringLiteral("HH:mm"));
 }
 
-void PatternsPanel::updateTimeColumnWidth()
+int PatternsPanel::charsWidth(int n) const
+{
+    return QFontMetrics(m_view->font()).horizontalAdvance(QString(n, QLatin1Char('0')));
+}
+
+int PatternsPanel::fullTimeColumnWidth() const
 {
     // Под самую широкую подпись любого вида — от шрифта, а не от данных:
     // ширина колонки не меняется от пересбора и смены вкладки.
@@ -904,9 +936,28 @@ void PatternsPanel::updateTimeColumnWidth()
         widest = qMax(widest, edge.horizontalAdvance(sample));
     const QFontMetrics title(m_header->font());
     const int titleWidth = title.horizontalAdvance(tr("Over time")) + title.height() * 2;
-    const int width = std::max({MessageTemplates::kBins * 4 + 2 * kSparkMargin + 2,
-                            2 * widest + edge.height() + 2 * kSparkMargin, titleWidth});
-    m_header->resizeSection(TimeColumn, width);
+    return std::max({MessageTemplates::kBins * 4 + 2 * kSparkMargin + 2, 2 * widest + edge.height() + 2 * kSparkMargin,
+                     titleWidth});
+}
+
+void PatternsPanel::updateColumnWidths()
+{
+    // Функция нынешней ширины вьюпорта, не истории (U-67): полная «Over
+    // time», пока шаблону остаётся kPatternFullChars знаков; иначе половина;
+    // и так меньше kPatternMinChars — колонки нет (подписи диапазона — в ней).
+    const int full = fullTimeColumnWidth();
+    const int half = qMax(full / 2, MessageTemplates::kBins * 2 + 2 * kSparkMargin + 2);
+    const int rest = m_view->viewport()->width() - m_header->sectionSize(CountColumn);
+    TimeWidth mode = TimeWidth::Hidden;
+    if (rest - full >= charsWidth(kPatternFullChars))
+        mode = TimeWidth::Full;
+    else if (rest - half >= charsWidth(kPatternMinChars))
+        mode = TimeWidth::Half;
+    m_timeWidth = mode;
+    if (mode != TimeWidth::Hidden)
+        m_header->resizeSection(TimeColumn, mode == TimeWidth::Full ? full : half);
+    if (m_header->isSectionHidden(TimeColumn) != (mode == TimeWidth::Hidden))
+        m_header->setSectionHidden(TimeColumn, mode == TimeWidth::Hidden);
 }
 
 void PatternsPanel::updateSortIndicator()
