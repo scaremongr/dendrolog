@@ -1619,6 +1619,18 @@ static QStringList allFilesUnder(const QString& root)
     return out;
 }
 
+// Файлы спула вне каталога извлечения `root` (блокировка каталога экземпляра
+// не в счёт). Каталог прежнего извлечения удаляет `SpoolItem` в глобальном
+// пуле асинхронно (S-34): проверка ждёт, пока он уйдёт, — пустой список.
+static QStringList filesOutsideExtraction(const QString& spool, const QString& root)
+{
+    QStringList out;
+    for (const QString& f : allFilesUnder(spool))
+        if (!f.endsWith(u".lock"_s) && !QDir(spool).absoluteFilePath(f).startsWith(root + u'/'))
+            out << f;
+    return out;
+}
+
 static void testZipArchive()
 {
     QTemporaryDir tmp;
@@ -1694,9 +1706,9 @@ static void testZipArchive()
         CHECK(findItem(tree->invisibleRootItem(), u"readme.md"_s) == nullptr, "non-log members are not extracted");
         CHECK(findItem(tree->invisibleRootItem(), u"evil.log"_s) == nullptr, "dangerous name dropped");
         // Ничего за пределами каталога извлечения: в спуле — только он (и блокировка).
-        for (const QString& f : allFilesUnder(spool))
-            CHECK(f.endsWith(u".lock"_s) || QDir(spool).absoluteFilePath(f).startsWith(root + u'/'),
-                  qPrintable(u"file outside the extraction folder: "_s + f));
+        CHECK(waitFor([&] { return filesOutsideExtraction(spool, root).isEmpty(); }),
+              qPrintable(u"file outside the extraction folder: "_s
+                         + filesOutsideExtraction(spool, root).join(u", "_s)));
         CHECK(!QFileInfo::exists(tmp.path() + u"/evil.log"_s), "../evil.log not written next to the archive");
         CHECK(messages.join(u' ').contains(u"skipped"_s), "skipped unsafe names are reported");
 
@@ -1880,9 +1892,9 @@ static void testTarArchive()
         CHECK(findItem(tree->invisibleRootItem(), u"link.log"_s) == nullptr
                   && findItem(tree->invisibleRootItem(), u"dev.log"_s) == nullptr,
               "tar: links and devices not extracted");
-        for (const QString& f : allFilesUnder(spool))
-            CHECK(f.endsWith(u".lock"_s) || QDir(spool).absoluteFilePath(f).startsWith(root + u'/'),
-                  qPrintable(u"tar: file outside the extraction folder: "_s + f));
+        CHECK(waitFor([&] { return filesOutsideExtraction(spool, root).isEmpty(); }),
+              qPrintable(u"tar: file outside the extraction folder: "_s
+                         + filesOutsideExtraction(spool, root).join(u", "_s)));
         CHECK(!QFileInfo::exists(tmp.path() + u"/evil.log"_s), "tar: ../evil.log not written next to the archive");
         CHECK(messages.join(u' ').contains(u"skipped"_s), "tar: skipped entries are reported");
         const auto member = ArchiveRegistry::instance().locate(root + u"/logs/app.log"_s);

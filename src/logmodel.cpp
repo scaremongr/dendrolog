@@ -206,6 +206,16 @@ LogModel::ContentTally LogModel::contentTally() const
     return out;
 }
 
+qint64 LogModel::storedLinesOf(const LogFile* file) const
+{
+    if (!file)
+        return 0;
+    for (const LogStore::FileLines& f : m_store->fileLineCounts())
+        if (f.file.get() == file)
+            return f.lines;
+    return 0;
+}
+
 void LogModel::refreshFileSet()
 {
     QVector<LogStore::FileLines> files = m_store->fileLineCounts();

@@ -390,6 +390,10 @@ public:
         LogLevelCounts levels{};
     };
     ContentTally contentTally() const;
+    // Строк файла в хранилище вкладки (до фильтров) — то, что увидит
+    // снапшот, снятый сейчас (S-35: подбор схемы ждёт строк файла здесь, а
+    // не по ходу загрузки). O(числа файлов).
+    qint64 storedLinesOf(const LogFile* file) const;
 
 signals:
     void modelFiltered(int totalRowsAfterFilter);
