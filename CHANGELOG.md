@@ -8,6 +8,17 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **When a pattern happened** (F-19). The small *Over time* chart of the
+  Patterns panel now says what span it covers: the start and the end of the
+  span are written under the column header (time; the date too when the span
+  is longer than a day), and the bars are round intervals, like those of the
+  timeline. Hover a bar for its interval and the number of records of the
+  pattern in it — *09:08:00 – 09:08:30 · 12 entries*; the bar under the mouse
+  is highlighted. A click on a column header sorts the table: **Count** — the
+  most frequent first, click again for the rarest first; **Over time** — by
+  the time a pattern is first seen; **Pattern** — alphabetically (new in the
+  order list too). The header and the order list always agree.
+
 - **Lines like this one.** Right-click a line of the log: **Lines Like This ▸**
   shows its message pattern (numbers and ids replaced with `#`; for a line of
   a stack trace — the pattern of its record) and offers **Show Only**,

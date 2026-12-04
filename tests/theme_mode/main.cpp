@@ -1015,8 +1015,9 @@ static void checkOpenPanels(const QDir& dir)
                 return popup;
             });
         }
-        // Док Patterns (F-15): шаблоны посчитаны; столбики «Over time» и цвет
-        // уровня — из палитры и темы при отрисовке. Время сбора в подписи у
+        // Док Patterns (F-15): шаблоны посчитаны; столбики «Over time», подписи
+        // диапазона под заголовком (F-19) и цвет уровня — из палитры и темы при
+        // отрисовке. Время сбора в подписи у
         // двух панелей разное — подпись в сравнение не идёт.
         checkRepaintsOnThemeChange("Patterns", [doc]() -> std::unique_ptr<QWidget> {
             auto panel = std::make_unique<PatternsPanel>();
@@ -1027,6 +1028,9 @@ static void checkOpenPanels(const QDir& dir)
             panel->setModel(doc->model.get());
             PatternsPanel* p = panel.get();
             testdocs::waitFor([p]() { return p->hasResult() && !p->isComputing(); }, 30000);
+            // Под заголовком «Over time» — начало и конец диапазона (F-19).
+            CHECK(p->rangeLabels().size() == 2,
+                  QStringLiteral("Patterns: range labels under Over time: '%1'").arg(p->rangeLabels().join(QLatin1Char('|'))));
             if (auto* status = panel->findChild<QLabel*>(QStringLiteral("patternsStatus")))
                 status->setText(QStringLiteral("patterns"));
             return panel;

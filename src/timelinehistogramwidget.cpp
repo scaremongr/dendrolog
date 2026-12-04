@@ -708,30 +708,7 @@ void TimelineHistogramWidget::paintAxis(QPainter& p, const Layout& l) const
 
 QString TimelineHistogramWidget::binIntervalText(int b) const
 {
-    constexpr qint64 kDay = 86400000LL;
-    const qint64 step = m_grid.stepMs;
-    const qint64 t0 = m_grid.binStartMs(b);
-    const qint64 t1 = t0 + step;
-    const QDateTime from = QDateTime::fromMSecsSinceEpoch(t0);
-    const QString dateFmt = QStringLiteral("dd.MM.yyyy");
-    if (step >= kDay) {
-        // Сутки и больше: дни корзины включительно.
-        const QDateTime last = QDateTime::fromMSecsSinceEpoch(t1 - 1);
-        if (last.date() == from.date())
-            return from.toString(dateFmt);
-        return from.toString(dateFmt) + QStringLiteral(" – ") + last.toString(dateFmt);
-    }
-    const QDateTime to = QDateTime::fromMSecsSinceEpoch(t1);
-    const QString timeFmt = step < 1000  ? QStringLiteral("HH:mm:ss.zzz")
-                          : step < 60000 ? QStringLiteral("HH:mm:ss")
-                                         : QStringLiteral("HH:mm");
-    // Дата — только если шкала тянется на несколько дней; у конца — если
-    // день другой (корзина до полуночи).
-    const bool severalDays = QDateTime::fromMSecsSinceEpoch(m_tMin).date()
-                          != QDateTime::fromMSecsSinceEpoch(m_tMax - 1).date();
-    const QString fromFmt = severalDays ? dateFmt + QLatin1Char(' ') + timeFmt : timeFmt;
-    const QString toFmt = to.date() != from.date() ? dateFmt + QLatin1Char(' ') + timeFmt : timeFmt;
-    return from.toString(fromFmt) + QStringLiteral(" – ") + to.toString(toFmt);
+    return TimeBins::intervalText(m_grid, b, m_tMin, m_tMax);
 }
 
 void TimelineHistogramWidget::hoverLines(int b, QVector<InfoLine>* left,

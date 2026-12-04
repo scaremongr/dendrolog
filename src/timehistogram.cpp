@@ -47,6 +47,34 @@ qint64 localOffsetMs(qint64 ms)
     return qint64(QDateTime::fromMSecsSinceEpoch(clampMs(ms)).offsetFromUtc()) * 1000;
 }
 
+QString intervalText(const Grid& grid, int b, qint64 scaleMinMs, qint64 scaleMaxMs)
+{
+    constexpr qint64 kDay = 86400000LL;
+    const qint64 step = grid.stepMs;
+    const qint64 t0 = grid.binStartMs(b);
+    const qint64 t1 = t0 + step;
+    const QDateTime from = QDateTime::fromMSecsSinceEpoch(t0);
+    const QString dateFmt = QStringLiteral("dd.MM.yyyy");
+    if (step >= kDay) {
+        // Сутки и больше: дни корзины включительно.
+        const QDateTime last = QDateTime::fromMSecsSinceEpoch(t1 - 1);
+        if (last.date() == from.date())
+            return from.toString(dateFmt);
+        return from.toString(dateFmt) + QStringLiteral(" – ") + last.toString(dateFmt);
+    }
+    const QDateTime to = QDateTime::fromMSecsSinceEpoch(t1);
+    const QString timeFmt = step < 1000  ? QStringLiteral("HH:mm:ss.zzz")
+                          : step < 60000 ? QStringLiteral("HH:mm:ss")
+                                         : QStringLiteral("HH:mm");
+    // Дата — только если шкала тянется на несколько дней; у конца — если
+    // день другой (корзина до полуночи).
+    const bool severalDays = QDateTime::fromMSecsSinceEpoch(scaleMinMs).date()
+                          != QDateTime::fromMSecsSinceEpoch(scaleMaxMs - 1).date();
+    const QString fromFmt = severalDays ? dateFmt + QLatin1Char(' ') + timeFmt : timeFmt;
+    const QString toFmt = to.date() != from.date() ? dateFmt + QLatin1Char(' ') + timeFmt : timeFmt;
+    return from.toString(fromFmt) + QStringLiteral(" – ") + to.toString(toFmt);
+}
+
 Grid chooseGrid(qint64 minMs, qint64 maxMs, int maxBins, qint64 utcOffsetMs)
 {
     minMs = clampMs(minMs);

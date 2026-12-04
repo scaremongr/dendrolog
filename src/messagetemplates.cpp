@@ -127,8 +127,15 @@ Result collect(const LogScanSnapshot& snapshot, const std::atomic_bool* cancel)
         result.cancelled = true;
         return result;
     }
-    const qint64 span = hasTime ? qMax<qint64>(0, result.tMaxMs - result.tMinMs) : 0;
-    const double binMs = span > 0 ? double(span) / kBins : 0.0;
+    // Корзины «круглые», как у таймлайна (F-19): подсказка столбика —
+    // интервал с круглыми границами.
+    if (hasTime && result.tMaxMs > result.tMinMs) {
+        result.grid = TimeBins::chooseGrid(result.tMinMs, result.tMaxMs, kBins,
+                                           TimeBins::localOffsetMs(result.tMinMs));
+        result.hasGrid = true;
+    }
+    const TimeBins::Grid grid = result.grid;
+    const bool binned = result.hasGrid;
 
     QHash<QString, Aggregate> patterns;
     patterns.reserve(4096);
@@ -178,11 +185,10 @@ Result collect(const LogScanSnapshot& snapshot, const std::atomic_bool* cancel)
             it->example = text.left(kInputCap + 1).toString();
         }
         it->lastMs = hasTimestampMs(it->lastMs) ? qMax(it->lastMs, ms) : ms;
-        if (binMs > 0) {
+        if (binned) {
             if (it->bins.isEmpty())
-                it->bins.fill(0, kBins);
-            const int bin = int(qBound(0.0, double(ms - result.tMinMs) / binMs, double(kBins - 1)));
-            ++it->bins[bin];
+                it->bins.fill(0, grid.count);
+            ++it->bins[grid.binOf(ms)];
         }
         return true;
     });
