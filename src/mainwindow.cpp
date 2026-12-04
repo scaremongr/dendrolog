@@ -1231,6 +1231,14 @@ MainWindow::~MainWindow()
         disconnect(m_searchController, nullptr, this, nullptr);
     if (ui->tabWidget)
         disconnect(ui->tabWidget, nullptr, this, nullptr);
+    // Секция Values (F-20): её модель уходит вместе с вкладками, и секция
+    // сообщает новую высоту (contentHeightChanged) уже разбираемому окну.
+    if (m_fieldValues)
+        disconnect(m_fieldValues, nullptr, this, nullptr);
+    if (m_fieldsSplitter) {
+        disconnect(m_fieldsSplitter, nullptr, this, nullptr);
+        m_fieldsSplitter->removeEventFilter(this);
+    }
     delete ui;
 }
 
