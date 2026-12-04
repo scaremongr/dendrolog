@@ -59,6 +59,8 @@ ShortcutManager::ShortcutManager()
         { QStringLiteral("lineNumbers"), tr("Show / hide line numbers"), QKeySequence() },
         // Колонка дельты времени (F-8): View → Time Delta, без сочетания.
         { QStringLiteral("timeDelta"),   tr("Show / hide time delta column"), QKeySequence() },
+        // Разрывы во времени между строками (U-25): View → Time Gaps, без сочетания.
+        { QStringLiteral("timeGaps"),    tr("Show / hide time gaps between lines"), QKeySequence() },
         // Выделенное слово во всех видимых строках (U-49): View → Highlight
         // Selected Text, без сочетания.
         { QStringLiteral("highlightOccurrences"), tr("Highlight selected text in visible lines"), QKeySequence() },

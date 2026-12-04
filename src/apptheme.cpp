@@ -133,6 +133,16 @@ QColor AppTheme::occurrenceBorder(const QPalette& palette)
     return CardFrame::mixedColor(palette.color(QPalette::Text), palette.color(QPalette::Base), 0.38);
 }
 
+QColor AppTheme::timeGapLine(const QPalette& palette)
+{
+    return CardFrame::mixedColor(palette.color(QPalette::Text), palette.color(QPalette::Base), 0.62);
+}
+
+QColor AppTheme::timeGapText(const QPalette& palette)
+{
+    return CardFrame::mixedColor(palette.color(QPalette::Text), palette.color(QPalette::Base), 0.45);
+}
+
 QColor AppTheme::wrapRail(const QPalette& palette)
 {
     return CardFrame::mixedColor(palette.color(QPalette::Text), palette.color(QPalette::Base), 0.70);

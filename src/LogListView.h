@@ -297,6 +297,18 @@ public:
     QRect timeDeltaRect(int row) const;   // экранный, с прилипанием; пусто — колонки нет
     // Пункты «нулевой» в контекстном меню строки (только view вкладки).
     void setTimeZeroActionsEnabled(bool enabled) { m_timeZeroActions = enabled; }
+    // Разрывы во времени между строками (U-25): черта по границе строк и
+    // подпись «+5 m 12 s» у правого края, поверх растров строк (кэш и
+    // высоты не трогаются). Только у view вкладки (выдача Search — нет:
+    // соседние строки там не соседи по времени); показ — [View] timeGaps,
+    // порог — [View] timeGapSeconds (0 — авто, TimeDelta::gapThreshold).
+    void setTimeGapsAllowed(bool allowed);
+    bool timeGapsShown() const;
+    // Разрывы строк экрана больше порога (то, что рисуется); *threshold —
+    // порог. Шов теста; отрисовка зовёт его же.
+    QVector<TimeDelta::TimeGap> timeGapsOnScreen(qint64* threshold = nullptr) const;
+    // Плашка подписи разрыва над строкой row (координаты вьюпорта).
+    QRect timeGapLabelRect(int row, qint64 ms) const;
 
     // ---- Меню служебных колонок (U-44) -----------------------------------------
     // Правый щелчок по жёлобу, колонке номеров, дельты или метки файла
@@ -689,6 +701,12 @@ private:
     bool m_lineNumbersVisible = false;
     bool m_ansiColors = true;
     bool m_occurrenceHighlight = true;
+    // U-25
+    bool m_timeGapsAllowed = false;
+    bool m_timeGaps = true;
+    int m_timeGapSeconds = 0;
+    QFont timeGapFont() const;
+    void paintTimeGaps(QPainter& painter);
     // Текст подсветки, с которым рисовалась последняя отрисовка: сменился —
     // перерисовать весь вьюпорт (выделение могло обновить только свои строки).
     QString m_paintedOccurrence;
@@ -731,6 +749,7 @@ private:
     static constexpr int kTextPaddingX        = 4; // отступ текстового контента от левого (и правого) края text rect
     static constexpr int kTextBadgeGap        = 8; // зазор между правым краем текста и ближайшей плашкой
     static constexpr int kBadgeHPadding       = 10; // суммарный горизонтальный внутренний отступ плашки (5px слева + 5px справа)
+    static constexpr int kTimeGapLabelMargin  = 6;  // подпись разрыва во времени (U-25) — от правого края вьюпорта
     static constexpr int kBadgeGap            = 4;  // зазор между соседними плашками (и от края viewport до последней)
 
     // ========== Geometry helpers — единственная точка правды о геометрии столбцов viewport ==========

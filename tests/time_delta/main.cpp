@@ -15,7 +15,13 @@
 //   • сводка выделения (U-51): TimeDelta::summarizeSelection против
 //     перебора entryAt — одна и слитая вкладка, фильтры, многострочные
 //     записи, строки без меток по краям, несмежные и пересекающиеся
-//     диапазоны, метки до 1970, «не по порядку», предел прохода от краёв.
+//     диапазоны, метки до 1970, «не по порядку», предел прохода от краёв;
+//   • разрывы во времени (U-25): порог — таблица (ступени, авто, настройка),
+//     черты строк экрана против перебора entryAt на обоих бэкендах (фильтр,
+//     многострочные записи, строки без меток, «не по порядку», настройка
+//     порога), картинка: черта и подпись есть, высоты и место выбранной
+//     строки не меняются, выключили — снимок как до включения; [View]
+//     timeGaps / timeGapSeconds; у view без вкладки (выдача Search) нет.
 // ============================================================================
 
 #include "appsettings.h"
@@ -27,6 +33,10 @@
 #include "viewidle.h"
 
 #include <QApplication>
+#include <QImage>
+#include <QRegularExpression>
+#include "apptheme.h"
+#include <algorithm>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QLocale>
@@ -303,6 +313,275 @@ static void checkFormat()
     CHECK(TimeDelta::formatDetailed(123456) == QStringLiteral("+2 m 03 s (123456 ms)")
               && TimeDelta::formatDetailed(-250) == QString(QChar(0x2212)) + QStringLiteral("250 ms"),
           "formatDetailed: exact ms from a minute on");
+}
+
+// ---- Разрывы во времени (U-25) ---------------------------------------------
+
+static void checkGapThreshold()
+{
+    constexpr qint64 s = 1000, m = 60 * s, h = 60 * m, d = 24 * h;
+    const struct { qint64 ms; qint64 want; } rounding[] = {
+        {0, m}, {1, m}, {m, m}, {m + 1, 2 * m}, {3 * m, 5 * m}, {5 * m, 5 * m}, {6 * m, 10 * m},
+        {11 * m, 15 * m}, {16 * m, 30 * m}, {31 * m, h}, {90 * m, 2 * h}, {3 * h, 6 * h},
+        {7 * h, 12 * h}, {13 * h, d}, {d, d}, {d + 1, 2 * d}, {10 * d + 5, 11 * d},
+    };
+    for (const auto& t : rounding)
+        CHECK(TimeDelta::roundGapThreshold(t.ms) == t.want,
+              QStringLiteral("gaps: round %1 → %2 (got %3)").arg(t.ms).arg(t.want)
+                  .arg(TimeDelta::roundGapThreshold(t.ms)));
+    const struct { QVector<qint64> gaps; int setting; qint64 want; const char* what; } table[] = {
+        {{}, 0, m, "no gaps — a minute"},
+        {{h, 2 * h}, 0, m, "fewer than three gaps — a minute"},
+        {{s, 2 * s, 3 * s}, 0, m, "10 × 2 s is below a minute"},
+        {{30 * s, 30 * s, 30 * s}, 0, 5 * m, "10 × 30 s = 5 min"},
+        {{31 * s, 31 * s, 31 * s}, 0, 10 * m, "10 × 31 s → 10 min"},
+        {{7 * m, 7 * m, 7 * m}, 0, 2 * h, "10 × 7 min → 2 h"},
+        {{3 * h, 3 * h, 3 * h}, 0, 2 * d, "10 × 3 h → 2 days"},
+        {{s, s, s, s, 2 * h}, 0, m, "one long gap does not move the median"},
+        {{1 * s, 2 * s, 9 * s, 3 * h}, 0, 2 * m, "even count — the upper median (9 s)"},
+        {{s, s, s}, 30, 30 * s, "the setting in seconds"},
+        {{}, 7200, 2 * h, "the setting without gaps"},
+    };
+    for (const auto& t : table)
+        CHECK(TimeDelta::gapThreshold(t.gaps, t.setting) == t.want,
+              QStringLiteral("gaps: threshold, %1: %2 (got %3)").arg(QLatin1String(t.what)).arg(t.want)
+                  .arg(TimeDelta::gapThreshold(t.gaps, t.setting)));
+}
+
+// Разрывы строк first..last — перебором entryAt (U-25).
+static QVector<TimeDelta::TimeGap> bruteGaps(const LogModel& model, int first, int last, int setting,
+                                             qint64* threshold)
+{
+    QVector<TimeDelta::TimeGap> all;
+    for (int r = first; r <= last; ++r) {
+        const auto e = model.entryAt(r);
+        if (!e->timestamp().isValid())
+            continue;
+        const auto same = [&](int o) {
+            const auto x = model.entryAt(o);
+            return x->sourceFile() == e->sourceFile() && x->logicalEntryId() == e->logicalEntryId();
+        };
+        if (r > 0 && same(r - 1))
+            continue;
+        for (int p = r - 1; p >= 0; --p) {
+            if (model.entryAt(p)->timestamp().isValid() && !same(p)) {
+                const qint64 delta = e->timestamp().toMSecsSinceEpoch()
+                                   - model.entryAt(p)->timestamp().toMSecsSinceEpoch();
+                if (delta > 0)
+                    all.push_back({r, p, delta});
+                break;
+            }
+        }
+    }
+    QVector<qint64> values;
+    for (const auto& g : all)
+        values.push_back(g.ms);
+    std::sort(values.begin(), values.end());
+    qint64 limit = 60000;
+    if (setting > 0)
+        limit = qint64(setting) * 1000;
+    else if (values.size() >= 3)
+        limit = TimeDelta::roundGapThreshold(values[values.size() / 2] * 10);
+    *threshold = limit;
+    QVector<TimeDelta::TimeGap> out;
+    for (const auto& g : all)
+        if (g.ms > limit)
+            out.push_back(g);
+    return out;
+}
+
+static QString gapsText(const QVector<TimeDelta::TimeGap>& gaps)
+{
+    QStringList parts;
+    for (const auto& g : gaps)
+        parts << QStringLiteral("%1<%2:%3").arg(g.row).arg(g.previousRow).arg(g.ms);
+    return parts.join(QLatin1Char(' '));
+}
+
+static void checkGapsOnScreen(LogViewWidget& tab, const QString& label)
+{
+    LogListView& view = *tab.view();
+    const LogModel& model = *tab.model();
+    const int rows = model.rowCount();
+    CHECK(rows > 0 && view.visualRect(model.index(rows - 1, 0)).bottom() < view.viewport()->height(),
+          label + ": all lines are on the screen");
+    qint64 got = 0, want = 0;
+    const QVector<TimeDelta::TimeGap> gaps = view.timeGapsOnScreen(&got);
+    const QVector<TimeDelta::TimeGap> expected =
+        bruteGaps(model, 0, rows - 1, AppSettings::instance().timeGapSeconds(), &want);
+    CHECK(got == want && gapsText(gaps) == gapsText(expected),
+          QStringLiteral("%1: gaps %2 (threshold %3) vs brute force %4 (threshold %5)")
+              .arg(label, gapsText(gaps)).arg(got).arg(gapsText(expected)).arg(want));
+}
+
+// Записи раз в секунду, разрывы 6 m 58 s и 2 h, многострочная запись,
+// строки без меток, запись «не по порядку».
+static QByteArray gapFile()
+{
+    return QByteArray("no timestamp here\n")
+         + line("2026-03-05 10:00:00.000", "INFO", "g0")
+         + line("2026-03-05 10:00:01.000", "INFO", "g1")
+         + line("2026-03-05 10:00:02.000", "ERROR", "g2 with a trace")
+         + "    at frame one\n"
+         + "    at frame two\n"
+         + line("2026-03-05 10:07:00.000", "INFO", "g3 after a pause")
+         + line("2026-03-05 10:07:01.000", "WARN", "g4")
+         + "an untimed line in between\n"
+         + line("2026-03-05 10:07:02.000", "INFO", "g5")
+         + line("2026-03-05 12:07:02.000", "ERROR", "g6 two hours later")
+         + line("2026-03-05 12:07:03.000", "INFO", "g7")
+         + line("2026-03-05 12:07:04.000", "INFO", "g8")
+         + line("2026-03-05 11:00:00.000", "WARN", "g9 out of order")
+         + line("2026-03-05 12:07:05.000", "INFO", "g10");
+}
+
+// Имя записи «gN» строки.
+static QString gapName(const LogModel& model, int row)
+{
+    static const QRegularExpression re(QStringLiteral("\\bg\\d+\\b"));
+    return re.match(model.messageAt(row)).captured();
+}
+
+static int gapRow(const LogModel& model, const QString& name)
+{
+    for (int r = 0; r < model.rowCount(); ++r)
+        if (gapName(model, r) == name)
+            return r;
+    return -1;
+}
+
+static int colorPixels(const QImage& image, const QColor& color, int y)
+{
+    int n = 0;
+    if (y < 0 || y >= image.height())
+        return 0;
+    for (int x = 0; x < image.width(); ++x)
+        n += image.pixelColor(x, y) == color;
+    return n;
+}
+
+static QImage grabViewport(LogListView& view)
+{
+    return view.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+}
+
+static void checkGaps(const QDir& dir, bool indexed)
+{
+    const QString label = indexed ? QStringLiteral("gaps, indexed") : QStringLiteral("gaps, resident");
+    AppSettings& settings = AppSettings::instance();
+    settings.setIndexedThresholdMB(indexed ? 0 : 512);
+    settings.setTimeDelta(false);
+    settings.setTimeGaps(false);
+    settings.setTimeGapSeconds(0);
+    const QString path = testdocs::writeFile(dir, QStringLiteral("gaps-%1.log").arg(indexed), gapFile());
+    LogViewWidget tab;
+    tab.setParserPattern(testdocs::buildSchema());
+    tab.resize(900, 700);
+    tab.show();
+    tab.addLogFile(path);
+    CHECK(settled(tab), label + ": loads");
+    LogListView& view = *tab.view();
+    LogModel& model = *tab.model();
+    CHECK(model.isIndexedBackend() == indexed, label + ": backend");
+    CHECK(!view.timeGapsShown(), label + ": off — not shown");
+
+    const int selected = gapRow(model, QStringLiteral("g4"));
+    view.goToRow(selected);
+    CHECK(testdocs::settleViews(model), label + ": go to");
+    QVector<QRect> rectsBefore;
+    for (int r = 0; r < model.rowCount(); ++r)
+        rectsBefore << view.visualRect(model.index(r, 0));
+    const QImage off = grabViewport(view);
+
+    settings.setTimeGaps(true);
+    CHECK(testdocs::settleViews(model) && view.timeGapsShown(), label + ": on");
+    checkGapsOnScreen(tab, label);
+    // Порог авто — минута (медиана — секунда). Резидентная сортирует по
+    // времени: «g9» (11:00) встаёт за «g5» — черты над g3, g9, g6. Индексная
+    // одно-файловая — порядок файла: «g9» — отрицательный разрыв, черты нет,
+    // «g10» после него — +1 h 07 m.
+    const QVector<TimeDelta::TimeGap> gaps = view.timeGapsOnScreen();
+    QStringList names;
+    for (const auto& g : gaps)
+        names << gapName(model, g.row);
+    const QStringList want = indexed
+        ? QStringList{QStringLiteral("g3"), QStringLiteral("g6"), QStringLiteral("g10")}
+        : QStringList{QStringLiteral("g3"), QStringLiteral("g9"), QStringLiteral("g6")};
+    CHECK(names == want, QStringLiteral("%1: lines with a gap above: %2 (expected %3)")
+                             .arg(label, names.join(QLatin1Char(',')), want.join(QLatin1Char(','))));
+    // Высоты строк и место выбранной не меняются.
+    bool same = true;
+    for (int r = 0; r < model.rowCount(); ++r)
+        same = same && view.visualRect(model.index(r, 0)) == rectsBefore[r];
+    CHECK(same && view.userSelectedRow() == selected, label + ": the lines and the selected one keep their place");
+    const QImage on = grabViewport(view);
+    CHECK(on.size() == off.size() && on != off, label + ": the picture changes when on");
+    // Черта — цветом AppTheme::timeGapLine по верху строки «g3», подпись —
+    // справа, на черте; вне полос подписей снимок прежний.
+    const int g3 = gapRow(model, QStringLiteral("g3"));
+    const QColor lineColor = AppTheme::timeGapLine(view.palette());
+    const int y3 = view.visualRect(model.index(g3, 0)).top();
+    const int linePx = colorPixels(on, lineColor, y3);
+    CHECK(linePx > view.viewport()->width() / 2,
+          QStringLiteral("%1: a line over g3 at y=%2 (%3 px of the line colour, viewport %4)")
+              .arg(label).arg(y3).arg(linePx).arg(view.viewport()->width()));
+    const QRect labelRect = view.timeGapLabelRect(g3, 418000);
+    CHECK(labelRect.right() < view.viewport()->width() && labelRect.left() > view.viewport()->width() / 2
+              && labelRect.top() <= y3 && labelRect.bottom() >= y3,
+          QStringLiteral("%1: the label sits on the line at the right (%2,%3 %4x%5)")
+              .arg(label).arg(labelRect.x()).arg(labelRect.y()).arg(labelRect.width()).arg(labelRect.height()));
+    {
+        QVector<QPair<int, int>> bands;
+        for (const auto& g : gaps) {
+            const QRect r = view.timeGapLabelRect(g.row, g.ms);
+            bands.push_back({r.top(), r.bottom()});
+        }
+        int outside = 0;
+        for (int y = 0; y < on.height(); ++y) {
+            bool inBand = false;
+            for (const auto& b : bands)
+                inBand = inBand || (y >= b.first && y <= b.second);
+            if (inBand)
+                continue;
+            for (int x = 0; x < on.width(); ++x)
+                outside += on.pixel(x, y) != off.pixel(x, y);
+        }
+        CHECK(outside == 0, QStringLiteral("%1: outside the gap bands the picture is the same (%2 px)")
+                                .arg(label).arg(outside));
+    }
+
+    // Фильтр уровней: пары — по показанным строкам.
+    model.setLogLevelFilter({LogLevel::Error, LogLevel::Warn});
+    CHECK(settled(tab), label + ": level filter");
+    checkGapsOnScreen(tab, label + ", Error + Warn");
+    model.setLogLevelFilter({});
+    CHECK(settled(tab), label + ": filter off");
+    // Порог настройкой.
+    for (const int seconds : {3600, 1}) {
+        settings.setTimeGapSeconds(seconds);
+        CHECK(testdocs::settleViews(model), label + ": setting");
+        checkGapsOnScreen(tab, QStringLiteral("%1, %2 s").arg(label).arg(seconds));
+    }
+    settings.setTimeGapSeconds(0);
+
+    // Выключили — как до включения.
+    settings.setTimeGaps(false);
+    CHECK(testdocs::settleViews(model), label + ": off again");
+    CHECK(grabViewport(view) == off, label + ": off — the picture is as before");
+    settings.setTimeGaps(true);
+    settings.save();
+    {
+        QSettings ini(AppSettings::iniFilePath(), QSettings::IniFormat);
+        CHECK(ini.value(QStringLiteral("View/timeGaps")).toBool()
+                  && ini.contains(QStringLiteral("View/timeGapSeconds"))
+                  && ini.value(QStringLiteral("View/timeGapSeconds")).toInt() == 0,
+              label + ": stored in [View] timeGaps / timeGapSeconds");
+    }
+    // View без вкладки (выдача Search) разрывов не рисует.
+    LogListView bare;
+    bare.setModel(&model);
+    CHECK(!bare.timeGapsShown(), label + ": a view outside a tab has no gaps");
+    settings.setIndexedThresholdMB(512);
 }
 
 static void checkTab(const QDir& dir, bool indexed)
@@ -598,6 +877,11 @@ int main(int argc, char** argv)
     const QDir dir(tmp.path());
 
     checkFormat();
+    checkGapThreshold();
+    CHECK(AppSettings::instance().timeGaps() && AppSettings::instance().timeGapSeconds() == 0,
+          "time gaps are on by default, the threshold is auto");
+    checkGaps(dir, false);
+    checkGaps(dir, true);
     checkTab(dir, false);
     checkTab(dir, true);
     checkColumn(dir, false);

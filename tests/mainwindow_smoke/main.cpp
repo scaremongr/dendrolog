@@ -2678,6 +2678,41 @@ void scenarioAnsiColors(MainWindow& win, const QDir& dir)
         }
         view->clearTextSelection();
     }
+
+    // Разрывы во времени (U-25): View → Time Gaps — общая настройка, команда
+    // без сочетания; рисуют только view вкладок, выдача Search — нет.
+    {
+        AppSettings::instance().setTimeGaps(true); // свип меню мог выключить
+        settle();
+        QAction* gaps = win.findChild<QAction*>(QStringLiteral("timeGapsAction"));
+        check(gaps && menuAction(win, QStringLiteral("Time Gaps")) == gaps && gaps->isChecked()
+                  && command(win, QStringLiteral("timeGaps")) == gaps && gaps->shortcut().isEmpty(),
+              QStringLiteral("View → Time Gaps exists, is a command without a key and is on"));
+        const auto shownIn = [&]() {
+            int tabsShown = 0, others = 0;
+            for (LogListView* v : win.findChildren<LogListView*>()) {
+                bool inTab = false;
+                for (LogViewWidget* t : win.findChildren<LogViewWidget*>())
+                    inTab = inTab || t->view() == v;
+                (inTab ? tabsShown : others) += v->timeGapsShown() ? 1 : 0;
+            }
+            return qMakePair(tabsShown, others);
+        };
+        check(view->timeGapsShown() && shownIn().second == 0,
+              QStringLiteral("the tab view shows time gaps, no other view does (%1 others)").arg(shownIn().second));
+        if (gaps) {
+            gaps->trigger();
+            settle();
+            check(!AppSettings::instance().timeGaps() && !view->timeGapsShown() && shownIn().first == 0
+                      && iniViewValue("timeGaps") == "false",
+                  QStringLiteral("View → Time Gaps turns them off in every tab and in the ini"));
+            gaps->trigger();
+            settle();
+            check(AppSettings::instance().timeGaps() && view->timeGapsShown() && gaps->isChecked()
+                      && iniViewValue("timeGaps") == "true",
+                  QStringLiteral("and on again"));
+        }
+    }
     if (QAction* close = command(win, QStringLiteral("closeTab")))
         close->trigger();
     check(waitFor([&]() { return tabs(win)->count() == before; }), QStringLiteral("colored tab closes"));
@@ -3113,6 +3148,8 @@ void checkHelpShortcutTable()
         {QStringLiteral("Set / clear time zero"), {QStringLiteral("timeZero")}},
         {QStringLiteral("Extend selection by character"), {}},
         {QStringLiteral("Extend selection by token"), {}},
+        {QStringLiteral("Extend selection by lines"), {}},
+        {QStringLiteral("Show / hide time gaps between lines"), {QStringLiteral("timeGaps")}},
     };
 
     const QStringList en = helpTableRows(QStringLiteral(":/help/help_en.md"), QStringLiteral("## Keyboard shortcuts"));

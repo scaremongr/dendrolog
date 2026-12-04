@@ -275,6 +275,7 @@ The answer is checked before it is shown: a template that does not compile, or p
 - "Previous" means the previous line the tab shows: under a filter the delta is measured between the shown lines. The delta stands on the first shown line of an entry; the other lines of a multi-line entry (a stack trace) share its time and stay blank, and so does a line without a timestamp. A line earlier than the one above it (a merged tab, a large log in file order) gets a negative delta: `−1 h 01 m`.
 - **Time zero:** right-click a line → **Set as Time Zero**, or select it and press `Ctrl+Shift+D` (`Go → Set / Clear Time Zero`). While a time zero is set, the column shows the time from it on every entry (lines before it — with `−`); the zero line itself shows `= 0`. The same command on the zero line — or **Clear Time Zero** in any line's context menu — clears it. A line without a timestamp cannot be the zero. The zero stays through filters (a hidden zero still counts), tail updates, reloads and the switch to the large-file mode; each tab has its own, and it is not saved.
 - **Entry Details** always shows both deltas of the selected line under its header: `Δ previous` and `Δ time zero` (from a minute on — with the exact milliseconds). The tooltip of a delta cell shows the same.
+- **Time gaps** (`View → Time Gaps`, on by default): where the timestamps of two neighbouring shown entries are far apart, a thin line runs along the border between them with the gap at the right — `+5 m 12 s`. The pauses in a log are visible while scrolling, without the delta column. The lines do not move or change height; a line earlier than the one above it (a large log in file order) gets no gap line. The threshold is automatic: ten times the typical gap between the entries on the screen, rounded up to 1, 2, 5, 10, 15 or 30 minutes, 1, 2, 6 or 12 hours or a day, and never below a minute (with fewer than three gaps on the screen — a minute). A fixed threshold in seconds is the `timeGapSeconds` key of the `[View]` group in `DendroLog.ini` (`0` — automatic). Only the tabs draw gaps, not the Search panel.
 
 ## Next and previous error
 
@@ -438,6 +439,7 @@ A session is a snapshot of the whole window in a `*.dlsession` file: open it lat
 | File labels: Name / Color Only / Hidden | — (menu View → File Labels; right-click the margin or a column) |
 | Show / hide line numbers | — (menu View → Line Numbers; right-click the margin or a column) |
 | Show / hide the time delta column | — (menu View → Time Delta; right-click the margin or a column) |
+| Show / hide time gaps between lines | — (menu View → Time Gaps) |
 | Highlight selected text in visible lines | — (menu View → Highlight Selected Text) |
 | Set / clear time zero | `Ctrl+Shift+D` |
 | Extend selection by character | `Shift+←/→` |

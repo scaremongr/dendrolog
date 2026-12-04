@@ -730,6 +730,30 @@ MainWindow::MainWindow(QWidget *parent)
         else
             ui->menuView->addAction(delta);
         m_shortcutActions.insert(QStringLiteral("timeDelta"), delta);
+
+        // Разрывы во времени между строками (U-25): View → Time Gaps, общая
+        // настройка за Time Delta; команда без сочетания.
+        QAction* gaps = new QAction(tr("Time Gaps"), this);
+        gaps->setObjectName(QStringLiteral("timeGapsAction"));
+        gaps->setCheckable(true);
+        gaps->setChecked(AppSettings::instance().timeGaps());
+        connect(gaps, &QAction::toggled, this, [](bool on) {
+            if (AppSettings::instance().timeGaps() == on)
+                return;
+            AppSettings::instance().setTimeGaps(on);
+            AppSettings::instance().save();
+        });
+        connect(&AppSettings::instance(), &AppSettings::settingsChanged, gaps, [gaps]() {
+            gaps->setChecked(AppSettings::instance().timeGaps());
+        });
+        const QList<QAction*> afterDelta = ui->menuView->actions();
+        const int deltaAt = afterDelta.indexOf(delta);
+        QAction* next = deltaAt >= 0 && deltaAt + 1 < afterDelta.size() ? afterDelta[deltaAt + 1] : nullptr;
+        if (next)
+            ui->menuView->insertAction(next, gaps);
+        else
+            ui->menuView->addAction(gaps);
+        m_shortcutActions.insert(QStringLiteral("timeGaps"), gaps);
     }
 
     // Цвета ANSI (F-3): View → ANSI Colors, общая настройка рядом с номерами

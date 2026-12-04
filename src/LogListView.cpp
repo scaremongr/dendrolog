@@ -77,6 +77,8 @@ LogListView::LogListView(QWidget *parent)
     m_timeDeltaVisible = AppSettings::instance().timeDelta();
     m_ansiColors = AppSettings::instance().ansiColors();
     m_occurrenceHighlight = AppSettings::instance().highlightOccurrences();
+    m_timeGaps = AppSettings::instance().timeGaps();
+    m_timeGapSeconds = AppSettings::instance().timeGapSeconds();
     // Движение мыши без кнопок — только курсор над границей колонки файла.
     viewport()->setMouseTracking(true);
     connect(&AppSettings::instance(), &AppSettings::settingsChanged, this, [this]() {
@@ -87,6 +89,13 @@ LogListView::LogListView(QWidget *parent)
         setTimeDeltaVisible(AppSettings::instance().timeDelta());
         setAnsiColorsEnabled(AppSettings::instance().ansiColors());
         setOccurrenceHighlightEnabled(AppSettings::instance().highlightOccurrences());
+        if (m_timeGaps != AppSettings::instance().timeGaps()
+            || m_timeGapSeconds != AppSettings::instance().timeGapSeconds()) {
+            m_timeGaps = AppSettings::instance().timeGaps();
+            m_timeGapSeconds = AppSettings::instance().timeGapSeconds();
+            if (m_timeGapsAllowed)
+                viewport()->update();   // поверх растров строк — кэш цел
+        }
     });
     
     // Отметки на полосе прокрутки (R-6): расчёт по модели и оверлей поверх
@@ -3134,6 +3143,10 @@ void LogListView::paintEvent(QPaintEvent *event) {
         currentY += rowHeight;
     }
 
+    // Разрывы во времени (U-25) — поверх растров строк.
+    if (timeGapsShown())
+        paintTimeGaps(painter);
+
     // Граница колонки метки файла — её тянут мышью (fileColumnHandleRect).
     if (const QRect handle = fileColumnHandleRect(); !handle.isEmpty())
         painter.fillRect(QRect(textAreaLeft() - 2, visibleRect.top(), 1, visibleRect.height()),
@@ -3143,6 +3156,91 @@ void LogListView::paintEvent(QPaintEvent *event) {
     if (anyHeightChanged && !m_heightUpdateTimer->isActive()) {
         m_heightUpdateTimer->start(50);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Разрывы во времени между строками (U-25)
+// ---------------------------------------------------------------------------
+void LogListView::setTimeGapsAllowed(bool allowed)
+{
+    if (m_timeGapsAllowed == allowed)
+        return;
+    m_timeGapsAllowed = allowed;
+    viewport()->update();
+}
+
+bool LogListView::timeGapsShown() const
+{
+    return m_timeGapsAllowed && m_timeGaps && qobject_cast<LogModel*>(model());
+}
+
+QVector<TimeDelta::TimeGap> LogListView::timeGapsOnScreen(qint64* threshold) const
+{
+    auto* logModel = qobject_cast<LogModel*>(model());
+    const int rows = logModel ? logModel->rowCount() : 0;
+    if (threshold)
+        *threshold = 0;
+    if (rows <= 0 || viewport()->height() <= 0)
+        return {};
+    // Порог — по ВСЕМУ экрану, а не по области перерисовки: иначе частичная
+    // перерисовка (выделение) считала бы другой порог.
+    const qint64 scrollY = scrollContentY();
+    const int first = rowAtY(scrollY);
+    const int last = qMin(rows - 1, rowAtY(scrollY + viewport()->height() - 1));
+    return TimeDelta::timeGaps(*logModel, first, last, m_timeGapSeconds, threshold,
+                               [this](int row) { return deltaPreviousRow(row); });
+}
+
+QFont LogListView::timeGapFont() const
+{
+    QFont small = font();
+    if (small.pointSizeF() > 0)
+        small.setPointSizeF(qMax(6.0, small.pointSizeF() * 0.85));
+    else if (small.pixelSize() > 0)
+        small.setPixelSize(qMax(8, small.pixelSize() * 85 / 100));
+    small.setWeight(QFont::Normal);
+    return small;
+}
+
+QRect LogListView::timeGapLabelRect(int row, qint64 ms) const
+{
+    if (!model() || row < 0 || row >= model()->rowCount())
+        return QRect();
+    const QFontMetrics fm(timeGapFont());
+    const int y = int(rowYOffset(row) - scrollContentY());
+    const int w = fm.horizontalAdvance(TimeDelta::format(ms)) + kBadgeHPadding;
+    const int h = fm.height();
+    return QRect(viewport()->width() - w - kTimeGapLabelMargin, y - h / 2, w, h);
+}
+
+void LogListView::paintTimeGaps(QPainter& painter)
+{
+    const QVector<TimeDelta::TimeGap> gaps = timeGapsOnScreen();
+    if (gaps.isEmpty())
+        return;
+    const QPalette pal = palette();
+    const QColor line = AppTheme::timeGapLine(pal);
+    const QColor text = AppTheme::timeGapText(pal);
+    const QColor back = pal.color(QPalette::Base);
+    const int left = textAreaLeft();
+    const int right = viewport()->width() - 1;
+    const int height = viewport()->height();
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setFont(timeGapFont());
+    for (const TimeDelta::TimeGap& gap : gaps) {
+        // Черта — по границе строк: верхняя линия пикселей строки gap.row.
+        const int y = int(rowYOffset(gap.row) - scrollContentY());
+        if (y < 0 || y >= height)
+            continue;
+        painter.setPen(QPen(line, 1));
+        painter.drawLine(left, y, right, y);
+        const QRect label = timeGapLabelRect(gap.row, gap.ms);
+        painter.fillRect(label, back);
+        painter.setPen(text);
+        painter.drawText(label, Qt::AlignCenter, TimeDelta::format(gap.ms));
+    }
+    painter.restore();
 }
 
 void LogListView::resizeEvent(QResizeEvent *event) {

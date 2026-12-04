@@ -8,6 +8,15 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Time gaps between lines** (U-25). Where the timestamps of two neighbouring
+  shown entries are far apart, a thin line runs along the border between them
+  with the gap at the right — `+5 m 12 s`: pauses are visible while scrolling.
+  The threshold is automatic — ten times the typical gap on the screen,
+  rounded up to a round step (1, 2, 5, 10, 15, 30 minutes; 1, 2, 6, 12 hours;
+  a day), at least a minute — or fixed in seconds (`[View] timeGapSeconds`).
+  The lines keep their place and height; a line earlier than the one above it
+  gets no gap line. `View → Time Gaps` turns it off (on by default).
+
 - **Select lines with the keyboard and `Shift`+click** (U-62). `Shift`+click
   extends the selection to the clicked place across any number of lines;
   `Shift+↑/↓`, `Shift+PgUp/PgDn` and `Shift+Home/End` extend it line by line

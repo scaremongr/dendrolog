@@ -146,6 +146,11 @@ public:
     // выбранной строке. Из палитры — светлая и тёмная темы получаются сами.
     static QColor occurrenceFill(const QPalette& palette);
     static QColor occurrenceBorder(const QPalette& palette);
+    // Разрыв во времени между строками (U-25): тонкая черта по границе строк
+    // и мелкая подпись «+5 m 12 s» на фоне лога — приглушённо, между
+    // текстом и фоном, отдельно от рейки переноса и рамок вхождений.
+    static QColor timeGapLine(const QPalette& palette);
+    static QColor timeGapText(const QPalette& palette);
 
     // Цвета файлов слитой вкладки (U-23): по кругу в порядке добавления
     // файлов (ordinal — LogModel::LabeledFile::colorOrdinal). Цвет читается

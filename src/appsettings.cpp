@@ -136,6 +136,8 @@ void AppSettings::load()
     m_timeDelta = s.value(QStringLiteral("timeDelta"), false).toBool();
     m_ansiColors = s.value(QStringLiteral("ansiColors"), true).toBool();
     m_highlightOccurrences = s.value(QStringLiteral("highlightOccurrences"), true).toBool();
+    m_timeGaps = s.value(QStringLiteral("timeGaps"), true).toBool();
+    m_timeGapSeconds = qMax(0, s.value(QStringLiteral("timeGapSeconds"), 0).toInt());
     m_fileColumnChars = qBound(0, s.value(QStringLiteral("fileColumnChars"), 0).toInt(), 400);
     s.endGroup();
 
@@ -206,6 +208,8 @@ void AppSettings::save()
     s.setValue(QStringLiteral("timeDelta"), m_timeDelta);
     s.setValue(QStringLiteral("ansiColors"), m_ansiColors);
     s.setValue(QStringLiteral("highlightOccurrences"), m_highlightOccurrences);
+    s.setValue(QStringLiteral("timeGaps"), m_timeGaps);
+    s.setValue(QStringLiteral("timeGapSeconds"), m_timeGapSeconds);
     s.setValue(QStringLiteral("fileColumnChars"), m_fileColumnChars);
     s.endGroup();
 
@@ -379,6 +383,23 @@ void AppSettings::setHighlightOccurrences(bool enabled)
     if (m_highlightOccurrences == enabled)
         return;
     m_highlightOccurrences = enabled;
+    emit settingsChanged();
+}
+
+void AppSettings::setTimeGaps(bool enabled)
+{
+    if (m_timeGaps == enabled)
+        return;
+    m_timeGaps = enabled;
+    emit settingsChanged();
+}
+
+void AppSettings::setTimeGapSeconds(int seconds)
+{
+    seconds = qMax(0, seconds);
+    if (m_timeGapSeconds == seconds)
+        return;
+    m_timeGapSeconds = seconds;
     emit settingsChanged();
 }
 
