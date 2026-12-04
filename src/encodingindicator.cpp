@@ -96,17 +96,7 @@ void EncodingIndicator::setTab(LogViewWidget* tab)
 void EncodingIndicator::refresh()
 {
     LogViewWidget* tab = m_tab;
-    LogFilePtr file;
-    if (tab) {
-        const QModelIndex current = tab->view()->currentIndex();
-        const QList<LogFilePtr> files = tab->loadedFiles();
-        if (current.isValid())
-            file = tab->model()->keyAt(current.row()).file;
-        if ((!file || !files.contains(file)) && !files.isEmpty())
-            file = files.first();
-        else if (!files.contains(file))
-            file.reset();
-    }
+    const LogFilePtr file = tab ? tab->currentRowFile() : nullptr;
     m_file = file;
     if (!file) {
         hide();
@@ -116,11 +106,9 @@ void EncodingIndicator::refresh()
     const FileEncoding encoding = tab->fileEncoding(file);
     const TextEncoding stream = tab->fileStreamEncoding(file);
     const bool choosable = TextEncodings::isDecodable(stream);
-    const QString text = label(encoding, stream);
-    // Слитая вкладка: подпись называет файл текущей строки (U-23) — чья
-    // строка, видно при любом режиме меток файлов.
-    const QString shown = tab->fileCount() > 1
-        ? file->shortName() + QStringLiteral(": ") + text : text;
+    // Имя файла текущей строки слитой вкладки — одной подписью перед
+    // индикаторами (CurrentFileLabel, U-61), здесь только кодировка.
+    const QString shown = label(encoding, stream);
     if (this->text() != shown)
         setText(shown);
 
@@ -153,7 +141,7 @@ void EncodingIndicator::refresh()
         }
     }
     const QString fileName = file->shortName(); // у сжатого — имя архива (F-2)
-    setToolTip(tip.contains(QLatin1String("%2")) ? tip.arg(fileName, text) : tip.arg(fileName));
+    setToolTip(tip.contains(QLatin1String("%2")) ? tip.arg(fileName, shown) : tip.arg(fileName));
 
     if (choosable) {
         if (menu() != m_menu) {

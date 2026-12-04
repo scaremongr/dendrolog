@@ -31,6 +31,7 @@
 #include "cardframe.h"
 #include "apptheme.h"
 #include "levelbuttons.h"
+#include "currentfilelabel.h"
 #include "updatechecker.h"
 #include "stdinspooler.h"
 #include "commandspooler.h"
@@ -134,6 +135,9 @@ static const char* const kBaseToolTipProperty = "dendroBaseToolTip";
 
 // Приписка к подсказке после сочетания (U-48: точное число записей уровня).
 static const char* const kToolTipNoteProperty = "dendroToolTipNote";
+
+// Уровень кнопки тулбара Log Levels (U-60: её фильтр событий ловит жесты).
+static const char* const kLevelButtonProperty = "dendroLevelButton";
 
 // Подсказка действия: базовая, текущее сочетание в конце первой строки,
 // приписка отдельным абзацем.
@@ -370,14 +374,23 @@ MainWindow::MainWindow(QWidget *parent)
     setBaseToolTip(ui->actionSearchNext, tr("Find next"));
     {
         const QString levelTip = tr("Show only %1 lines. Several levels can be combined;\n"
-                                    "with none selected, every level is shown.");
+                                    "with none selected, every level is shown.\n")
+                               + LevelButtons::gestureHint();
         const QList<QPair<QAction*, QString>> levels {
             { ui->actionFatal, QStringLiteral("Fatal") }, { ui->actionError, QStringLiteral("Error") },
             { ui->actionWarn,  QStringLiteral("Warn")  }, { ui->actionInfo,  QStringLiteral("Info")  },
             { ui->actionDebug, QStringLiteral("Debug") }, { ui->actionTrace, QStringLiteral("Trace") },
         };
-        for (const auto& [action, name] : levels)
+        for (const auto& [action, name] : levels) {
             setBaseToolTip(action, levelTip.arg(name));
+            // Ctrl+щелчок и Shift+щелчок по кнопке тулбара (U-60) — жесты;
+            // QAction::triggered модификаторов не несёт, поэтому — фильтр
+            // событий кнопки. Пункт меню Filters и сочетание — переключатель.
+            if (auto* button = qobject_cast<QToolButton*>(ui->levelToolBar->widgetForAction(action))) {
+                button->setProperty(kLevelButtonProperty, int(StrToLevel(name)));
+                button->installEventFilter(this);
+            }
+        }
     }
 
     // Reload — разовое дочитывание; авто-обновление — отдельный тогл рядом.
@@ -2450,6 +2463,8 @@ void MainWindow::setupStatusBar()
     m_progressBar->setFixedWidth(200);
     m_progressBar->hide();
     ui->statusbar->addPermanentWidget(m_progressBar);
+    m_currentFileLabel = new CurrentFileLabel(this); // файл текущей строки слитой вкладки (U-61)
+    ui->statusbar->addPermanentWidget(m_currentFileLabel);
     m_lineFormatIndicator = new LineFormatIndicator(this); // формат строк (F-17, шаг 7)
     ui->statusbar->addPermanentWidget(m_lineFormatIndicator);
     m_encodingIndicator = new EncodingIndicator(this); // логика — во вкладке (F-1)
@@ -3303,6 +3318,7 @@ void MainWindow::onCurrentTabChanged(int index)
         updateLineInfoLabel(-1, 0);
     }
     updateTabCommands();
+    m_currentFileLabel->setTab(currentView);
     m_encodingIndicator->setTab(currentView);
     m_lineFormatIndicator->setTab(currentView);
     updateSelectionSummary();
@@ -3806,6 +3822,18 @@ void MainWindow::setFilterLogLvl(LogLevel level, bool add)
         view->model()->setLogLevelFilter(currentLogLvlFilter);
         updateLogLevelFilterButtons();
     }
+}
+
+void MainWindow::applyLevelGesture(LogLevel level, LevelButtons::Gesture gesture)
+{
+    LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+    if (!model)
+        return;
+    const QSet<LogLevel> levels = LevelButtons::applyGesture(model->logLevelFilter(), level, gesture);
+    if (levels != model->logLevelFilter())
+        model->setLogLevelFilter(levels);
+    // Кнопки — по модели, без своих toggled (иначе перефильтровка на каждую).
+    updateLogLevelFilterButtons();
 }
 
 void MainWindow::on_actionFatal_toggled(bool checked)
@@ -5233,6 +5261,23 @@ void MainWindow::changeEvent(QEvent* event)
 // ---------------------------------------------------------------------------
 bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 {
+    // Кнопка уровня: Ctrl+щелчок — только этот уровень, Shift+щелчок — этот
+    // и серьёзнее (U-60). Отпускание с модификатором забираем у кнопки (она
+    // не переключится) и применяем жест одним фильтром.
+    if (event->type() == QEvent::MouseButtonRelease) {
+        auto* button = qobject_cast<QToolButton*>(obj);
+        const QVariant level = button ? button->property(kLevelButtonProperty) : QVariant();
+        auto* me = static_cast<QMouseEvent*>(event);
+        if (level.isValid() && me->button() == Qt::LeftButton && button->isEnabled()
+            && button->rect().contains(me->position().toPoint())) {
+            const LevelButtons::Gesture gesture = LevelButtons::gestureFor(me->modifiers());
+            if (gesture != LevelButtons::Gesture::Toggle) {
+                button->setDown(false);
+                applyLevelGesture(LogLevel(level.toInt()), gesture);
+                return true;
+            }
+        }
+    }
     // Правый клик по Reload — прежний жест переключения авто-обновления
     // вкладки (рядом теперь есть и отдельный тогл). ContextMenu гасим, иначе
     // он всплыл бы в меню тулбара.

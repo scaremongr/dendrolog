@@ -4,6 +4,7 @@
 
 #include <QColor>
 #include <QIcon>
+#include <QSet>
 #include <QString>
 
 class QAction;
@@ -33,10 +34,27 @@ class QToolButton;
 // Цвета — только из AppTheme и палитры при вызове: dress() зовут заново на
 // смену палитры (MainWindow::changeEvent → updateLogLevelFilterButtons), и
 // кнопка выглядит как созданная в новой теме (tests/theme_mode).
+//
+// Жесты (U-60): щелчок по кнопке тулбара — переключатель (Toggle);
+// Ctrl+щелчок — только этот уровень (Only; повторный по единственному
+// включённому — снова все); Shift+щелчок — этот уровень и все серьёзнее
+// (AndAbove: Warn → Warn, Error, Fatal; порядок — LogLevel). Правило —
+// applyGesture; окно делает на жест ОДИН setLogLevelFilter. Пункты меню
+// Filters и сочетания клавиш — всегда Toggle.
 // ============================================================================
 namespace LevelButtons {
 
 inline constexpr qint64 kExactBelow = 10000;
+
+enum class Gesture { Toggle, Only, AndAbove };
+
+// Набор показанных уровней после жеста по кнопке level. Пустой набор —
+// «показаны все» (как LogModel::logLevelFilter).
+QSet<LogLevel> applyGesture(const QSet<LogLevel>& shown, LogLevel level, Gesture gesture);
+// Жест по модификаторам щелчка: Ctrl — Only, Shift — AndAbove, иначе Toggle.
+Gesture gestureFor(Qt::KeyboardModifiers modifiers);
+// Строка подсказки кнопки с жестами.
+QString gestureHint();
 
 // Число на кнопке: «127», «9999», «12K».
 QString countText(qint64 count);

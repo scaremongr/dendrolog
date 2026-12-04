@@ -1120,9 +1120,14 @@ int LogListView::effectiveFileColumnChars() const
     if (chars <= 0) {
         // Авто: имена до kDefaultMaxChars видны целиком.
         chars = kMinFileColumnChars;
-        if (logModel)
+        if (logModel) {
+            // По меткам, а не по именам: общее расширение метка не повторяет (U-59).
+            QStringList names;
             for (const LogModel::LabeledFile& f : logModel->labeledFiles())
-                chars = qMax(chars, int(f.file->shortName().size()));
+                names << f.file->shortName();
+            for (const QString& n : FileLabels::withoutCommonExtension(names))
+                chars = qMax(chars, int(n.size()));
+        }
         chars = qMin(chars, FileLabels::kDefaultMaxChars);
     }
     // Колонка не шире половины вьюпорта: тексту должно остаться место.

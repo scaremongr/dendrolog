@@ -30,6 +30,7 @@
 #include "bookmarkstore.h"
 #include "compactstyle.h"
 #include "directoryscanner.h"
+#include "currentfilelabel.h"
 #include "encodingindicator.h"
 #include "entrydetailspanel.h"
 #include "filelegend.h"
@@ -1020,6 +1021,77 @@ QStringList checkLevelButtons(MainWindow& win, const QString& what)
     return labels;
 }
 
+// Жесты кнопок уровней (U-60): Ctrl+щелчок по кнопке тулбара — только этот
+// уровень (повторный — все), Shift+щелчок — этот и серьёзнее; на жест — одна
+// правка фильтра вкладки; строки против перебора; чип Levels тулбара Filters.
+// Вкладка — без фильтра уровней до и после.
+FilterChipStrip* filterChips(MainWindow& win);
+
+void checkLevelGestures(MainWindow& win, LogViewWidget* tab)
+{
+    auto* bar = win.findChild<QToolBar*>(QStringLiteral("levelToolBar"));
+    LogModel* model = tab->model();
+    const auto button = [&](const char* name) {
+        auto* action = win.findChild<QAction*>(QLatin1String(name));
+        return bar && action ? qobject_cast<QToolButton*>(bar->widgetForAction(action)) : nullptr;
+    };
+    QToolButton* warn = button("actionWarn");
+    QToolButton* error = button("actionError");
+    check(warn && error && model->logLevelFilter().isEmpty(), QStringLiteral("level gestures: buttons, no level filter"));
+    if (!warn || !error)
+        return;
+    check(warn->toolTip().contains(QStringLiteral("Ctrl+click")) && warn->toolTip().contains(QStringLiteral("Shift+click"))
+              && warn->toolTip().contains(LevelButtons::toolTipNote(QStringLiteral("Warn"), model->levelCounts()[int(LogLevel::Warn)])),
+          QStringLiteral("level gestures: the tooltip names the gestures and keeps the count: ") + warn->toolTip());
+    // Уровни всех строк — без фильтра.
+    QVector<LogLevel> all;
+    for (int r = 0; r < model->rowCount(); ++r)
+        all << model->entryAt(r)->level();
+    int edits = 0;
+    const QMetaObject::Connection counter =
+        QObject::connect(model, &LogModel::filterSettingsChanged, [&]() { ++edits; });
+    const auto click = [&](QToolButton* b, Qt::KeyboardModifiers mods, const QSet<LogLevel>& expected,
+                           const QString& what) {
+        edits = 0;
+        QTest::mouseClick(b, Qt::LeftButton, mods);
+        const bool settled = testdocs::settle(*model);
+        const QSet<LogLevel> got = model->logLevelFilter();
+        int want = 0;
+        for (LogLevel l : all)
+            want += expected.isEmpty() || expected.contains(l) ? 1 : 0;
+        bool rowsOk = model->rowCount() == want;
+        for (int r = 0; rowsOk && r < model->rowCount(); ++r)
+            rowsOk = expected.isEmpty() || expected.contains(model->entryAt(r)->level());
+        check(settled && got == expected && edits == 1 && rowsOk,
+              QStringLiteral("level gestures, %1: %2 levels (expected %3), %4 filter edit(s), %5 rows (brute force %6)")
+                  .arg(what).arg(got.size()).arg(expected.size()).arg(edits).arg(model->rowCount()).arg(want));
+        // Кнопки — по набору.
+        for (const auto& [name, level] : {std::pair{"actionFatal", LogLevel::Fatal}, {"actionError", LogLevel::Error},
+                                          {"actionWarn", LogLevel::Warn}, {"actionInfo", LogLevel::Info}}) {
+            auto* action = win.findChild<QAction*>(QLatin1String(name));
+            check(action && action->isChecked() == expected.contains(level),
+                  QStringLiteral("level gestures, %1: %2 checked = %3").arg(what, QLatin1String(name)).arg(action && action->isChecked()));
+        }
+        FilterChipStrip* strip = filterChips(win);
+        if (strip) {
+            waitFor([&]() { return !strip->summary().filtering; }, 5000);
+            const FilterSummary::Chip chip = strip->summary().chip(FilterSummary::Kind::Levels);
+            check(chip.active == !expected.isEmpty()
+                      && (expected.isEmpty() || chip.value == QString::number(expected.size())),
+                  QStringLiteral("level gestures, %1: Levels chip \"%2\"").arg(what, chip.value));
+        }
+    };
+    click(error, Qt::ControlModifier, {LogLevel::Error}, QStringLiteral("Ctrl+click Error — only Error"));
+    click(warn, Qt::ControlModifier, {LogLevel::Warn}, QStringLiteral("Ctrl+click Warn — only Warn"));
+    click(warn, Qt::ControlModifier, {}, QStringLiteral("Ctrl+click Warn again — all"));
+    click(warn, Qt::ShiftModifier, {LogLevel::Warn, LogLevel::Error, LogLevel::Fatal},
+          QStringLiteral("Shift+click Warn — Warn and above"));
+    click(error, Qt::NoModifier, {LogLevel::Warn, LogLevel::Fatal}, QStringLiteral("a plain click toggles"));
+    click(error, Qt::ControlModifier, {LogLevel::Error}, QStringLiteral("Ctrl+click from several"));
+    click(error, Qt::ControlModifier, {}, QStringLiteral("back to all"));
+    QObject::disconnect(counter);
+}
+
 // Сводка выделения в строке статуса (U-51): выделение текста через
 // несколько строк — «N lines selected · длительность» против перебора; одна
 // строка — подписи нет; фильтр, смена вкладки.
@@ -1116,6 +1188,7 @@ void scenarioTabSwitch(MainWindow& win, const Fixtures& fx)
     tabs(win)->setCurrentIndex(ia);
     check(testdocs::settle(*a->model()) && testdocs::settle(*b->model()), QStringLiteral("alpha and beta settle"));
     const QStringList alphaLevels = checkLevelButtons(win, QStringLiteral("alpha"));
+    checkLevelGestures(win, a);
     a->view()->setFocus();
     pressCommand(win, QStringLiteral("levelError"));
     check(testdocs::settle(*a->model()), QStringLiteral("level filter on alpha settles"));
@@ -2290,9 +2363,44 @@ void scenarioFileMemory(MainWindow& win, const Fixtures& fx)
 }
 
 // Объединение вкладок: контекстное меню заголовка и перетаскивание.
+// Строка статуса слитой вкладки (U-61): имя файла текущей строки — одной
+// подписью перед индикаторами, индикаторы без имени, подсказки называют файл.
+void checkStatusFileName(MainWindow& win, LogViewWidget* tab)
+{
+    auto* label = win.findChild<CurrentFileLabel*>(QStringLiteral("currentFileLabel"));
+    auto* encoding = win.findChild<EncodingIndicator*>(QStringLiteral("encodingIndicator"));
+    auto* format = win.findChild<LineFormatIndicator*>(QStringLiteral("lineFormatIndicator"));
+    check(label && encoding && format, QStringLiteral("status bar: file name label and indicators"));
+    if (!label || !encoding || !format || !tab)
+        return;
+    for (const LogFilePtr& file : tab->loadedFiles()) {
+        int row = -1;
+        for (int r = 0; r < tab->model()->rowCount() && row < 0; ++r)
+            if (tab->model()->keyAt(r).file == file)
+                row = r;
+        if (row < 0)
+            continue;
+        tab->view()->goToRow(row);
+        QCoreApplication::processEvents();
+        const QString name = file->shortName();
+        win.statusBar()->layout()->activate();
+        check(label->isVisible() && label->text() == name && label->toolTip() == file->nativeDisplayPath()
+                  && !encoding->text().contains(name) && !format->text().contains(name)
+                  && encoding->toolTip().contains(name) && format->toolTip().contains(name)
+                  && label->geometry().right() < format->geometry().left(),
+              QStringLiteral("status bar, line of %1: «%2» | «%3» | «%4»")
+                  .arg(name, label->text(), format->text(), encoding->text()));
+    }
+}
+
 void scenarioMerge(MainWindow& win, const Fixtures& fx)
 {
     section(QStringLiteral("merge tabs"));
+    {
+        tabs(win)->setCurrentIndex(tabIndexForFile(win, fx.b));
+        auto* label = win.findChild<CurrentFileLabel*>(QStringLiteral("currentFileLabel"));
+        check(label && label->isHidden(), QStringLiteral("status bar: no file name label on a one-file tab"));
+    }
     // Перетаскивание вкладки на вкладку (LogTabBar → mergeTabsRequested):
     // сигнал вместо мыши — жест таббара проверяется не здесь.
     const int from = tabIndexForFile(win, fx.c);
@@ -2324,6 +2432,7 @@ void scenarioMerge(MainWindow& win, const Fixtures& fx)
           QStringLiteral("tab context menu merges all tabs"));
     check(waitAllLoaded(win), QStringLiteral("merged tab loads"));
     check(currentTab(win)->fileCount() == 3, QStringLiteral("merged tab has three files"));
+    checkStatusFileName(win, currentTab(win));
 
     // Ctrl+Shift+T возвращает слитую вкладку целиком.
     pressCommand(win, QStringLiteral("closeTab"));

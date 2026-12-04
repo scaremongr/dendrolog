@@ -43,13 +43,76 @@ QString elideMiddle(const QString& s, int maxChars)
     return s.left(head) + FileLabels::kEllipsis + s.right(tail);
 }
 
+// Кусок расширения: «.» и буквы/цифры, хотя бы одна буква.
+bool isExtensionPiece(QStringView piece)
+{
+    if (piece.size() < 2 || piece.front() != QLatin1Char('.'))
+        return false;
+    bool letter = false;
+    for (QChar c : piece.mid(1)) {
+        if (!c.isLetterOrNumber())
+            return false;
+        letter = letter || c.isLetter();
+    }
+    return letter;
+}
+
+// Расширение имени: самый длинный хвост из кусков расширения. Длина в знаках.
+int extensionLength(const QString& name)
+{
+    int end = name.size();
+    int length = 0;
+    while (end > 0) {
+        const int dot = name.lastIndexOf(QLatin1Char('.'), end - 1);
+        if (dot < 0 || !isExtensionPiece(QStringView(name).mid(dot, end - dot)))
+            break;
+        length = name.size() - dot;
+        end = dot;
+    }
+    return length;
+}
+
 } // namespace
 
 namespace FileLabels {
 
-QStringList build(const QStringList& names, int maxChars)
+QString commonExtension(const QStringList& names)
+{
+    if (names.size() < 2)
+        return {};
+    // Общий хвост — кусками расширения первого имени, от длинного к короткому.
+    const QString& first = names.first();
+    int length = extensionLength(first);
+    while (length > 0) {
+        const QString tail = first.right(length);
+        const bool common = std::all_of(names.begin(), names.end(), [&](const QString& n) {
+            return n.endsWith(tail) && extensionLength(n) >= length;
+        });
+        if (common)
+            return tail;
+        const int next = first.indexOf(QLatin1Char('.'), first.size() - length + 1);
+        length = next < 0 ? 0 : int(first.size()) - next;
+    }
+    return {};
+}
+
+QStringList withoutCommonExtension(const QStringList& names)
+{
+    const QString ext = commonExtension(names);
+    if (ext.isEmpty())
+        return names;
+    QStringList out;
+    out.reserve(names.size());
+    for (const QString& n : names)
+        out << (n.size() > ext.size() ? n.chopped(ext.size()) : n);
+    return out;
+}
+
+QStringList build(const QStringList& fullNames, int maxChars)
 {
     maxChars = std::max(maxChars, 3);
+    // U-59: общее расширение ничего не различает — его нет ни у одной метки.
+    const QStringList names = withoutCommonExtension(fullNames);
     QStringList labels;
     const bool allFit = std::all_of(names.begin(), names.end(),
                                     [maxChars](const QString& n) { return n.size() <= maxChars; });
