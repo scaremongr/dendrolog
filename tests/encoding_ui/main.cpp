@@ -18,12 +18,15 @@
 // ============================================================================
 
 #include "appsettings.h"
+#include "currentfilelabel.h"
 #include "encodingindicator.h"
+#include "lineformatindicator.h"
 #include "logviewwidget.h"
 #include "openrouting.h"
 #include "testdocuments.h"
 
 #include <QAction>
+#include <QFontMetrics>
 #include <QApplication>
 #include <QMenu>
 #include <QSettings>
@@ -279,22 +282,34 @@ static void checkMergedTab(const QDir& dir, const QString& name, const QString& 
     auto tab = openTab(schema, { a, b });
     EncodingIndicator indicator;
     indicator.setTab(tab.get());
+    LineFormatIndicator format;
+    format.setTab(tab.get());
+    CurrentFileLabel fileLabel;
+    fileLabel.setTab(tab.get());
     LogModel& model = *tab->model();
     const int rowA = rowOfFile(model, a, 40);
     const int rowB = rowOfFile(model, b, 40);
     CHECK(rowA >= 0 && rowB >= 0, QStringLiteral("строки обоих файлов"));
-    // У слитой вкладки подпись называет файл текущей строки (U-23): при
-    // скрытых метках файлов чья строка — видно здесь.
-    const QString nameA = QFileInfo(a).fileName() + QStringLiteral(": ");
-    const QString nameB = QFileInfo(b).fileName() + QStringLiteral(": ");
+    // У слитой вкладки файл текущей строки называет ОДНА подпись перед
+    // индикаторами (U-61; U-23 — при скрытых метках файлов чья строка, видно
+    // здесь); индикаторы — без имени, их подсказки файл называют.
+    const QString nameA = QFileInfo(a).fileName();
+    const QString nameB = QFileInfo(b).fileName();
+    const auto namedOnce = [&](const QString& name, const LogFilePtr& file) {
+        return !fileLabel.isHidden() && fileLabel.text() == name && fileLabel.file() == file
+            && fileLabel.toolTip() == file->nativeDisplayPath()
+            && !indicator.text().contains(name) && !format.text().contains(name)
+            && indicator.toolTip().contains(name) && format.toolTip().contains(name)
+            && tab->currentRowFile() == file && indicator.file() == file;
+    };
     tab->view()->goToRow(rowA);
-    CHECK(indicator.text() == nameA + QStringLiteral("UTF-8 (auto)") && indicator.file()
-              && indicator.file()->filePath == a,
-          QStringLiteral("строка файла A: ") + indicator.text());
+    CHECK(indicator.text() == QStringLiteral("UTF-8 (auto)") && indicator.file()
+              && indicator.file()->filePath == a && namedOnce(nameA, indicator.file()),
+          QStringLiteral("строка файла A: «%1» | «%2» | «%3»").arg(fileLabel.text(), format.text(), indicator.text()));
     tab->view()->goToRow(rowB);
-    CHECK(indicator.text() == nameB + QStringLiteral("Windows-1251 (auto)") && indicator.file()
-              && indicator.file()->filePath == b,
-          QStringLiteral("строка файла B: ") + indicator.text());
+    CHECK(indicator.text() == QStringLiteral("Windows-1251 (auto)") && indicator.file()
+              && indicator.file()->filePath == b && namedOnce(nameB, indicator.file()),
+          QStringLiteral("строка файла B: «%1» | «%2» | «%3»").arg(fileLabel.text(), format.text(), indicator.text()));
     // Выбор в меню — для файла текущей строки, второй не трогается.
     if (QAction* koi = menuAction(indicator, QStringLiteral("encodingAction_KOI8-R")))
         koi->trigger();
@@ -305,7 +320,32 @@ static void checkMergedTab(const QDir& dir, const QString& name, const QString& 
               && tab->fileEncoding(fileA).source == FileEncoding::Source::Auto,
           QStringLiteral("выбор — только для файла текущей строки"));
     tab->view()->goToRow(rowOfFile(model, a, 40));
-    CHECK(indicator.text() == nameA + QStringLiteral("UTF-8 (auto)"), indicator.text());
+    CHECK(indicator.text() == QStringLiteral("UTF-8 (auto)") && fileLabel.text() == nameA, indicator.text());
+
+    // Одно-файловая вкладка: подписи нет, индикаторы — прежние.
+    auto single = openTab(schema, { a });
+    fileLabel.setTab(single.get());
+    indicator.setTab(single.get());
+    CHECK(fileLabel.isHidden() && !fileLabel.file() && indicator.text() == QStringLiteral("UTF-8 (auto)"),
+          QStringLiteral("одно-файловая вкладка: подписи файла нет — «%1»").arg(indicator.text()));
+
+    // Длинное имя сокращается посередине, полное — в подсказке.
+    const QString longName = name + QStringLiteral("-a-very-long-service-name-of-the-cluster-eu-west-1-merged-c.log");
+    const QString c = writeFile(dir, longName, denseText(30).toUtf8());
+    auto wide = openTab(schema, { a, c });
+    fileLabel.setTab(wide.get());
+    wide->view()->goToRow(rowOfFile(*wide->model(), c, 10));
+    const QFontMetrics fm(fileLabel.font());
+    CHECK(!fileLabel.isHidden() && fileLabel.fullName() == longName && fileLabel.text() != longName
+              && fileLabel.text().contains(QChar(0x2026))
+              && fileLabel.text().startsWith(longName.left(3)) && fileLabel.text().endsWith(longName.right(3))
+              && fm.horizontalAdvance(fileLabel.text()) <= fm.averageCharWidth() * CurrentFileLabel::kMaxChars
+              && fileLabel.toolTip().contains(longName),
+          QStringLiteral("длинное имя: «%1» (%2 px, предел %3 px), подсказка «%4»")
+              .arg(fileLabel.text()).arg(fm.horizontalAdvance(fileLabel.text()))
+              .arg(fm.averageCharWidth() * CurrentFileLabel::kMaxChars).arg(fileLabel.toolTip()));
+    fileLabel.setTab(nullptr);
+    CHECK(fileLabel.isHidden(), QStringLiteral("без вкладки — подписи нет"));
 }
 
 // --encoding с самого начала, затем «авто»; уже открытый файл; растущий файл.

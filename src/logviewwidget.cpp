@@ -454,6 +454,19 @@ void LogViewWidget::setFileSchema(const LogFilePtr& logFile, const FieldSettings
     setFieldSettings(fieldSettings(), files);
 }
 
+LogFilePtr LogViewWidget::currentRowFile() const
+{
+    if (m_loadedFiles.isEmpty())
+        return nullptr;
+    const QModelIndex current = m_view ? m_view->currentIndex() : QModelIndex();
+    if (current.isValid()) {
+        const LogFilePtr file = m_model->keyAt(current.row()).file;
+        if (file && m_loadedFiles.contains(file))
+            return file;
+    }
+    return m_loadedFiles.first();
+}
+
 LogFilePtr LogViewWidget::fileForSourceKey(const QString& sourceKey) const
 {
     for (const LogFilePtr& f : m_loadedFiles)

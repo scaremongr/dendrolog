@@ -111,25 +111,15 @@ void LineFormatIndicator::setTab(LogViewWidget* tab)
 void LineFormatIndicator::refresh()
 {
     LogViewWidget* tab = m_tab;
-    LogFilePtr file;
-    if (tab) {
-        const QModelIndex current = tab->view()->currentIndex();
-        const QList<LogFilePtr> files = tab->loadedFiles();
-        if (current.isValid())
-            file = tab->model()->keyAt(current.row()).file;
-        if ((!file || !files.contains(file)) && !files.isEmpty())
-            file = files.first();
-        else if (!files.contains(file))
-            file.reset();
-    }
+    const LogFilePtr file = tab ? tab->currentRowFile() : nullptr;
     m_file = file;
     if (!file) {
         hide();
         return;
     }
     const LineFormat format = tab->lineFormat(file);
-    const QString text = label(format);
-    const QString shown = tab->fileCount() > 1 ? file->shortName() + QStringLiteral(": ") + text : text;
+    // Имя файла слитой вкладки — подпись CurrentFileLabel перед индикаторами (U-61).
+    const QString shown = label(format);
     if (this->text() != shown)
         setText(shown);
 

@@ -25,6 +25,13 @@ All notable changes to DendroLog are documented here. The format follows
   the arrows without `Shift` drop the selection as before. Works on huge
   (indexed) tabs too: only the two ends are read.
 
+- **Level buttons: "only this" and "this and more severe"** (U-60).
+  `Ctrl`+click a level button of the toolbar to show only that level
+  (`Ctrl`+click it again for every level); `Shift`+click shows that level and
+  all more severe ones (Warn → Warn, Error, Fatal). One gesture filters the
+  tab once. A plain click toggles as before; the Filters menu items and
+  `Alt+1…Alt+6` stay toggles. The button tooltip names the gestures.
+
 - **What changed between two intervals** (F-24). With a time filter set (drag
   over the timeline, double-click a bar), the Patterns panel has **Compare
   with Previous Interval**: it compares the message patterns of the interval
@@ -124,6 +131,21 @@ All notable changes to DendroLog are documented here. The format follows
   format and adding a file to the tab do not. The auto-reload icon stays.
 
 ### Changed
+
+- **The status bar names the file once** (U-61). In a tab of several files the
+  line format and encoding indicators no longer both start with the name of
+  the current line's file (*worker-eu-2.log: Plain text (auto)* next to
+  *worker-eu-2.log: UTF-8 (auto)*): the name is one label before them,
+  shortened in the middle when long, with the full path in its tooltip. The
+  indicators read as on a one-file tab; their tooltips still name the file.
+
+- **File labels without the common extension** (U-59). In a tab of several
+  files the label column no longer repeats an extension all the files share
+  (`.log`, `.log.gz`, `.txt`): `api-gateway-us-1.log` and `worker-eu-2.log`
+  are labelled `api-gateway-us-1` and `worker-eu-2`, so a name four
+  characters longer than the column no longer loses its middle. The default
+  column width follows the labels. Different extensions and rotation tails
+  (`.log.1`) stay; the legend, the file list and the tooltips keep full names.
 
 - **Hiding a message pattern hides its stack traces too** (F-25). **Hide This
   Pattern** and **Show Only This Pattern** of the Patterns panel and **Lines

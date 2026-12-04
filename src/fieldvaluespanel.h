@@ -11,6 +11,8 @@
 
 class LogModel;
 class QLabel;
+class QPalette;
+class QColor;
 class QLineEdit;
 class QMenu;
 class QShowEvent;
@@ -92,6 +94,13 @@ public:
     void requestAction(int row, Action action);
     /// Подпись «N values · M entries».
     QString statusText() const;
+    /// Высота по содержимому: заголовок, подпись, поиск и строки таблицы
+    /// (сколько есть) с одной строкой запаса. Окно делит док по ней.
+    int preferredHeight() const;
+    /// Цвет полоски доли: Highlight палитры, контраст к Base не меньше
+    /// kShareContrast (иначе — ближе к тексту).
+    static QColor shareBarColor(const QPalette& palette);
+    static constexpr double kShareContrast = 3.0;
 
 signals:
     /// Правило Text Filters по полю field: регекс ровно этого значения.
@@ -103,6 +112,8 @@ signals:
     void closeRequested();
     /// Расчёт закончен (итог применён) — тест ждёт по нему.
     void collected();
+    /// Изменилась высота по содержимому (preferredHeight).
+    void contentHeightChanged();
 
 protected:
     void showEvent(QShowEvent* event) override;

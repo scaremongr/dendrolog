@@ -30,6 +30,7 @@
 #include "bookmarkstore.h"
 #include "compactstyle.h"
 #include "directoryscanner.h"
+#include "currentfilelabel.h"
 #include "encodingindicator.h"
 #include "entrydetailspanel.h"
 #include "filelegend.h"
@@ -84,6 +85,9 @@
 #include "colorschemecontroller.h"
 
 #include <QApplication>
+#include <QTreeView>
+#include <QScrollArea>
+#include <QSplitter>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QLabel>
@@ -1017,6 +1021,77 @@ QStringList checkLevelButtons(MainWindow& win, const QString& what)
     return labels;
 }
 
+// Жесты кнопок уровней (U-60): Ctrl+щелчок по кнопке тулбара — только этот
+// уровень (повторный — все), Shift+щелчок — этот и серьёзнее; на жест — одна
+// правка фильтра вкладки; строки против перебора; чип Levels тулбара Filters.
+// Вкладка — без фильтра уровней до и после.
+FilterChipStrip* filterChips(MainWindow& win);
+
+void checkLevelGestures(MainWindow& win, LogViewWidget* tab)
+{
+    auto* bar = win.findChild<QToolBar*>(QStringLiteral("levelToolBar"));
+    LogModel* model = tab->model();
+    const auto button = [&](const char* name) {
+        auto* action = win.findChild<QAction*>(QLatin1String(name));
+        return bar && action ? qobject_cast<QToolButton*>(bar->widgetForAction(action)) : nullptr;
+    };
+    QToolButton* warn = button("actionWarn");
+    QToolButton* error = button("actionError");
+    check(warn && error && model->logLevelFilter().isEmpty(), QStringLiteral("level gestures: buttons, no level filter"));
+    if (!warn || !error)
+        return;
+    check(warn->toolTip().contains(QStringLiteral("Ctrl+click")) && warn->toolTip().contains(QStringLiteral("Shift+click"))
+              && warn->toolTip().contains(LevelButtons::toolTipNote(QStringLiteral("Warn"), model->levelCounts()[int(LogLevel::Warn)])),
+          QStringLiteral("level gestures: the tooltip names the gestures and keeps the count: ") + warn->toolTip());
+    // Уровни всех строк — без фильтра.
+    QVector<LogLevel> all;
+    for (int r = 0; r < model->rowCount(); ++r)
+        all << model->entryAt(r)->level();
+    int edits = 0;
+    const QMetaObject::Connection counter =
+        QObject::connect(model, &LogModel::filterSettingsChanged, [&]() { ++edits; });
+    const auto click = [&](QToolButton* b, Qt::KeyboardModifiers mods, const QSet<LogLevel>& expected,
+                           const QString& what) {
+        edits = 0;
+        QTest::mouseClick(b, Qt::LeftButton, mods);
+        const bool settled = testdocs::settle(*model);
+        const QSet<LogLevel> got = model->logLevelFilter();
+        int want = 0;
+        for (LogLevel l : all)
+            want += expected.isEmpty() || expected.contains(l) ? 1 : 0;
+        bool rowsOk = model->rowCount() == want;
+        for (int r = 0; rowsOk && r < model->rowCount(); ++r)
+            rowsOk = expected.isEmpty() || expected.contains(model->entryAt(r)->level());
+        check(settled && got == expected && edits == 1 && rowsOk,
+              QStringLiteral("level gestures, %1: %2 levels (expected %3), %4 filter edit(s), %5 rows (brute force %6)")
+                  .arg(what).arg(got.size()).arg(expected.size()).arg(edits).arg(model->rowCount()).arg(want));
+        // Кнопки — по набору.
+        for (const auto& [name, level] : {std::pair{"actionFatal", LogLevel::Fatal}, {"actionError", LogLevel::Error},
+                                          {"actionWarn", LogLevel::Warn}, {"actionInfo", LogLevel::Info}}) {
+            auto* action = win.findChild<QAction*>(QLatin1String(name));
+            check(action && action->isChecked() == expected.contains(level),
+                  QStringLiteral("level gestures, %1: %2 checked = %3").arg(what, QLatin1String(name)).arg(action && action->isChecked()));
+        }
+        FilterChipStrip* strip = filterChips(win);
+        if (strip) {
+            waitFor([&]() { return !strip->summary().filtering; }, 5000);
+            const FilterSummary::Chip chip = strip->summary().chip(FilterSummary::Kind::Levels);
+            check(chip.active == !expected.isEmpty()
+                      && (expected.isEmpty() || chip.value == QString::number(expected.size())),
+                  QStringLiteral("level gestures, %1: Levels chip \"%2\"").arg(what, chip.value));
+        }
+    };
+    click(error, Qt::ControlModifier, {LogLevel::Error}, QStringLiteral("Ctrl+click Error — only Error"));
+    click(warn, Qt::ControlModifier, {LogLevel::Warn}, QStringLiteral("Ctrl+click Warn — only Warn"));
+    click(warn, Qt::ControlModifier, {}, QStringLiteral("Ctrl+click Warn again — all"));
+    click(warn, Qt::ShiftModifier, {LogLevel::Warn, LogLevel::Error, LogLevel::Fatal},
+          QStringLiteral("Shift+click Warn — Warn and above"));
+    click(error, Qt::NoModifier, {LogLevel::Warn, LogLevel::Fatal}, QStringLiteral("a plain click toggles"));
+    click(error, Qt::ControlModifier, {LogLevel::Error}, QStringLiteral("Ctrl+click from several"));
+    click(error, Qt::ControlModifier, {}, QStringLiteral("back to all"));
+    QObject::disconnect(counter);
+}
+
 // Сводка выделения в строке статуса (U-51): выделение текста через
 // несколько строк — «N lines selected · длительность» против перебора; одна
 // строка — подписи нет; фильтр, смена вкладки.
@@ -1133,6 +1208,7 @@ void scenarioTabSwitch(MainWindow& win, const Fixtures& fx)
     tabs(win)->setCurrentIndex(ia);
     check(testdocs::settle(*a->model()) && testdocs::settle(*b->model()), QStringLiteral("alpha and beta settle"));
     const QStringList alphaLevels = checkLevelButtons(win, QStringLiteral("alpha"));
+    checkLevelGestures(win, a);
     a->view()->setFocus();
     pressCommand(win, QStringLiteral("levelError"));
     check(testdocs::settle(*a->model()), QStringLiteral("level filter on alpha settles"));
@@ -2307,9 +2383,44 @@ void scenarioFileMemory(MainWindow& win, const Fixtures& fx)
 }
 
 // Объединение вкладок: контекстное меню заголовка и перетаскивание.
+// Строка статуса слитой вкладки (U-61): имя файла текущей строки — одной
+// подписью перед индикаторами, индикаторы без имени, подсказки называют файл.
+void checkStatusFileName(MainWindow& win, LogViewWidget* tab)
+{
+    auto* label = win.findChild<CurrentFileLabel*>(QStringLiteral("currentFileLabel"));
+    auto* encoding = win.findChild<EncodingIndicator*>(QStringLiteral("encodingIndicator"));
+    auto* format = win.findChild<LineFormatIndicator*>(QStringLiteral("lineFormatIndicator"));
+    check(label && encoding && format, QStringLiteral("status bar: file name label and indicators"));
+    if (!label || !encoding || !format || !tab)
+        return;
+    for (const LogFilePtr& file : tab->loadedFiles()) {
+        int row = -1;
+        for (int r = 0; r < tab->model()->rowCount() && row < 0; ++r)
+            if (tab->model()->keyAt(r).file == file)
+                row = r;
+        if (row < 0)
+            continue;
+        tab->view()->goToRow(row);
+        QCoreApplication::processEvents();
+        const QString name = file->shortName();
+        win.statusBar()->layout()->activate();
+        check(label->isVisible() && label->text() == name && label->toolTip() == file->nativeDisplayPath()
+                  && !encoding->text().contains(name) && !format->text().contains(name)
+                  && encoding->toolTip().contains(name) && format->toolTip().contains(name)
+                  && label->geometry().right() < format->geometry().left(),
+              QStringLiteral("status bar, line of %1: «%2» | «%3» | «%4»")
+                  .arg(name, label->text(), format->text(), encoding->text()));
+    }
+}
+
 void scenarioMerge(MainWindow& win, const Fixtures& fx)
 {
     section(QStringLiteral("merge tabs"));
+    {
+        tabs(win)->setCurrentIndex(tabIndexForFile(win, fx.b));
+        auto* label = win.findChild<CurrentFileLabel*>(QStringLiteral("currentFileLabel"));
+        check(label && label->isHidden(), QStringLiteral("status bar: no file name label on a one-file tab"));
+    }
     // Перетаскивание вкладки на вкладку (LogTabBar → mergeTabsRequested):
     // сигнал вместо мыши — жест таббара проверяется не здесь.
     const int from = tabIndexForFile(win, fx.c);
@@ -2341,6 +2452,7 @@ void scenarioMerge(MainWindow& win, const Fixtures& fx)
           QStringLiteral("tab context menu merges all tabs"));
     check(waitAllLoaded(win), QStringLiteral("merged tab loads"));
     check(currentTab(win)->fileCount() == 3, QStringLiteral("merged tab has three files"));
+    checkStatusFileName(win, currentTab(win));
 
     // Ctrl+Shift+T возвращает слитую вкладку целиком.
     pressCommand(win, QStringLiteral("closeTab"));
@@ -6950,6 +7062,26 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
                             ++perValue[v];
                     }
                 }
+                // Высота секции — по содержимому, не больше половины дока;
+                // остальное — списку полей (пустоты под таблицей нет).
+                auto* splitter = fieldsDock->findChild<QSplitter*>(QStringLiteral("logFieldsSplitter"));
+                auto* valuesView = values ? values->findChild<QTreeView*>(QStringLiteral("fieldValuesView")) : nullptr;
+                auto* fieldsScroll = splitter ? qobject_cast<QScrollArea*>(splitter->widget(0)) : nullptr;
+                if (splitter && valuesView && fieldsScroll && values) {
+                    const int rowHeight = qMax(1, valuesView->sizeHintForRow(0));
+                    const auto fits = [&]() {
+                        return valuesView->viewport()->height() <= (values->rowCount() + 2) * rowHeight
+                               && values->height() <= splitter->height() / 2 + 2
+                               && (fieldsScroll->verticalScrollBar()->maximum() == 0
+                                   || values->height() >= splitter->height() / 2 - 2);
+                    };
+                    check(waitFor(fits, 10000),
+                          QStringLiteral("values: the section is as tall as its %1 rows (table %2 px, row %3 px, "
+                                         "section %4 of %5 px), the fields list keeps the rest (scroll %6)")
+                              .arg(values->rowCount()).arg(valuesView->viewport()->height()).arg(rowHeight)
+                              .arg(values->height()).arg(splitter->height())
+                              .arg(fieldsScroll->verticalScrollBar()->maximum()));
+                }
                 if (values && values->hasResult() && values->rowCount() > 0) {
                     const QString top = values->valueAt(0);
                     check(values->result().records == records && values->countAt(0) == perValue.value(top)
@@ -7064,6 +7196,31 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
           QStringLiteral("JSON file: \"JSON Lines · keys\" instead of the schema list (%1)")
               .arg(keysTitle ? keysTitle->text() : QString()));
     LogViewWidget* jsonTab = tabAt(win, tabIndexForFile(win, jsonl));
+    // Секция Values (F-20) у ключа JSON: 40 разных req — секция упирается в
+    // половину дока и прокручивается внутри.
+    {
+        auto* list = fieldsDock ? fieldsDock->findChild<LogFieldsList*>(QStringLiteral("logFieldsList")) : nullptr;
+        auto* values = fieldsDock ? fieldsDock->findChild<FieldValuesPanel*>(QStringLiteral("fieldValuesPanel")) : nullptr;
+        auto* splitter = fieldsDock ? fieldsDock->findChild<QSplitter*>(QStringLiteral("logFieldsSplitter")) : nullptr;
+        const int reqColumn = list ? int(list->fields().indexOf(QStringLiteral("req"))) : -1;
+        check(list && values && splitter && reqColumn >= 0,
+              QStringLiteral("values: the key req is a field of the list (%1)").arg(list ? list->fields().join(',') : QString()));
+        if (list && values && splitter && reqColumn >= 0) {
+            std::unique_ptr<QMenu> menu(list->createMenu(reqColumn));
+            if (auto* open = menu->findChild<QAction*>(QStringLiteral("fieldValues")))
+                open->trigger();
+            check(waitFor([&]() { return values->field() == QStringLiteral("req") && values->hasResult()
+                                         && !values->isComputing() && values->result().values.size() == 40; }, 30000),
+                  QStringLiteral("values: the 40 values of the key req (%1)").arg(values->result().values.size()));
+            check(waitFor([&]() { return values->preferredHeight() > splitter->height() / 2
+                                         && values->height() <= splitter->height() / 2 + 2
+                                         && values->height() >= splitter->height() / 2 - 8; }, 10000),
+                  QStringLiteral("values: many values — the section takes half of the dock (%1 of %2 px, wants %3)")
+                      .arg(values->height()).arg(splitter->height()).arg(values->preferredHeight()));
+            if (auto* close = values->findChild<QToolButton*>(QStringLiteral("fieldValuesClose")))
+                close->click();
+        }
+    }
     QCheckBox* reqBox = keyBox(QStringLiteral("req"));
     QCheckBox* rareBox = keyBox(QStringLiteral("rare"));
     check(reqBox && reqBox->isChecked() && rareBox && !rareBox->isChecked(),

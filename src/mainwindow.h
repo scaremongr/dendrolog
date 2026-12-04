@@ -74,6 +74,8 @@ class QPoint;
 class WelcomeWidget;
 class SearchPanelWidget;
 
+namespace LevelButtons { enum class Gesture; }
+
 QT_BEGIN_NAMESPACE
 namespace Ui { class MainWindow; } // Forward declaration for the UI class
 QT_END_NAMESPACE
@@ -260,6 +262,7 @@ private:
     QToolButton* m_cancelExportButton = nullptr;
     QToolButton* m_cancelUnpackButton = nullptr; // F-2: распаковка активной вкладки
     bool m_unpackStatusShown = false;            // строка состояния показывает распаковку
+    class CurrentFileLabel* m_currentFileLabel = nullptr;   // имя файла текущей строки слитой вкладки (U-61)
     class EncodingIndicator* m_encodingIndicator = nullptr; // кодировка файла текущей строки
     class LineFormatIndicator* m_lineFormatIndicator = nullptr; // формат строк файла (F-17, шаг 7)
 
@@ -405,6 +408,8 @@ private:
     void updateLogFieldValues();
     void onFieldValueAction(const QString& field, const QString& value, int action);
     void showFieldValues(int column);
+    void fitFieldValuesSplit();
+    bool m_fieldValuesUserSized = false;
     // «Показать только / скрыть строки с текстом» одним правилом: общий путь
     // контекстного меню лога (вся строка) и списка полей (поле fieldName).
     // regex — text это регулярное выражение (шаблон сообщения дока Patterns):
@@ -546,6 +551,8 @@ private:
     void openFilterPanel(FilterSummary::Kind kind);
     void clearFilter(FilterSummary::Kind kind);
     void setFilterLogLvl(LogLevel level, bool add);
+    // Жест кнопки уровня с модификатором (U-60): один setLogLevelFilter.
+    void applyLevelGesture(LogLevel level, LevelButtons::Gesture gesture);
 
     // Factory: creates a LogViewWidget with current global settings pre-applied
     LogViewWidget* createLogViewWidget();

@@ -577,23 +577,34 @@ static void checkFileLabelsTable()
     section("FileLabels::build");
     const QChar e(0x2026);
     const struct { QStringList names; int max; QStringList expected; const char* what; } cases[] = {
-        {{"app.log", "db.log"}, 16, {"app.log", "db.log"}, "short names stay"},
+        // U-59: расширение, общее для всех файлов вкладки, ничего не различает —
+        // его нет ни у одной метки, и «…» на его месте нет.
+        {{"app.log", "db.log"}, 16, {"app", "db"}, "short names lose the common extension"},
         {{"app.log.1", "app.log.2"}, 16, {"app.log.1", "app.log.2"}, "rotated names fit"},
         {{"payment-service-prod-eu-1.log", "payment-service-prod-us-1.log"}, 12,
          {QString(e) + "eu" + e, QString(e) + "us" + e}, "common prefix and suffix"},
         {{"payment-service-prod-eu-1.log", "payment-service-prod-us-1.log", "auth.log"}, 12,
-         {"payment…1.log", "payment…1.log~2", "auth.log"}, "nothing common: middle elided, repeats tagged"},
-        {{"server.log", "server.log"}, 16, {"server.log", "server.log~2"}, "same names from different folders"},
+         {QString::fromUtf8("paymen…-eu-1"), QString::fromUtf8("paymen…-us-1"), "auth"},
+         "nothing common but the extension: middle elided"},
+        {{"server.log", "server.log"}, 16, {"server", "server~2"}, "same names from different folders"},
         {{"журнал-сервера-основной.log", "журнал-сервера-резервный.log"}, 12,
-         {QString(e) + "основной" + e, QString(e) + "резервный" + e}, "cyrillic"},
+         {QString(e) + "основной", QString(e) + "резервный"}, "cyrillic"},
         {{"a-very-long-single-file-name.log"}, 16, {"a-very-l…ame.log"}, "one file: elided to the limit"},
         {{"x-aaaaaaaaaaaaaaaaaaaa-1.log", "x-bbbbbbbbbbbbbbbbbbbb-1.log"}, 10,
          {QString(e) + "aaaa…aaa" + e, QString(e) + "bbbb…bbb" + e}, "limit below the distinct part"},
         {{"app.log", "app.log.1", "app.log.2", "very-long-name-of-a-log.log"}, 8,
-         {"app.log", "app.log.1", "app.log.2", "very…log"}, "a name that is a prefix of another"},
-        {{"svc-db.log", "svc-prod-eu.log", "svc-prod-us.log"}, 12,
-         {"svc-db.log", QString(e) + "prod-eu" + e, QString(e) + "prod-us" + e},
+         {"app.log", "app.…g.1", "app.…g.2", "very…log"}, "a name that is a prefix of another"},
+        {{"svc-db.log", "svc-prod-eu.log", "svc-prod-us.log"}, 8,
+         {"svc-db", QString(e) + "prod-eu", QString(e) + "prod-us"},
          "a name that fits stays whole next to shortened ones"},
+        {{"api-gateway-us-1.log", "worker-eu-2.log", "billing-eu-1.log"}, 16,
+         {"api-gateway-us-1", "worker-eu-2", "billing-eu-1"}, "U-59: the extension makes room for the name"},
+        {{"api.log.gz", "worker.log.gz"}, 16, {"api", "worker"}, "a compound extension"},
+        {{"a.LOG", "b.LOG"}, 16, {"a", "b"}, "any letters after the dot"},
+        {{"api.log", "worker.txt"}, 16, {"api.log", "worker.txt"}, "different extensions stay"},
+        {{"api.log", "worker.log.gz"}, 16, {"api.log", "worker.log.gz"}, "the extension is the whole common tail"},
+        {{".log", "app.log"}, 16, {".log", "app"}, "a name that is only the extension stays"},
+        {{"app.log", "app-log"}, 16, {"app.log", "app-log"}, "no dot — no extension"},
     };
     for (const auto& c : cases) {
         const QStringList got = FileLabels::build(c.names, c.max);
@@ -602,17 +613,24 @@ static void checkFileLabelsTable()
             CHECK(l.size() <= c.max, QStringLiteral("%1: '%2' fits %3").arg(QLatin1String(c.what), l).arg(c.max));
         CHECK(QSet<QString>(got.begin(), got.end()).size() == got.size(),
               QStringLiteral("%1: labels differ: %2").arg(QLatin1String(c.what), got.join(QLatin1String(" | "))));
-        // Имя, которое помещается, не сокращается (повторы имён — отдельный случай).
-        if (c.what != std::string_view("same names from different folders"))
-            for (int i = 0; i < c.names.size(); ++i)
-                if (c.names[i].size() <= c.max)
-                    CHECK(got.value(i) == c.names[i], QStringLiteral("%1: '%2' fits and stays whole (got '%3')")
-                                                          .arg(QLatin1String(c.what), c.names[i], got.value(i)));
-        if (c.what != std::string_view("nothing common: middle elided, repeats tagged")
-            && c.what != std::string_view("a name that is a prefix of another"))
-            CHECK(got == c.expected, QStringLiteral("%1: %2 (expected %3)")
-                                         .arg(QLatin1String(c.what), got.join(QLatin1String(" | ")),
-                                              c.expected.join(QLatin1String(" | "))));
+        CHECK(got == c.expected, QStringLiteral("%1: %2 (expected %3)")
+                                     .arg(QLatin1String(c.what), got.join(QLatin1String(" | ")),
+                                          c.expected.join(QLatin1String(" | "))));
+    }
+    // U-59, картинка приёмки: 50 файлов «<сервис>-<среда>.log» — ни у одной
+    // метки нет «.log» и «…» на его месте, имя до 16 знаков — целиком.
+    {
+        const QStringList services = {"api-gateway", "worker", "billing", "auth", "search"};
+        const QStringList envs = {"us-1", "us-2", "eu-1", "eu-2", "ap-1", "ap-2", "sa-1", "sa-2", "af-1", "me-1"};
+        QStringList names;
+        for (const QString& s : services)
+            for (const QString& env : envs)
+                names << s + QLatin1Char('-') + env + QStringLiteral(".log");
+        const QStringList got = FileLabels::build(names, FileLabels::kDefaultMaxChars);
+        bool ok = got.size() == names.size();
+        for (int i = 0; ok && i < names.size(); ++i)
+            ok = got[i] == names[i].chopped(4);
+        CHECK(ok, QStringLiteral("50 files: labels are the names without .log: %1").arg(got.mid(0, 4).join(QLatin1String(" | "))));
     }
     // Случайные наборы: метки попарно разные и в пределе.
     QRandomGenerator rng(2311);
@@ -634,6 +652,27 @@ static void checkFileLabelsTable()
         for (const QString& l : got)
             ok = ok && l.size() <= max && !l.isEmpty();
         CHECK(ok, QStringLiteral("random set %1 (max %2): %3 -> %4").arg(round).arg(max)
+                      .arg(names.join(QLatin1String(" | ")), got.join(QLatin1String(" | "))));
+        if (!ok)
+            break;
+    }
+    // Случайные наборы с общим «.log»: метки без него, попарно разные.
+    for (int round = 0; round < 300; ++round) {
+        QStringList names;
+        const int n = 2 + int(rng.bounded(8));
+        for (int i = 0; i < n; ++i) {
+            QString name = parts[rng.bounded(parts.size() - 4)];
+            const int k = int(rng.bounded(5));
+            for (int j = 0; j < k; ++j)
+                name += seps[rng.bounded(seps.size() - 2)] + parts[rng.bounded(parts.size() - 4)];
+            names << name + QStringLiteral(".log");
+        }
+        const int max = 3 + int(rng.bounded(16));
+        const QStringList got = FileLabels::build(names, max);
+        bool ok = got.size() == names.size() && QSet<QString>(got.begin(), got.end()).size() == got.size();
+        for (const QString& l : got)
+            ok = ok && l.size() <= max && !l.isEmpty() && !l.endsWith(QStringLiteral(".log"));
+        CHECK(ok, QStringLiteral("random set with .log %1 (max %2): %3 -> %4").arg(round).arg(max)
                       .arg(names.join(QLatin1String(" | ")), got.join(QLatin1String(" | "))));
         if (!ok)
             break;
@@ -1071,7 +1110,8 @@ static void checkMergedTab(const QDir& dir, bool indexed, int fontSize = 0)
         tab.resize(qMax(tabWidth, int(2 * (nameA.size() + 6) * charW) + 200), tab.height());
         view.setFileColumnChars(int(nameA.size()) + 2);
         testdocs::waitFor([&] { return !view.hasPendingLayout(); }, 5000);
-        CHECK(view.fileColumnWidth() > autoWidth && view.fileLabelLines(rowA) == QStringList{nameA},
+        // U-59: общее расширение «.log» метка не повторяет и тогда.
+        CHECK(view.fileColumnWidth() > autoWidth && view.fileLabelLines(rowA) == QStringList{nameA.chopped(4)},
               QStringLiteral("%1: a name that fits the column is written whole: '%2'").arg(label, view.fileLabelLines(rowA).join('|')));
         // Протяжка границы влево и вправо.
         const QRect handle = view.fileColumnHandleRect();

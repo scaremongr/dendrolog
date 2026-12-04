@@ -267,6 +267,46 @@ static void checkLineIndex()
 }
 
 // Вид кнопки: подпись с числом, приглушение и ширина.
+// Жесты кнопок уровней (U-60): «набор, уровень, жест → набор». Пустой набор —
+// «показаны все уровни».
+static void checkGestures()
+{
+    using G = LevelButtons::Gesture;
+    using L = LogLevel;
+    const struct { QSet<L> shown; L level; G gesture; QSet<L> expected; const char* what; } cases[] = {
+        {{}, L::Error, G::Toggle, {L::Error}, "toggle on from all"},
+        {{L::Error}, L::Error, G::Toggle, {}, "toggle off the only one — all"},
+        {{L::Error, L::Warn}, L::Warn, G::Toggle, {L::Error}, "toggle off one of two"},
+        {{L::Error}, L::Info, G::Toggle, {L::Error, L::Info}, "toggle adds"},
+        {{}, L::Error, G::Only, {L::Error}, "only from all"},
+        {{L::Info, L::Warn, L::Error}, L::Warn, G::Only, {L::Warn}, "only from several"},
+        {{L::Info}, L::Warn, G::Only, {L::Warn}, "only replaces another single level"},
+        {{L::Warn}, L::Warn, G::Only, {}, "only again on the only one — all"},
+        {{}, L::Warn, G::AndAbove, {L::Warn, L::Error, L::Fatal}, "Warn and above"},
+        {{L::Debug}, L::Error, G::AndAbove, {L::Error, L::Fatal}, "Error and above replaces"},
+        {{}, L::Fatal, G::AndAbove, {L::Fatal}, "Fatal and above — Fatal"},
+        {{}, L::Trace, G::AndAbove, {L::Trace, L::Debug, L::Info, L::Warn, L::Error, L::Fatal}, "Trace and above"},
+        {{L::Warn, L::Error, L::Fatal}, L::Warn, G::AndAbove, {L::Warn, L::Error, L::Fatal}, "and above again — the same"},
+    };
+    for (const auto& c : cases) {
+        const QSet<L> got = LevelButtons::applyGesture(c.shown, c.level, c.gesture);
+        QStringList g, e;
+        for (L l : got) g << QString::number(int(l));
+        for (L l : c.expected) e << QString::number(int(l));
+        g.sort(); e.sort();
+        CHECK(got == c.expected, QStringLiteral("gesture, %1: {%2} (expected {%3})")
+                                     .arg(QLatin1String(c.what), g.join(QLatin1Char(',')), e.join(QLatin1Char(','))));
+    }
+    CHECK(LevelButtons::gestureFor(Qt::NoModifier) == G::Toggle
+              && LevelButtons::gestureFor(Qt::ControlModifier) == G::Only
+              && LevelButtons::gestureFor(Qt::ShiftModifier) == G::AndAbove
+              && LevelButtons::gestureFor(Qt::AltModifier) == G::Toggle,
+          "gesture: modifiers — none / Ctrl / Shift");
+    CHECK(LevelButtons::gestureHint().contains(QStringLiteral("Ctrl+click"))
+              && LevelButtons::gestureHint().contains(QStringLiteral("Shift+click")),
+          "gesture: the hint names both gestures — " + LevelButtons::gestureHint());
+}
+
 static void checkButton()
 {
     QToolBar bar;
@@ -438,6 +478,7 @@ int main(int argc, char** argv)
     const QDir dir(tmp.path());
 
     checkLineIndex();
+    checkGestures();
     checkButton();
     checkDenseRow();
     checkTab(dir, /*indexed=*/false);

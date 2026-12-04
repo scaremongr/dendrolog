@@ -31,6 +31,7 @@
 #include "cardframe.h"
 #include "apptheme.h"
 #include "levelbuttons.h"
+#include "currentfilelabel.h"
 #include "updatechecker.h"
 #include "stdinspooler.h"
 #include "commandspooler.h"
@@ -134,6 +135,9 @@ static const char* const kBaseToolTipProperty = "dendroBaseToolTip";
 
 // Приписка к подсказке после сочетания (U-48: точное число записей уровня).
 static const char* const kToolTipNoteProperty = "dendroToolTipNote";
+
+// Уровень кнопки тулбара Log Levels (U-60: её фильтр событий ловит жесты).
+static const char* const kLevelButtonProperty = "dendroLevelButton";
 
 // Подсказка действия: базовая, текущее сочетание в конце первой строки,
 // приписка отдельным абзацем.
@@ -370,14 +374,23 @@ MainWindow::MainWindow(QWidget *parent)
     setBaseToolTip(ui->actionSearchNext, tr("Find next"));
     {
         const QString levelTip = tr("Show only %1 lines. Several levels can be combined;\n"
-                                    "with none selected, every level is shown.");
+                                    "with none selected, every level is shown.\n")
+                               + LevelButtons::gestureHint();
         const QList<QPair<QAction*, QString>> levels {
             { ui->actionFatal, QStringLiteral("Fatal") }, { ui->actionError, QStringLiteral("Error") },
             { ui->actionWarn,  QStringLiteral("Warn")  }, { ui->actionInfo,  QStringLiteral("Info")  },
             { ui->actionDebug, QStringLiteral("Debug") }, { ui->actionTrace, QStringLiteral("Trace") },
         };
-        for (const auto& [action, name] : levels)
+        for (const auto& [action, name] : levels) {
             setBaseToolTip(action, levelTip.arg(name));
+            // Ctrl+щелчок и Shift+щелчок по кнопке тулбара (U-60) — жесты;
+            // QAction::triggered модификаторов не несёт, поэтому — фильтр
+            // событий кнопки. Пункт меню Filters и сочетание — переключатель.
+            if (auto* button = qobject_cast<QToolButton*>(ui->levelToolBar->widgetForAction(action))) {
+                button->setProperty(kLevelButtonProperty, int(StrToLevel(name)));
+                button->installEventFilter(this);
+            }
+        }
     }
 
     // Reload — разовое дочитывание; авто-обновление — отдельный тогл рядом.
@@ -1255,6 +1268,14 @@ MainWindow::~MainWindow()
         disconnect(m_searchController, nullptr, this, nullptr);
     if (ui->tabWidget)
         disconnect(ui->tabWidget, nullptr, this, nullptr);
+    // Секция Values (F-20): её модель уходит вместе с вкладками, и секция
+    // сообщает новую высоту (contentHeightChanged) уже разбираемому окну.
+    if (m_fieldValues)
+        disconnect(m_fieldValues, nullptr, this, nullptr);
+    if (m_fieldsSplitter) {
+        disconnect(m_fieldsSplitter, nullptr, this, nullptr);
+        m_fieldsSplitter->removeEventFilter(this);
+    }
     delete ui;
 }
 
@@ -1886,7 +1907,14 @@ void MainWindow::setupFieldVisibilityDock()
     m_fieldsSplitter->addWidget(m_fieldValues);
     m_fieldValues->hide();
     rootLayout->addWidget(m_fieldsSplitter, 1);
-    connect(m_fieldValues, &FieldValuesPanel::closeRequested, this, [this]() { m_fieldValues->hide(); });
+    connect(m_fieldValues, &FieldValuesPanel::closeRequested, this, [this]() {
+        m_fieldValues->hide();
+        m_fieldValuesUserSized = false;
+    });
+    // Ручку подвинул пользователь — его делёж до закрытия секции.
+    connect(m_fieldsSplitter, &QSplitter::splitterMoved, this, [this]() { m_fieldValuesUserSized = true; });
+    connect(m_fieldValues, &FieldValuesPanel::contentHeightChanged, this, &MainWindow::fitFieldValuesSplit);
+    m_fieldsSplitter->installEventFilter(this);
     connect(m_fieldValues, &FieldValuesPanel::filterRequested, this,
             [this](const QString& field, const QString& regex, bool exclude) {
                 // Правило по полю с регексом ровно этого значения.
@@ -2135,18 +2163,27 @@ void MainWindow::showFieldValues(int column)
         return;
     m_fieldValues->setModel(m_activeLogView ? m_activeLogView->model() : nullptr);
     m_fieldValues->setField(column, name);
-    const bool wasHidden = m_fieldValues->isHidden();
     m_fieldValues->show();
-    if (wasHidden && m_fieldsSplitter) {
-        // Делёж — функция состояния, а не истории сплиттера: полям — сколько
-        // им нужно, но не больше двух пятых высоты; остальное — значениям.
-        const int total = m_fieldsSplitter->height();
-        const int fieldsNeed = m_fieldsSplitter->widget(0)->sizeHint().height();
-        const int fields = qBound(qMin(80, total / 2), fieldsNeed, qMax(80, total * 2 / 5));
-        m_fieldsSplitter->setSizes({fields, qMax(1, total - fields)});
-    }
+    fitFieldValuesSplit();
     ui->fieldVisibilityDockWidget->show();
     ui->fieldVisibilityDockWidget->raise();
+}
+
+// Делёж дока Log Fields между списком полей и секцией Values — функция
+// нынешнего состояния, а не истории сплиттера: секции — высота по её
+// содержимому, но не больше половины; остальное — списку полей (по нему
+// выбирают поле). Подвинутую пользователем ручку не трогаем до закрытия
+// секции.
+void MainWindow::fitFieldValuesSplit()
+{
+    if (!m_fieldValues || !m_fieldsSplitter || m_fieldValues->isHidden() || m_fieldValuesUserSized)
+        return;
+    const int total = m_fieldsSplitter->height() - m_fieldsSplitter->handleWidth();
+    if (total <= 0)
+        return;
+    const int half = total / 2;
+    const int values = qMin(half, qMax(m_fieldValues->preferredHeight(), m_fieldValues->minimumSizeHint().height()));
+    m_fieldsSplitter->setSizes({total - values, values});
 }
 
 void MainWindow::onFieldValueAction(const QString& field, const QString& value, int action)
@@ -2450,6 +2487,8 @@ void MainWindow::setupStatusBar()
     m_progressBar->setFixedWidth(200);
     m_progressBar->hide();
     ui->statusbar->addPermanentWidget(m_progressBar);
+    m_currentFileLabel = new CurrentFileLabel(this); // файл текущей строки слитой вкладки (U-61)
+    ui->statusbar->addPermanentWidget(m_currentFileLabel);
     m_lineFormatIndicator = new LineFormatIndicator(this); // формат строк (F-17, шаг 7)
     ui->statusbar->addPermanentWidget(m_lineFormatIndicator);
     m_encodingIndicator = new EncodingIndicator(this); // логика — во вкладке (F-1)
@@ -3303,6 +3342,7 @@ void MainWindow::onCurrentTabChanged(int index)
         updateLineInfoLabel(-1, 0);
     }
     updateTabCommands();
+    m_currentFileLabel->setTab(currentView);
     m_encodingIndicator->setTab(currentView);
     m_lineFormatIndicator->setTab(currentView);
     updateSelectionSummary();
@@ -3806,6 +3846,18 @@ void MainWindow::setFilterLogLvl(LogLevel level, bool add)
         view->model()->setLogLevelFilter(currentLogLvlFilter);
         updateLogLevelFilterButtons();
     }
+}
+
+void MainWindow::applyLevelGesture(LogLevel level, LevelButtons::Gesture gesture)
+{
+    LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+    if (!model)
+        return;
+    const QSet<LogLevel> levels = LevelButtons::applyGesture(model->logLevelFilter(), level, gesture);
+    if (levels != model->logLevelFilter())
+        model->setLogLevelFilter(levels);
+    // Кнопки — по модели, без своих toggled (иначе перефильтровка на каждую).
+    updateLogLevelFilterButtons();
 }
 
 void MainWindow::on_actionFatal_toggled(bool checked)
@@ -5233,6 +5285,23 @@ void MainWindow::changeEvent(QEvent* event)
 // ---------------------------------------------------------------------------
 bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 {
+    // Кнопка уровня: Ctrl+щелчок — только этот уровень, Shift+щелчок — этот
+    // и серьёзнее (U-60). Отпускание с модификатором забираем у кнопки (она
+    // не переключится) и применяем жест одним фильтром.
+    if (event->type() == QEvent::MouseButtonRelease) {
+        auto* button = qobject_cast<QToolButton*>(obj);
+        const QVariant level = button ? button->property(kLevelButtonProperty) : QVariant();
+        auto* me = static_cast<QMouseEvent*>(event);
+        if (level.isValid() && me->button() == Qt::LeftButton && button->isEnabled()
+            && button->rect().contains(me->position().toPoint())) {
+            const LevelButtons::Gesture gesture = LevelButtons::gestureFor(me->modifiers());
+            if (gesture != LevelButtons::Gesture::Toggle) {
+                button->setDown(false);
+                applyLevelGesture(LogLevel(level.toInt()), gesture);
+                return true;
+            }
+        }
+    }
     // Правый клик по Reload — прежний жест переключения авто-обновления
     // вкладки (рядом теперь есть и отдельный тогл). ContextMenu гасим, иначе
     // он всплыл бы в меню тулбара.
@@ -5240,5 +5309,8 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
         onToggleTabAutoReload();
         return true;
     }
+    // Док Log Fields сменил высоту — делёж с секцией Values заново (F-20).
+    if (obj == m_fieldsSplitter && event->type() == QEvent::Resize)
+        fitFieldValuesSplit();
     return QMainWindow::eventFilter(obj, event);
 }

@@ -19,7 +19,10 @@ class QMenu;
 // «Windows-1251 (auto)», «… (auto, provisional)», «UTF-8 (BOM)», «KOI8-R
 // (manual)»; пока в файле только ASCII — «ASCII (auto)». У слитой вкладки —
 // файла текущей строки (переход между строками разных файлов меняет
-// подпись), без текущей строки — первого файла вкладки.
+// подпись), без текущей строки — первого файла вкладки
+// (LogViewWidget::currentRowFile). Имени файла в подписи нет: у слитой
+// вкладки его один раз показывает CurrentFileLabel перед индикаторами
+// (U-61); подсказка файл называет.
 //
 // Щелчок — меню: UTF-8, Windows-1251, IBM866, KOI8-R, Windows-1252 →
 // LogViewWidget::setFileEncoding; «Detect automatically» →
