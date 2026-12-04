@@ -18,6 +18,10 @@
 //   • остаток длиннее предела — выпускается середина («abc…xyz»);
 //   • метки попарно различны: совпавшим (одинаковые имена из разных
 //     каталогов, обрезка) дописывается «~2», «~3», … по порядку.
+// Перед этим (U-59) у ВСЕХ имён убирается общее расширение (commonExtension):
+// оно ничего не различает, и без него имя чаще помещается целиком. «…» на
+// его месте не ставится. Имя, от которого ничего бы не осталось («.log»),
+// остаётся как есть; один файл — как есть.
 // Пример: payment-service-prod-eu-1.log и payment-service-prod-us-1.log при
 // пределе 12 — «…eu…» и «…us…»; рядом с ними auth.log остаётся auth.log.
 //
@@ -42,6 +46,14 @@ constexpr int kDefaultMaxChars = 16;
 inline constexpr QChar kEllipsis{0x2026};
 
 QStringList build(const QStringList& names, int maxChars = kDefaultMaxChars);
+// Общее расширение имён (U-59): самый длинный общий хвост из целых кусков
+// «.<буквы и цифры>», в каждом куске хотя бы одна буква («.log», «.log.gz»,
+// «.txt»; «.log.1» — нет: цифра ротации различает файлы). Меньше двух
+// имён — пусто.
+QString commonExtension(const QStringList& names);
+// Имена без общего расширения — то, что build сокращает дальше (по ним же
+// авто-ширина колонки меток).
+QStringList withoutCommonExtension(const QStringList& names);
 QStringList wrap(const QString& name, int charsPerLine, int maxLines);
 
 // Имя режима в ini ([View] fileLabels) и обратно; неизвестное — Name.

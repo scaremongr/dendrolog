@@ -86,6 +86,14 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Changed
 
+- **File labels without the common extension** (U-59). In a tab of several
+  files the label column no longer repeats an extension all the files share
+  (`.log`, `.log.gz`, `.txt`): `api-gateway-us-1.log` and `worker-eu-2.log`
+  are labelled `api-gateway-us-1` and `worker-eu-2`, so a name four
+  characters longer than the column no longer loses its middle. The default
+  column width follows the labels. Different extensions and rotation tails
+  (`.log.1`) stay; the legend, the file list and the tooltips keep full names.
+
 - **Hiding a message pattern hides its stack traces too** (F-25). **Hide This
   Pattern** and **Show Only This Pattern** of the Patterns panel and **Lines
   Like This ▸ → Show Only / Hide** of the row menu add a *whole-entry* rule:
