@@ -1261,6 +1261,103 @@ void testComparePanel(const QDir& tmp)
 
 } // namespace
 
+// Фильтр времени → интервалы и заголовок сравнения: «было» той же показанной
+// длины прямо перед фильтром, границы — как их видит пользователь, без
+// технического «+1 мс»; точность — какая нужна, дата — только в разных сутках.
+void testCompareTitles(const QDir& tmp)
+{
+    const QDate day(2026, 3, 2);
+    const auto at = [](const QDate& d, int h, int m, int s = 0, int ms = 0) {
+        return QDateTime(d, QTime(h, m, s, ms)).toMSecsSinceEpoch();
+    };
+    struct Case {
+        const char* label;
+        qint64 from, to;              // фильтр, обе границы включительно
+        qint64 beforeFrom, beforeTo;  // ожидаемое «было» [from, to)
+        QString title;
+    };
+    const QString dash = QString(QChar(0x2013));
+    const auto t = [&dash](const char* a, const char* b, const char* c, const char* d) {
+        return QLatin1String(a) + dash + QLatin1String(b) + QStringLiteral(" vs ") + QLatin1String(c) + dash
+               + QLatin1String(d);
+    };
+    const QDate prev = day.addDays(-1);
+    const QVector<Case> cases = {
+        {"круглый минутный", at(day, 9, 10), at(day, 9, 20), at(day, 9, 0), at(day, 9, 10),
+         t("09:10", "09:20", "09:00", "09:10")},
+        {"с секундами", at(day, 9, 10, 30), at(day, 9, 12), at(day, 9, 9), at(day, 9, 10, 30),
+         t("09:10:30", "09:12:00", "09:09:00", "09:10:30")},
+        {"с миллисекундами", at(day, 9, 10, 0, 250), at(day, 9, 10, 1), at(day, 9, 9, 59, 500), at(day, 9, 10, 0, 250),
+         t("09:10:00.250", "09:10:01.000", "09:09:59.500", "09:10:00.250")},
+        {"корзина таймлайна (To = следующая − 1 мс)", at(day, 9, 10), at(day, 9, 19, 59, 999), at(day, 9, 0),
+         at(day, 9, 10), t("09:10", "09:20", "09:00", "09:10")},
+        {"секундная корзина таймлайна", at(day, 9, 10, 30), at(day, 9, 10, 59, 999), at(day, 9, 10), at(day, 9, 10, 30),
+         t("09:10:30", "09:11:00", "09:10:00", "09:10:30")},
+        {"через полночь", at(day, 0, 0), at(day, 0, 10), at(prev, 23, 50), at(day, 0, 0),
+         t("02.03 00:00", "02.03 00:10", "01.03 23:50", "02.03 00:00")},
+        {"конец ровно в полночь — те же сутки", at(prev, 23, 50), at(day, 0, 0), at(prev, 23, 40), at(prev, 23, 50),
+         t("23:50", "00:00", "23:40", "23:50")},
+        {"корзина до полуночи", at(prev, 23, 50), at(prev, 23, 59, 59, 999), at(prev, 23, 40), at(prev, 23, 50),
+         t("23:50", "00:00", "23:40", "23:50")},
+    };
+    for (const Case& c : cases) {
+        const MessageTemplates::Interval after = MessageTemplates::intervalOfTimeFilter(c.from, c.to);
+        const MessageTemplates::Interval before = MessageTemplates::previousInterval(after);
+        const QString title = PatternsPanel::intervalsTitle(after, before);
+        check(after.fromMs == c.from && after.toMs == c.to + 1 && after.contains(c.from) && after.contains(c.to)
+                  && !after.contains(c.to + 1),
+              QStringLiteral("заголовок, %1: «стало» — фильтр с обеими границами").arg(QLatin1String(c.label)));
+        check(before.fromMs == c.beforeFrom && before.toMs == c.beforeTo && !before.contains(c.from),
+              QStringLiteral("заголовок, %1: «было» [%2, %3), ждали [%4, %5)")
+                  .arg(QLatin1String(c.label)).arg(before.fromMs).arg(before.toMs).arg(c.beforeFrom).arg(c.beforeTo));
+        check(title == c.title, QStringLiteral("заголовок, %1: «%2», ждали «%3»").arg(QLatin1String(c.label), title, c.title));
+    }
+
+    // Круглый фильтр 09:00:00.000 – 09:10:00.000 в панели: числа — перебор по
+    // тем же границам (записи ровно на 09:00 и 09:10 — «стало», на 08:50 — «было»).
+    const QString path = testdocs::writeFile(tmp, QStringLiteral("compare-round.log"), compareLog());
+    const qint64 t0 = compareBase().toMSecsSinceEpoch();
+    const qint64 tenMin = 600000;
+    const MessageTemplates::Interval wantAfter{t0, t0 + tenMin + 1};
+    const MessageTemplates::Interval wantBefore{t0 - tenMin, t0};
+    for (int backend = 0; backend < 2; ++backend) {
+        const QString name = backend == 0 ? QStringLiteral("круглый фильтр, резидентный")
+                                          : QStringLiteral("круглый фильтр, индексный");
+        testdocs::Document doc = backend == 0 ? testdocs::buildResident({path}, QString())
+                                              : testdocs::buildIndexed({path}, QString());
+        LogModel& model = *doc.model;
+        const QHash<QString, Counts> want = bruteCompare(recordHeads(model), wantBefore, wantAfter);
+        model.setTimeRangeFilter(QDateTime::fromMSecsSinceEpoch(t0), QDateTime::fromMSecsSinceEpoch(t0 + tenMin));
+        check(testdocs::settle(model, 0), name + QStringLiteral(": фильтр"));
+        PatternsPanel panel;
+        panel.resize(560, 420);
+        panel.setModel(&model);
+        panel.show();
+        panel.setCompareMode(true);
+        check(testdocs::waitFor([&]() { return panel.hasComparison() && !panel.isComputing(); }),
+              name + QStringLiteral(": сравнение посчитано"));
+        QString why;
+        check(comparisonAgrees(panel.comparison(), want, &why),
+              name + QStringLiteral(": числа = перебор по [08:50, 09:00) и [09:00, 09:10] %1").arg(why));
+        qint64 late = -1, start = -1;
+        for (const auto& r : panel.comparison().rows) {
+            if (r.text.contains(QStringLiteral("Late event")))
+                late = r.after;
+            if (r.text.contains(QStringLiteral("Start event")))
+                start = r.before;
+        }
+        check(late == 2 && start == 1,
+              name + QStringLiteral(": запись ровно на конце фильтра — «стало» (%1), на начале «было» — «было» (%2)")
+                         .arg(late).arg(start));
+        const QString title = panel.compareTitle();
+        check(title == QStringLiteral("09:00") + dash + QStringLiteral("09:10 vs 08:50") + dash + QStringLiteral("09:00"),
+              name + QStringLiteral(": заголовок «%1»").arg(title));
+        auto* status = panel.findChild<QLabel*>(QStringLiteral("patternsStatus"));
+        check(status && status->text().contains(QStringLiteral(" record(s)")) && !status->text().contains(QStringLiteral(" ms")),
+              name + QStringLiteral(": в строке состояния нет «0 ms» («%1»)").arg(status ? status->text() : QString()));
+    }
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1273,6 +1370,7 @@ int main(int argc, char** argv)
     testClassify();
     testCompare(QDir(tmpDir.path()));
     testComparePanel(QDir(tmpDir.path()));
+    testCompareTitles(QDir(tmpDir.path()));
     std::fprintf(stderr, "message_templates: %d проверок, %d провалов\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

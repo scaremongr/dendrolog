@@ -119,15 +119,28 @@ enum class Change { New, Up, Down, Gone, Same };
 /// Вид изменения по числам записей «было» → «стало» (оба 0 — Same).
 Change classify(qint64 before, qint64 after);
 
-/// Интервал [fromMs, toMs).
+/// Интервал [fromMs, toMs). shownToMs — конец, каким его видит пользователь
+/// (подпись и длина для «было»); нет — toMs.
 struct Interval {
     qint64 fromMs = 0;
     qint64 toMs = 0;
+    qint64 shownToMs = kNoTimestampMs;
     bool contains(qint64 ms) const { return ms >= fromMs && ms < toMs; }
     qint64 lengthMs() const { return toMs - fromMs; }
+    qint64 shownEndMs() const { return hasTimestampMs(shownToMs) ? shownToMs : toMs; }
 };
 
-/// Интервал той же длины прямо перед after.
+/// «Стало» по фильтру времени [fromMs, toInclusiveMs] (обе границы
+/// включительно, как у фильтра): внутри — [fromMs, toInclusiveMs + 1 мс).
+/// Показанный конец — сам toInclusiveMs; у конца «…:59.999» (фильтр корзины
+/// таймлайна, To = начало следующей − 1 мс) — начало следующей, как у плашки
+/// корзины. От показанного конца считается длина «было»: круглый фильтр
+/// 09:10–09:20 даёт «было» 09:00–09:10, корзина 09:10–09:20 — ровно
+/// предыдущую корзину.
+Interval intervalOfTimeFilter(qint64 fromMs, qint64 toInclusiveMs);
+
+/// Интервал прямо перед after той же показанной длины
+/// (shownEndMs − fromMs): [after.fromMs − длина, after.fromMs).
 Interval previousInterval(const Interval& after);
 
 /// Прочие фильтры вкладки (кроме времени) — копией, для воркера.
