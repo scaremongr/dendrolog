@@ -569,7 +569,9 @@ signals:
     void timeFilterBoundRequested(const QDateTime& dt, bool isStart);
 
     // Пункт контекстного меню над выделенным текстом (см. TextAction).
-    void textActionRequested(LogListView::TextAction action, const QString& text);
+    // label — подпись правила шаблона (Pattern*, U-68): шаблон на виду.
+    void textActionRequested(LogListView::TextAction action, const QString& text,
+                             const QString& label = QString());
 
     // Пункт контекстного меню про закладку на строке row (см. BookmarkAction).
     // Только если включено setBookmarkActionsEnabled (view вкладки).

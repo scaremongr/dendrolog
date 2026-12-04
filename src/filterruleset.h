@@ -92,8 +92,25 @@ struct FilterRule {
     // Участвует ли правило в вычислениях (включено и имеет текст).
     bool isActive() const { return enabled && !text.isEmpty(); }
 
+    // Подпись правила (U-68): как правило показано вместо текста — шаблон
+    // сообщения на виду у правил дока Patterns и «Lines Like This ▸»
+    // («[main] ERROR Failed to reserve stock for order #» вместо регекса).
+    // Подпись привязана к тексту и виду (регекс или нет), при которых её
+    // поставили: правило с другим текстом подписи не имеет — label() пуст.
+    // Так подпись не может разойтись с тем, что правило ищет, кто бы и как
+    // ни менял text (карточка, профиль, код). В JSON — ключ «label», только
+    // когда подпись есть.
+    void setLabel(const QString& label);
+    QString label() const;
+    bool hasLabel() const { return !label().isEmpty(); }
+
     QJsonObject toJson() const;
     static FilterRule fromJson(const QJsonObject& json);
+
+private:
+    QString   m_label;
+    QString   m_labelText;    // text, к которому поставлена подпись
+    bool      m_labelRegex = false;
 };
 
 class FilterRuleSet {

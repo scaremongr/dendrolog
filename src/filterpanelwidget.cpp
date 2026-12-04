@@ -15,6 +15,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -22,6 +23,32 @@
 // ===========================================================================
 // FilterRuleCard
 // ===========================================================================
+
+namespace {
+
+// Строка в одну линию с «…» справа: подпись правила (U-68) не растягивает
+// карточку и не переносится.
+class ElidedLabel : public QLabel {
+public:
+    using QLabel::QLabel;
+
+    QSize minimumSizeHint() const override
+    {
+        return QSize(fontMetrics().averageCharWidth() * 4, QLabel::minimumSizeHint().height());
+    }
+    QSize sizeHint() const override { return QSize(minimumSizeHint().width(), QLabel::sizeHint().height()); }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        const QRect r = contentsRect();
+        p.setPen(palette().color(foregroundRole()));
+        p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, fontMetrics().elidedText(text(), Qt::ElideRight, r.width()));
+    }
+};
+
+} // namespace
 
 FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
     : CardFrame(parent)
@@ -89,7 +116,27 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
     m_textEdit->setPlaceholderText(tr("Filter text..."));
     m_textEdit->setText(rule.text);
     m_textEdit->setClearButtonEnabled(true);
+    m_textEdit->setObjectName(QStringLiteral("filterRuleText"));
     rows->addWidget(m_textEdit);
+
+    // ---- Строка 2 у правила с подписью (U-68): шаблон вместо регекса ---- //
+    m_label = rule.label();
+    m_labelFor = rule.text;
+    m_labelRegexFor = rule.isRegex;
+    m_labelRow = new QWidget(this);
+    m_labelRow->setObjectName(QStringLiteral("filterRuleLabelRow"));
+    auto* labelLayout = new QHBoxLayout(m_labelRow);
+    labelLayout->setContentsMargins(0, 0, 0, 0);
+    labelLayout->setSpacing(4);
+    m_labelText = new ElidedLabel(m_labelRow);
+    m_labelText->setObjectName(QStringLiteral("filterRuleLabel"));
+    labelLayout->addWidget(m_labelText, 1);
+    m_editAsRegexButton = makeToolButton(tr("Edit as Regex"),
+        tr("Show the regular expression of this rule and edit it; the rule is no longer shown as a pattern."));
+    m_editAsRegexButton->setObjectName(QStringLiteral("filterRuleEditAsRegex"));
+    m_editAsRegexButton->setParent(m_labelRow);
+    labelLayout->addWidget(m_editAsRegexButton);
+    rows->addWidget(m_labelRow);
 
     // ---- Строка 3 (⚙): пер-правильные опции поиска -------------------- //
     m_advancedRow = new QWidget(this);
@@ -142,7 +189,16 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
 
     // ---- Сигналы ------------------------------------------------------ //
     connect(m_textEdit, &QLineEdit::returnPressed, this, &FilterRuleCard::applyShortcutPressed);
-    connect(m_textEdit, &QLineEdit::textChanged, this, [this]() { updateRegexValidity(); });
+    connect(m_textEdit, &QLineEdit::textChanged, this, [this]() {
+        // Подпись — того текста, к которому её поставили (FilterRule::label):
+        // другой текст — подписи нет.
+        if (!m_label.isEmpty() && m_textEdit->text() != m_labelFor) {
+            m_label.clear();
+            updateLabelRow();
+        }
+        updateRegexValidity();
+    });
+    connect(m_editAsRegexButton, &QToolButton::clicked, this, &FilterRuleCard::editAsRegex);
     connect(m_fieldCombo, &QComboBox::currentIndexChanged, this, [this]() {
         updateWholeEntry();
         updateRegexValidity();
@@ -160,7 +216,13 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
             this, [this]() { toggleHighlightEnabled(); });
     connect(m_removeButton, &QToolButton::clicked, this, &FilterRuleCard::removeRequested);
     connect(m_caseSensitiveCheckBox, &QCheckBox::toggled, this, [this]() { updateGearHighlight(); });
-    connect(m_regexCheckBox, &QCheckBox::toggled, this, [this]() {
+    connect(m_regexCheckBox, &QCheckBox::toggled, this, [this](bool on) {
+        // Регекс выключен — правило ищет текст выражения буквально: подпись
+        // больше не про него (FilterRule::label).
+        if (!m_label.isEmpty() && on != m_labelRegexFor) {
+            m_label.clear();
+            updateLabelRow();
+        }
         updateGearHighlight();
         updateRegexValidity();
     });
@@ -173,6 +235,8 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
         m_fieldCombo->setCurrentIndex(1);
     }
 
+    m_labelText->setText(m_label);   // до updateLabelRow: «Pattern: …» ставит он
+    updateLabelRow();
     setAccentColor(m_color);
     updateColorButton();
     updateWholeEntry();
@@ -184,6 +248,26 @@ void FilterRuleCard::focusText()
 {
     m_textEdit->setFocus(Qt::OtherFocusReason);
     m_textEdit->selectAll();
+}
+
+void FilterRuleCard::editAsRegex()
+{
+    m_label.clear();
+    updateLabelRow();
+    m_textEdit->setFocus(Qt::OtherFocusReason);
+}
+
+void FilterRuleCard::updateLabelRow()
+{
+    const bool labelled = !m_label.isEmpty();
+    if (labelled) {
+        m_labelText->setText(tr("Pattern: %1").arg(m_label));
+        m_labelText->setToolTip(tr("Pattern: %1\nRegular expression: %2\n"
+                                   "Edit as Regex shows the expression to change it")
+                                    .arg(m_label, m_textEdit->text()));
+    }
+    m_labelRow->setVisible(labelled);
+    m_textEdit->setVisible(!labelled);
 }
 
 void FilterRuleCard::setTextPlaceholder(const QString& text)
@@ -206,6 +290,10 @@ FilterRule FilterRuleCard::rule() const
     rule.wholeEntry       = m_wholeEntryChoice;
     rule.highlightColor   = m_color;
     rule.highlightEnabled = m_highlightEnabled;
+    // Подпись — только к тому тексту и виду, к которым её поставили
+    // (FilterRule::label): правка поля и флажка регекса её снимают.
+    if (!m_label.isEmpty() && rule.text == m_labelFor && rule.isRegex == m_labelRegexFor)
+        rule.setLabel(m_label);
     return rule;
 }
 
@@ -709,7 +797,7 @@ void FilterPanelWidget::onAddRuleClicked()
 }
 
 FilterRule FilterPanelWidget::quickRule(const QString& text, bool exclude, const QString& fieldName,
-                                        bool regex, bool wholeEntry) const
+                                        bool regex, bool wholeEntry, const QString& label) const
 {
     FilterRule rule;
     rule.wholeEntry = wholeEntry;
@@ -723,13 +811,14 @@ FilterRule FilterPanelWidget::quickRule(const QString& text, bool exclude, const
     rule.connector = (mode() == Mode::Search && !exclude) ? FilterRule::Connector::Or
                                                            : FilterRule::Connector::And;
     rule.highlightColor = nextFreeColor();
+    rule.setLabel(label);
     return rule;
 }
 
 void FilterPanelWidget::addQuickRule(const QString& text, bool exclude, const QString& fieldName, bool regex,
-                                     bool wholeEntry)
+                                     bool wholeEntry, const QString& label)
 {
-    const FilterRule rule = quickRule(text, exclude, fieldName, regex, wholeEntry);
+    const FilterRule rule = quickRule(text, exclude, fieldName, regex, wholeEntry, label);
     // Одинокая пустая стартовая карточка — заменить, а не копить пустые правила.
     if (m_cards.size() == 1 && m_cards.first()->rule().text.isEmpty())
         removeCard(m_cards.first());

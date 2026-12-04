@@ -70,6 +70,7 @@
 #include "appsettings.h"
 #include "bookmarkpanelwidget.h"
 #include "documentstate.h"
+#include "filterpanelwidget.h"
 #include "fieldschemacontroller.h"
 #include "filememorystore.h"
 #include "linetemplate.h"
@@ -289,6 +290,29 @@ static void checkFormat()
         CHECK(!goldenRules[0].toObject().contains("entry") && back
                   && !back->view.textRules.rules[0].wholeEntry,
               QStringLiteral("правило без ключа entry — построчное"));
+    }
+
+    // Подпись правила (U-68): ключ «label» только у правила с подписью,
+    // круговой проход её несёт; правило без ключа — без подписи.
+    {
+        TabState labelled = golden;
+        labelled.view.textRules.rules[0].setLabel(QStringLiteral("[main] ERROR Failed for order #"));
+        const QJsonObject labelJson = labelled.toJson();
+        const QJsonArray rules = labelJson.value("view").toObject().value("textRules")
+                                     .toObject().value("rules").toArray();
+        CHECK(rules.size() == 2 && rules[0].toObject().value("label").toString() == QStringLiteral("[main] ERROR Failed for order #")
+                  && !rules[1].toObject().contains("label"),
+              QStringLiteral("подпись — ключ label только у такого правила"));
+        const auto labelBack = TabState::fromJson(bytesToObject(objectToBytes(labelJson)), &error);
+        CHECK(labelBack && labelBack->view.textRules.rules.size() == 2
+                  && labelBack->view.textRules.rules[0].label() == QStringLiteral("[main] ERROR Failed for order #")
+                  && labelBack->view.textRules.rules[1].label().isEmpty()
+                  && labelBack->view.textRules == labelled.view.textRules && labelBack->toJson() == labelJson,
+              QStringLiteral("подпись — круговой проход"));
+        const QJsonArray goldenRules = json.value("view").toObject().value("textRules")
+                                           .toObject().value("rules").toArray();
+        CHECK(!goldenRules[0].toObject().contains("label") && back && !back->view.textRules.rules[0].hasLabel(),
+              QStringLiteral("правило без ключа label — без подписи"));
     }
 
     // Эталон версии 1.
@@ -576,7 +600,13 @@ static void checkReopen(const QDir& dir, const QString& name, const QString& sch
     {
         const Saved saved = prepareSource(path, schema, true);
         auto tab = makeTab(schema);
-        const auto report = tab->applyState(saved.state, LogViewWidget::StateFilters::Apply);
+        // Первое правило — с подписью (U-68): вкладка её несёт, карточка
+        // Text Filters показывает её.
+        TabState state = saved.state;
+        const QString ruleLabel = QStringLiteral("line #");
+        if (!state.view.textRules.rules.isEmpty())
+            state.view.textRules.rules[0].setLabel(ruleLabel);
+        const auto report = tab->applyState(state, LogViewWidget::StateFilters::Apply);
         CHECK(report.missingSources.isEmpty() && report.changedSources.isEmpty(), QStringLiteral("отчёт пуст"));
         CHECK(tab->fileCount() == 1, QStringLiteral("файл открыт"));
         CHECK(settled(*tab), QStringLiteral("загрузка"));
@@ -585,8 +615,18 @@ static void checkReopen(const QDir& dir, const QString& name, const QString& sch
         CHECK(highlightPatternsToJson(model.rowMarkers()) == highlightPatternsToJson(saved.state.view.markers),
               QStringLiteral("маркеры"));
         CHECK(model.logLevelFilter() == saved.state.view.levels
-                  && model.filterRules().toJson() == saved.state.view.textRules.toJson(),
+                  && model.filterRules().toJson() == state.view.textRules.toJson(),
               QStringLiteral("фильтры применены"));
+        CHECK(!model.filterRules().rules.isEmpty() && model.filterRules().rules[0].label() == ruleLabel,
+              QStringLiteral("подпись правила применена"));
+        {
+            FilterPanelWidget panel(FilterPanelWidget::Mode::Filter);
+            panel.setRuleSet(model.filterRules());
+            const QList<FilterRuleCard*> cards = panel.findChildren<FilterRuleCard*>();
+            CHECK(std::any_of(cards.cbegin(), cards.cend(),
+                              [&](const FilterRuleCard* c) { return c->label() == ruleLabel; }),
+                  QStringLiteral("карточка правила — с подписью"));
+        }
         // Строка 15 — «line 13» (INFO, скрыта правилом), строка 4 — ERROR.
         CHECK(rowOfLine(model, path, 15) < 0 && rowOfLine(model, path, 4) < 0
                   && rowOfLine(model, path, 14) >= 0,
@@ -601,7 +641,7 @@ static void checkReopen(const QDir& dir, const QString& name, const QString& sch
 
         // Снова снять — тот же снимок (круг замкнут на вкладке).
         const TabState again = throughJson(tab->captureState());
-        CHECK(again.toJson() == saved.state.toJson(), QStringLiteral("снимок восстановленной вкладки тот же"));
+        CHECK(again.toJson() == state.toJson(), QStringLiteral("снимок восстановленной вкладки тот же (с подписью правила)"));
 
         // Фильтры «предложить»: модель без фильтров, позиция и закладки есть.
         g_context = name + QStringLiteral(" / фильтры предложены");

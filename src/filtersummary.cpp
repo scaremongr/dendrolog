@@ -40,6 +40,27 @@ int hiddenFilesOfTab(const LogModel* model, const QSet<QString>& hidden)
     return n;
 }
 
+constexpr int kRulesInToolTip = 5;
+constexpr int kChipLabelChars = 28;
+
+// Правило в подсказке чипа: подпись шаблона или текст правила.
+QString ruleText(const FilterRule& r)
+{
+    const bool exclude = r.action == FilterRule::Action::Exclude;
+    QString text = r.hasLabel() ? QStringLiteral("Pattern: %1").arg(r.label())
+                                : QStringLiteral("“%1”").arg(r.text.left(120));
+    if (!r.hasLabel() && !r.fieldName.isEmpty())
+        text = r.fieldName + QStringLiteral(": ") + text;
+    return (exclude ? QStringLiteral("Not: ") : QString()) + text;
+}
+
+// Подпись шаблона на чипе — коротко, с «…».
+QString patternChipText(const QString& label)
+{
+    const QString shown = label.size() > kChipLabelChars ? label.left(kChipLabelChars - 1) + QChar(0x2026) : label;
+    return QStringLiteral("Pattern: %1").arg(shown);
+}
+
 int activeRuleCount(const FilterRuleSet& rules)
 {
     return int(std::count_if(rules.rules.cbegin(), rules.rules.cend(),
@@ -180,8 +201,23 @@ FilterSummary FilterSummary::of(const LogModel* model, const Paused* paused)
         c.count = active;
         c.active = active > 0;
         if (c.active) {
-            c.value = QString::number(active);
+            // Правило с подписью (U-68, шаблон) — подписью, а не регексом:
+            // одно такое правило — сама подпись на чипе, в подсказке — каждое.
+            QStringList described;
+            const FilterRule* labelled = nullptr;
+            for (const FilterRule& r : rules->rules) {
+                if (!r.isActive())
+                    continue;
+                if (r.hasLabel())
+                    labelled = &r;
+                if (described.size() < kRulesInToolTip)
+                    described << ruleText(r);
+            }
+            if (active > kRulesInToolTip)
+                described << QStringLiteral("+%1 more").arg(active - kRulesInToolTip);
+            c.value = active == 1 && labelled ? patternChipText(labelled->label()) : QString::number(active);
             QString tip = QStringLiteral("Text filters: %1%2").arg(plural(active, "rule", "rules"), pausedNote);
+            tip += QStringLiteral("\n") + described.join(QLatin1Char('\n'));
             if (usable < active)
                 tip += QStringLiteral("\n%1 not in effect (invalid pattern or no such field)")
                            .arg(plural(active - usable, "rule is", "rules are"));

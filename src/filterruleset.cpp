@@ -26,7 +26,22 @@ QJsonObject FilterRule::toJson() const
     // без ключа — построчные, байт в байт прежние.
     if (wholeEntry)
         json[QStringLiteral("entry")] = true;
+    // Только у правила с подписью (U-68): прежние файлы — без ключа.
+    if (hasLabel())
+        json[QStringLiteral("label")] = label();
     return json;
+}
+
+void FilterRule::setLabel(const QString& newLabel)
+{
+    m_label = newLabel;
+    m_labelText = text;
+    m_labelRegex = isRegex;
+}
+
+QString FilterRule::label() const
+{
+    return text == m_labelText && isRegex == m_labelRegex && !text.isEmpty() ? m_label : QString();
 }
 
 FilterRule FilterRule::fromJson(const QJsonObject& json)
@@ -46,6 +61,7 @@ FilterRule FilterRule::fromJson(const QJsonObject& json)
         rule.highlightColor = QColor(colorName);
     rule.highlightEnabled = json[QStringLiteral("highlight")].toBool(true);
     rule.wholeEntry    = json[QStringLiteral("entry")].toBool(false);
+    rule.setLabel(json[QStringLiteral("label")].toString());
     return rule;
 }
 
@@ -307,7 +323,8 @@ bool FilterRuleSet::operator==(const FilterRuleSet& other) const
             || a.text != b.text || a.fieldName != b.fieldName
             || a.caseSensitive != b.caseSensitive || a.isRegex != b.isRegex
             || a.highlightColor != b.highlightColor
-            || a.highlightEnabled != b.highlightEnabled || a.wholeEntry != b.wholeEntry)
+            || a.highlightEnabled != b.highlightEnabled || a.wholeEntry != b.wholeEntry
+            || a.label() != b.label())
             return false;
     }
     return true;
