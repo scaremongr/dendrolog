@@ -9,6 +9,7 @@
 #include <QStringView>
 #include <QTimer>
 #include <QVector>
+#include <algorithm>
 #include <limits>
 #include "syntaxhighlighter.h"
 #include "textmatchhighlighter.h"
@@ -109,6 +110,11 @@ struct TextSelection {
     int  activeRow  = -1;  // строка под курсором (меняется во время drag)
     int  activePos  = -1;  // символьная позиция курсора в activeRow
     bool isDragging = false;
+    // Якорь — вся строка anchorRow (U-62: выделение строк с клавиатуры и
+    // Shift+щелчком без прежнего выделения): anchorPos следует за стороной
+    // активного края — 0, если он ниже или на той же строке, конец строки,
+    // если выше (moveActiveWholeRow).
+    bool anchorWholeRow = false;
 
     bool isValid()    const { return anchorRow >= 0 && activeRow >= 0 && anchorPos >= 0 && activePos >= 0; }
     bool isEmpty()    const { return !isValid() || (anchorRow == activeRow && anchorPos == activePos); }
@@ -133,6 +139,13 @@ struct TextSelection {
     // Границы подсветки [selStart, selEnd] для указанной строки.
     // Вызывать только если containsRow(row) == true.
     void rangeForRow(int row, int textLen, int& selStart, int& selEnd) const {
+        rangeForRowUnclamped(row, textLen, selStart, selEnd);
+        // Позиция края могла остаться от прежнего текста строки (поля пришли
+        // из фона, строка дописана) — в пределах нынешнего.
+        selStart = std::clamp(selStart, 0, std::max(0, textLen));
+        selEnd = std::clamp(selEnd, selStart, std::max(selStart, textLen));
+    }
+    void rangeForRowUnclamped(int row, int textLen, int& selStart, int& selEnd) const {
         if (anchorRow == activeRow) {
             selStart = std::min(anchorPos, activePos);
             selEnd   = std::max(anchorPos, activePos);
@@ -155,6 +168,7 @@ struct TextSelection {
         anchorRow = activeRow = row;
         anchorPos = activePos = pos;
         isDragging = true;
+        anchorWholeRow = false;
     }
     void moveTo(int row, int pos) { activeRow = row; activePos = pos; }
     void finish() { isDragging = false; }
@@ -646,6 +660,9 @@ private:
     // Внутри QAbstractItemView::focusInEvent: текущую строку назначает Qt,
     // а не пользователь (см. focusInEvent).
     bool m_inFocusIn = false;
+    // Текущую строку ставит расширение выделения (U-62): currentChanged не
+    // сбрасывает текстовое выделение.
+    bool m_extendingSelection = false;
     bool m_bookmarkActions = false; // см. setBookmarkActionsEnabled
     bool m_fullLogAction = false;   // см. setFullLogActionEnabled
     bool m_fullLogShown = false;
@@ -1087,6 +1104,19 @@ private:
     // Расширяет (двигает активный конец) текстового выделения с клавиатуры.
     // direction: +1 вправо, −1 влево. byToken: true — на токен/блок, false — на символ.
     void extendSelectionByKeyboard(int direction, bool byToken);
+    // U-62: Shift+щелчок и Shift+↑/↓/PgUp/PgDn/Home/End. Якорь — начало
+    // прежнего выделения (нет выделения — вся текущая строка), активный край
+    // — (row, pos); pos < 0 — край строки: конец, если row не выше якоря,
+    // иначе начало. Текущая строка — row (выбор пользователя), вид следует
+    // за ней, follow-tail снимается, история переходов не пишется. Ни
+    // прохода по строкам выделения: два края.
+    void extendSelectionTo(int row, int pos, bool dragging);
+    // Активный край → (row, pos) с поправкой якоря-строки.
+    void moveSelectionActive(int row, int pos);
+    // Длина показанного текста строки.
+    int rowTextLength(int row) const;
+    // Строка после движения курсора от fromRow (как moveCursor).
+    int rowAfterMove(int fromRow, CursorAction action) const;
 };
 
 #endif // LOGLISTVIEW_H

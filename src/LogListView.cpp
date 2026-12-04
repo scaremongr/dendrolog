@@ -2735,7 +2735,7 @@ void LogListView::setOccurrenceHighlightEnabled(bool enabled)
 QString LogListView::highlightedOccurrence() const
 {
     if (!m_occurrenceHighlight || m_selection.isEmpty() || m_selection.isMultiRow()
-        || m_selection.isDragging || !model())
+        || m_selection.isDragging || m_selection.anchorWholeRow || !model())
         return {};
     const int row = m_selection.anchorRow;
     if (row < 0 || row >= model()->rowCount())
@@ -3329,7 +3329,13 @@ void LogListView::mousePressEvent(QMouseEvent *event) {
     if ((chrome.kind == RowChrome::LineNumber || chrome.kind == RowChrome::FileLabel
          || chrome.kind == RowChrome::TimeDelta)
         && event->pos().x() < textAreaLeft()) {
-        // Номер и метка файла не выделяются: щелчок выбирает строку.
+        // Номер и метка файла не выделяются: щелчок выбирает строку,
+        // Shift+щелчок — расширяет выделение до неё целиком (U-62).
+        if (event->modifiers() & Qt::ShiftModifier) {
+            extendSelectionTo(chrome.row, -1, /*dragging=*/false);
+            event->accept();
+            return;
+        }
         m_selection.clear();
         noteSelectionChanged(); // сводка выделения (U-51)
         selectAsUserChoice(chrome.row);
@@ -3343,7 +3349,16 @@ void LogListView::mousePressEvent(QMouseEvent *event) {
         return;
     }
 
-    // 4. Начинаем выделение текста
+    // 4. Shift+щелчок расширяет выделение до места щелчка (U-62); протяжка
+    // дальше двигает тот же активный край.
+    if (event->modifiers() & Qt::ShiftModifier) {
+        const int pos = getTextPositionFromMouse(hitInfo.localPos, getRowState(hitInfo.row));
+        extendSelectionTo(hitInfo.row, pos, /*dragging=*/true);
+        event->accept();
+        return;
+    }
+
+    // 5. Начинаем выделение текста
     startTextSelection(hitInfo.row, hitInfo.localPos);
 }
 
@@ -3412,7 +3427,7 @@ void LogListView::mouseMoveEvent(QMouseEvent *event) {
     const int oldTopRow    = m_selection.topRow();
     const int oldBottomRow = m_selection.bottomRow();
 
-    m_selection.moveTo(newRow, newPos);
+    moveSelectionActive(newRow, newPos);
     noteSelectionChanged(); // сводка выделения (U-51)
 
     // Перерисовываем только строки, затронутые изменением
@@ -3640,6 +3655,64 @@ void LogListView::clearTextSelection() {
     m_selection.clear();
     noteSelectionChanged(); // сводка выделения (U-51)
     updateBracketMatch();
+    viewport()->update();
+}
+
+int LogListView::rowTextLength(int row) const
+{
+    if (!model() || row < 0 || row >= model()->rowCount())
+        return 0;
+    return int(model()->data(model()->index(row, 0)).toString().length());
+}
+
+void LogListView::moveSelectionActive(int row, int pos)
+{
+    m_selection.moveTo(row, pos);
+    if (m_selection.anchorWholeRow)
+        m_selection.anchorPos = row < m_selection.anchorRow ? rowTextLength(m_selection.anchorRow) : 0;
+}
+
+// U-62: расширение выделения текста до (row, pos) — Shift+щелчок и
+// Shift+вертикальные клавиши. Цена — два края: строки между ними не читаются
+// (сводка U-51, отрисовка — по видимым), поэтому и на индексной вкладке
+// через сотни тысяч строк нажатие стоит O(1).
+void LogListView::extendSelectionTo(int row, int pos, bool dragging)
+{
+    if (!model())
+        return;
+    const int rows = model()->rowCount();
+    if (row < 0 || row >= rows)
+        return;
+    if (m_selection.isEmpty()) {
+        // Прежнего выделения нет (щелчок без протяжки тоже оставляет пустое)
+        // — якорь — вся текущая строка.
+        const QModelIndex cur = currentIndex();
+        const int anchor = cur.isValid() && cur.row() < rows ? cur.row() : row;
+        m_selection.clear();
+        m_selection.anchorRow = m_selection.activeRow = anchor;
+        m_selection.anchorPos = m_selection.activePos = 0;
+        m_selection.anchorWholeRow = true;
+    }
+    if (pos < 0)
+        pos = row >= m_selection.anchorRow ? rowTextLength(row) : 0;
+    moveSelectionActive(row, pos);
+    m_selection.isDragging = dragging;
+    noteSelectionChanged(); // сводка выделения (U-51)
+    updateBracketMatch();
+    // Расширение — действие с видом, не переход: follow-tail снимается,
+    // история переходов не пишется.
+    setFollowTail(false);
+    if (selectionModel()) {
+        // Текущая строка — активная (выбор пользователя, инвариант 10);
+        // currentChanged выделение текста при этом не сбрасывает.
+        m_extendingSelection = true;
+        selectionModel()->setCurrentIndex(model()->index(row, 0),
+            QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        m_extendingSelection = false;
+    }
+    rememberUserChoice(row);
+    if (!dragging)
+        scrollTo(model()->index(row, 0), EnsureVisible);
     viewport()->update();
 }
 
@@ -4223,6 +4296,40 @@ void LogListView::keyPressEvent(QKeyEvent *event) {
         return;
     }
 
+    // Выделение строк с клавиатуры (U-62): Shift + ↑/↓, PgUp/PgDn, Home/End
+    // (и Ctrl+Shift+Home/End) расширяют выделение текста построчно; те же
+    // клавиши без Shift выделение снимают.
+    {
+        CursorAction action = MoveDown;
+        bool vertical = true;
+        switch (event->key()) {
+        case Qt::Key_Up: action = MoveUp; break;
+        case Qt::Key_Down: action = MoveDown; break;
+        case Qt::Key_PageUp: action = MovePageUp; break;
+        case Qt::Key_PageDown: action = MovePageDown; break;
+        case Qt::Key_Home: action = MoveHome; break;
+        case Qt::Key_End: action = MoveEnd; break;
+        default: vertical = false; break;
+        }
+        const Qt::KeyboardModifiers mods = event->modifiers() & ~Qt::KeypadModifier;
+        const bool homeEnd = event->key() == Qt::Key_Home || event->key() == Qt::Key_End;
+        if (vertical && model() && model()->rowCount() > 0
+            && (mods == Qt::ShiftModifier
+                || (homeEnd && mods == (Qt::ShiftModifier | Qt::ControlModifier)))) {
+            // Активная строка — край выделения, без него — текущая.
+            const QModelIndex cur = currentIndex();
+            const int from = !m_selection.isEmpty() ? m_selection.activeRow
+                           : cur.isValid() ? cur.row() : -1;
+            const int target = from < 0 ? (action == MoveEnd ? model()->rowCount() - 1 : 0)
+                                        : rowAfterMove(from, action);
+            extendSelectionTo(target, -1, /*dragging=*/false);
+            event->accept();
+            return;
+        }
+        if (vertical && mods == Qt::NoModifier && !m_selection.isEmpty())
+            clearTextSelection();
+    }
+
     if (event->key() == Qt::Key_Space && event->modifiers() == Qt::NoModifier) {
         // Перенос текущей строки — команда окна toggleLineWrap (по умолчанию
         // Пробел, переназначается; toggleCurrentLineWrap). Сюда Пробел
@@ -4645,7 +4752,8 @@ void LogListView::currentChanged(const QModelIndex &current, const QModelIndex &
 
     // Во время drag-выделения anchorRow задан вручную — не сбрасывать.
     // При обычной навигации (клавиши, внешний setCurrentIndex) — сбрасываем текстовое выделение.
-    if (!m_selection.isDragging && current.isValid() && current.row() != m_selection.anchorRow) {
+    if (!m_selection.isDragging && !m_extendingSelection && current.isValid()
+        && current.row() != m_selection.anchorRow) {
         m_selection.clear();
         m_selection.anchorRow = current.row();
         m_selection.activeRow = current.row();
@@ -4699,7 +4807,15 @@ QModelIndex LogListView::moveCursor(CursorAction cursorAction,
         // пропуская первую.
         return model()->index(cursorAction == MoveEnd ? rows - 1 : 0, 0);
     }
-    const int curRow = qBound(0, cur.row(), rows - 1);
+    return model()->index(rowAfterMove(cur.row(), cursorAction), 0);
+}
+
+int LogListView::rowAfterMove(int fromRow, CursorAction cursorAction) const
+{
+    const int rows = model() ? model()->rowCount() : 0;
+    if (rows <= 0)
+        return -1;
+    const int curRow = qBound(0, fromRow, rows - 1);
     int row = curRow;
 
     switch (cursorAction) {
@@ -4734,7 +4850,7 @@ QModelIndex LogListView::moveCursor(CursorAction cursorAction,
     default:
         break; // плоский список: горизонтальных перемещений нет
     }
-    return model()->index(row, 0);
+    return row;
 }
 
 // Экранный прямоугольник строки по собственной геометрии (координаты

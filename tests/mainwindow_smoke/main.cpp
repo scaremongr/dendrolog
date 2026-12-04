@@ -1098,6 +1098,26 @@ void scenarioSelectionSummary(MainWindow& win, const Fixtures& fx)
     check(testdocs::settle(*a->model()), QStringLiteral("selection summary: show all settles"));
     view->clearTextSelection();
     check(settled(a) && label->isHidden(), QStringLiteral("selection summary: cleared"));
+
+    // U-62: выделение строк с клавиатуры и Shift+щелчком — та же сводка.
+    view->goToRow(50);
+    view->setFocus();
+    check(settled(a) && label->isHidden(), QStringLiteral("selection summary: one line before Shift+Down"));
+    for (int i = 0; i < 3; ++i)
+        QTest::keyClick(view, Qt::Key_Down, Qt::ShiftModifier);
+    const QString keys = expected(*a->model(), 50, 53);
+    check(settled(a) && label->isVisible() && label->text() == keys,
+          QStringLiteral("selection summary: Shift+Down ×3 — \"%1\" (expected \"%2\")").arg(label->text(), keys));
+    view->goToRow(60);
+    check(settled(a) && label->isHidden(), QStringLiteral("selection summary: a plain go to drops it"));
+    const QRect target = view->visualRect(a->model()->index(64, 0));
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::ShiftModifier,
+                      QPoint(view->textLeft() + 20, target.top() + view->fontMetrics().height() / 2));
+    const QString click = expected(*a->model(), 60, 64);
+    check(settled(a) && label->isVisible() && label->text() == click,
+          QStringLiteral("selection summary: Shift+click — \"%1\" (expected \"%2\")").arg(label->text(), click));
+    view->clearTextSelection();
+    check(settled(a) && label->isHidden(), QStringLiteral("selection summary: cleared again"));
 }
 
 void scenarioTabSwitch(MainWindow& win, const Fixtures& fx)

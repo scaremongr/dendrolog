@@ -8,6 +8,14 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Select lines with the keyboard and `Shift`+click** (U-62). `Shift`+click
+  extends the selection to the clicked place across any number of lines;
+  `Shift+↑/↓`, `Shift+PgUp/PgDn` and `Shift+Home/End` extend it line by line
+  (without a selection — from the whole current line). The status bar shows
+  how many lines are selected and how long they take, `Ctrl+C` copies them;
+  the arrows without `Shift` drop the selection as before. Works on huge
+  (indexed) tabs too: only the two ends are read.
+
 - **What changed between two intervals** (F-24). With a time filter set (drag
   over the timeline, double-click a bar), the Patterns panel has **Compare
   with Previous Interval**: it compares the message patterns of the interval

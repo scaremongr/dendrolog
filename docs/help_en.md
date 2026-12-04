@@ -56,6 +56,7 @@ filtering, highlighting and live reload.
 - **The selected word in every visible line.** Double-click a word (say, a `requestId`) or select text inside one line with the mouse, and the same text is softly boxed in grey in all the other lines on the screen — you see where else it occurs without searching. The match is case-sensitive and uses the text as shown. A selection shorter than 2 characters, longer than 200, of spaces only or across several lines highlights nothing; clearing the selection clears the boxes. Turn it off with **View → Highlight Selected Text** (on by default; applies to every tab and the Search panel).
 - **Double-click recognises:** quoted strings, timestamps, URLs, file paths, hex literals, IP addresses, filenames, numbers, words. Consecutive separators are selected as a group; clicking whitespace selects only the whitespace (no jump to the next word).
 - **Extend selection with the keyboard:** `Shift+←/→` by character, `Ctrl+Shift+←/→` by token/block.
+- **Select lines:** `Shift`+click extends the selection to the clicked place across any number of lines (scroll first if it is far away); `Shift+↑/↓`, `Shift+PgUp/PgDn` and `Shift+Home/End` extend it line by line — down to the end of the line, up to its start. Without a selection it starts from the whole current line; the current line follows the moving end and the view follows it. The arrows without `Shift` or a plain click drop the selection. `Ctrl+C` copies the selected lines, and the status bar shows how many lines and how long they take.
 - **Copy** — `Ctrl+C`: the selected text, or without a text selection the current line. The lines are copied as they are shown — with the selected fields when the log shows them. When the fields of a schema are computed in the background (a template with a regular expression), the copy is prepared in the background too: the status bar says **Copying N lines…** and then **Copied N lines**.
 - **`Space`** (while the log has the focus) — wrap / unwrap the current line, the same as `View → Wrap / Unwrap Current Line` and the `+N` / `−` toggle; the key can be reassigned in Settings.
 - **Right-click → context menu:**
@@ -441,4 +442,5 @@ A session is a snapshot of the whole window in a `*.dlsession` file: open it lat
 | Set / clear time zero | `Ctrl+Shift+D` |
 | Extend selection by character | `Shift+←/→` |
 | Extend selection by token | `Ctrl+Shift+←/→` |
+| Extend selection by lines | `Shift+↑/↓`, `Shift+PgUp/PgDn`, `Shift+Home/End`, `Shift`+click |
 | Show/Hide panels | `Ctrl+F1`, `Ctrl+F3…F12` |
