@@ -260,6 +260,7 @@ private:
     QToolButton* m_cancelExportButton = nullptr;
     QToolButton* m_cancelUnpackButton = nullptr; // F-2: распаковка активной вкладки
     bool m_unpackStatusShown = false;            // строка состояния показывает распаковку
+    class CurrentFileLabel* m_currentFileLabel = nullptr;   // имя файла текущей строки слитой вкладки (U-61)
     class EncodingIndicator* m_encodingIndicator = nullptr; // кодировка файла текущей строки
     class LineFormatIndicator* m_lineFormatIndicator = nullptr; // формат строк файла (F-17, шаг 7)
 

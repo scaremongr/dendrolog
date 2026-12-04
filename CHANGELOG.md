@@ -93,6 +93,13 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Changed
 
+- **The status bar names the file once** (U-61). In a tab of several files the
+  line format and encoding indicators no longer both start with the name of
+  the current line's file (*worker-eu-2.log: Plain text (auto)* next to
+  *worker-eu-2.log: UTF-8 (auto)*): the name is one label before them,
+  shortened in the middle when long, with the full path in its tooltip. The
+  indicators read as on a one-file tab; their tooltips still name the file.
+
 - **File labels without the common extension** (U-59). In a tab of several
   files the label column no longer repeats an extension all the files share
   (`.log`, `.log.gz`, `.txt`): `api-gateway-us-1.log` and `worker-eu-2.log`

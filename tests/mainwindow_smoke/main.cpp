@@ -30,6 +30,7 @@
 #include "bookmarkstore.h"
 #include "compactstyle.h"
 #include "directoryscanner.h"
+#include "currentfilelabel.h"
 #include "encodingindicator.h"
 #include "entrydetailspanel.h"
 #include "filelegend.h"
@@ -2285,9 +2286,44 @@ void scenarioFileMemory(MainWindow& win, const Fixtures& fx)
 }
 
 // Объединение вкладок: контекстное меню заголовка и перетаскивание.
+// Строка статуса слитой вкладки (U-61): имя файла текущей строки — одной
+// подписью перед индикаторами, индикаторы без имени, подсказки называют файл.
+void checkStatusFileName(MainWindow& win, LogViewWidget* tab)
+{
+    auto* label = win.findChild<CurrentFileLabel*>(QStringLiteral("currentFileLabel"));
+    auto* encoding = win.findChild<EncodingIndicator*>(QStringLiteral("encodingIndicator"));
+    auto* format = win.findChild<LineFormatIndicator*>(QStringLiteral("lineFormatIndicator"));
+    check(label && encoding && format, QStringLiteral("status bar: file name label and indicators"));
+    if (!label || !encoding || !format || !tab)
+        return;
+    for (const LogFilePtr& file : tab->loadedFiles()) {
+        int row = -1;
+        for (int r = 0; r < tab->model()->rowCount() && row < 0; ++r)
+            if (tab->model()->keyAt(r).file == file)
+                row = r;
+        if (row < 0)
+            continue;
+        tab->view()->goToRow(row);
+        QCoreApplication::processEvents();
+        const QString name = file->shortName();
+        win.statusBar()->layout()->activate();
+        check(label->isVisible() && label->text() == name && label->toolTip() == file->nativeDisplayPath()
+                  && !encoding->text().contains(name) && !format->text().contains(name)
+                  && encoding->toolTip().contains(name) && format->toolTip().contains(name)
+                  && label->geometry().right() < format->geometry().left(),
+              QStringLiteral("status bar, line of %1: «%2» | «%3» | «%4»")
+                  .arg(name, label->text(), format->text(), encoding->text()));
+    }
+}
+
 void scenarioMerge(MainWindow& win, const Fixtures& fx)
 {
     section(QStringLiteral("merge tabs"));
+    {
+        tabs(win)->setCurrentIndex(tabIndexForFile(win, fx.b));
+        auto* label = win.findChild<CurrentFileLabel*>(QStringLiteral("currentFileLabel"));
+        check(label && label->isHidden(), QStringLiteral("status bar: no file name label on a one-file tab"));
+    }
     // Перетаскивание вкладки на вкладку (LogTabBar → mergeTabsRequested):
     // сигнал вместо мыши — жест таббара проверяется не здесь.
     const int from = tabIndexForFile(win, fx.c);
@@ -2319,6 +2355,7 @@ void scenarioMerge(MainWindow& win, const Fixtures& fx)
           QStringLiteral("tab context menu merges all tabs"));
     check(waitAllLoaded(win), QStringLiteral("merged tab loads"));
     check(currentTab(win)->fileCount() == 3, QStringLiteral("merged tab has three files"));
+    checkStatusFileName(win, currentTab(win));
 
     // Ctrl+Shift+T возвращает слитую вкладку целиком.
     pressCommand(win, QStringLiteral("closeTab"));

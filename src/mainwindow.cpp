@@ -30,6 +30,7 @@
 #include "cardframe.h"
 #include "apptheme.h"
 #include "levelbuttons.h"
+#include "currentfilelabel.h"
 #include "updatechecker.h"
 #include "stdinspooler.h"
 #include "commandspooler.h"
@@ -2383,6 +2384,8 @@ void MainWindow::setupStatusBar()
     m_progressBar->setFixedWidth(200);
     m_progressBar->hide();
     ui->statusbar->addPermanentWidget(m_progressBar);
+    m_currentFileLabel = new CurrentFileLabel(this); // файл текущей строки слитой вкладки (U-61)
+    ui->statusbar->addPermanentWidget(m_currentFileLabel);
     m_lineFormatIndicator = new LineFormatIndicator(this); // формат строк (F-17, шаг 7)
     ui->statusbar->addPermanentWidget(m_lineFormatIndicator);
     m_encodingIndicator = new EncodingIndicator(this); // логика — во вкладке (F-1)
@@ -3209,6 +3212,7 @@ void MainWindow::onCurrentTabChanged(int index)
         updateLineInfoLabel(-1, 0);
     }
     updateTabCommands();
+    m_currentFileLabel->setTab(currentView);
     m_encodingIndicator->setTab(currentView);
     m_lineFormatIndicator->setTab(currentView);
     updateSelectionSummary();

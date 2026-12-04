@@ -206,6 +206,8 @@ set(DENDROLOG_WIDGETS_SOURCES
     src/levelbuttons.h
     src/levelbuttons.cpp
     src/filelegend.cpp
+    src/currentfilelabel.h
+    src/currentfilelabel.cpp
     src/encodingindicator.h
     src/encodingindicator.cpp
     src/lineformatindicator.h
