@@ -5,6 +5,8 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
+
 class LogModel;
 
 // ============================================================================
@@ -100,6 +102,46 @@ SelectionSummary summarizeSelection(const LogModel& model, QVector<RowRange> ran
 QString selectionText(const SelectionSummary& summary);
 // Подсказка: точные моменты «From … to …», пусто без времени.
 QString selectionToolTip(const SelectionSummary& summary);
+
+// ----------------------------------------------------------------------------
+// Разрывы во времени (U-25): черта между соседними ПОКАЗАННЫМИ строками,
+// чьи метки расходятся больше порога.
+//   • Пара — первая показанная строка записи с меткой и её предыдущая
+//     (previousTimedRow, тот же проход, что у колонки Δ); черта — над первой.
+//     Отрицательный разрыв (одно-файловая индексная вкладка «не по порядку»)
+//     и нулевой — не разрыв.
+//   • Порог: настройка > 0 — секунды; 0 — «авто»: 10 × медиана
+//     положительных разрывов строк экрана (верхняя медиана), округлённая
+//     вверх до ступени ряда 1, 2, 5, 10, 15, 30 мин; 1, 2, 6, 12 ч; сутки (и
+//     дальше целые сутки), не меньше kMinGapMs; меньше kMinAutoGaps разрывов
+//     на экране — kMinGapMs. Ступени держат порог при прокрутке: черта не
+//     мерцает от малых сдвигов медианы.
+//   • Считается только для строк экрана: O(строк экрана), проход назад — у
+//     верхней строки и после серий строк без меток (предел kMaxBackScan).
+// ----------------------------------------------------------------------------
+constexpr qint64 kMinGapMs = 60 * 1000;
+constexpr int kMinAutoGaps = 3;
+constexpr int kAutoGapFactor = 10;
+
+struct TimeGap {
+    int row = -1;       // первая показанная строка записи; черта — над ней
+    int previousRow = -1;
+    qint64 ms = 0;      // момент строки минус момент предыдущей, > 0
+};
+
+// Ступень ряда, не меньшая ms (не меньше kMinGapMs).
+qint64 roundGapThreshold(qint64 ms);
+// Порог по положительным разрывам экрана и настройке [View] timeGapSeconds.
+qint64 gapThreshold(QVector<qint64> positiveGapsMs, int settingSeconds);
+// Положительные разрывы строк first..last (включительно). previous —
+// предыдущая строка с меткой (по умолчанию previousTimedRow; view отдаёт
+// свою с памятью долгих проходов).
+QVector<TimeGap> rowGaps(const LogModel& model, int first, int last,
+                         const std::function<int(int)>& previous = {});
+// Разрывы строк first..last больше порога; *threshold — порог.
+QVector<TimeGap> timeGaps(const LogModel& model, int first, int last, int settingSeconds,
+                          qint64* threshold = nullptr,
+                          const std::function<int(int)>& previous = {});
 
 } // namespace TimeDelta
 

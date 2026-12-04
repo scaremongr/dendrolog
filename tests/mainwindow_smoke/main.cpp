@@ -1173,6 +1173,26 @@ void scenarioSelectionSummary(MainWindow& win, const Fixtures& fx)
     check(testdocs::settle(*a->model()), QStringLiteral("selection summary: show all settles"));
     view->clearTextSelection();
     check(settled(a) && label->isHidden(), QStringLiteral("selection summary: cleared"));
+
+    // U-62: выделение строк с клавиатуры и Shift+щелчком — та же сводка.
+    view->goToRow(50);
+    view->setFocus();
+    check(settled(a) && label->isHidden(), QStringLiteral("selection summary: one line before Shift+Down"));
+    for (int i = 0; i < 3; ++i)
+        QTest::keyClick(view, Qt::Key_Down, Qt::ShiftModifier);
+    const QString keys = expected(*a->model(), 50, 53);
+    check(settled(a) && label->isVisible() && label->text() == keys,
+          QStringLiteral("selection summary: Shift+Down ×3 — \"%1\" (expected \"%2\")").arg(label->text(), keys));
+    view->goToRow(60);
+    check(settled(a) && label->isHidden(), QStringLiteral("selection summary: a plain go to drops it"));
+    const QRect target = view->visualRect(a->model()->index(64, 0));
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::ShiftModifier,
+                      QPoint(view->textLeft() + 20, target.top() + view->fontMetrics().height() / 2));
+    const QString click = expected(*a->model(), 60, 64);
+    check(settled(a) && label->isVisible() && label->text() == click,
+          QStringLiteral("selection summary: Shift+click — \"%1\" (expected \"%2\")").arg(label->text(), click));
+    view->clearTextSelection();
+    check(settled(a) && label->isHidden(), QStringLiteral("selection summary: cleared again"));
 }
 
 void scenarioTabSwitch(MainWindow& win, const Fixtures& fx)
@@ -2770,6 +2790,41 @@ void scenarioAnsiColors(MainWindow& win, const QDir& dir)
         }
         view->clearTextSelection();
     }
+
+    // Разрывы во времени (U-25): View → Time Gaps — общая настройка, команда
+    // без сочетания; рисуют только view вкладок, выдача Search — нет.
+    {
+        AppSettings::instance().setTimeGaps(true); // свип меню мог выключить
+        settle();
+        QAction* gaps = win.findChild<QAction*>(QStringLiteral("timeGapsAction"));
+        check(gaps && menuAction(win, QStringLiteral("Time Gaps")) == gaps && gaps->isChecked()
+                  && command(win, QStringLiteral("timeGaps")) == gaps && gaps->shortcut().isEmpty(),
+              QStringLiteral("View → Time Gaps exists, is a command without a key and is on"));
+        const auto shownIn = [&]() {
+            int tabsShown = 0, others = 0;
+            for (LogListView* v : win.findChildren<LogListView*>()) {
+                bool inTab = false;
+                for (LogViewWidget* t : win.findChildren<LogViewWidget*>())
+                    inTab = inTab || t->view() == v;
+                (inTab ? tabsShown : others) += v->timeGapsShown() ? 1 : 0;
+            }
+            return qMakePair(tabsShown, others);
+        };
+        check(view->timeGapsShown() && shownIn().second == 0,
+              QStringLiteral("the tab view shows time gaps, no other view does (%1 others)").arg(shownIn().second));
+        if (gaps) {
+            gaps->trigger();
+            settle();
+            check(!AppSettings::instance().timeGaps() && !view->timeGapsShown() && shownIn().first == 0
+                      && iniViewValue("timeGaps") == "false",
+                  QStringLiteral("View → Time Gaps turns them off in every tab and in the ini"));
+            gaps->trigger();
+            settle();
+            check(AppSettings::instance().timeGaps() && view->timeGapsShown() && gaps->isChecked()
+                      && iniViewValue("timeGaps") == "true",
+                  QStringLiteral("and on again"));
+        }
+    }
     if (QAction* close = command(win, QStringLiteral("closeTab")))
         close->trigger();
     check(waitFor([&]() { return tabs(win)->count() == before; }), QStringLiteral("colored tab closes"));
@@ -3205,6 +3260,8 @@ void checkHelpShortcutTable()
         {QStringLiteral("Set / clear time zero"), {QStringLiteral("timeZero")}},
         {QStringLiteral("Extend selection by character"), {}},
         {QStringLiteral("Extend selection by token"), {}},
+        {QStringLiteral("Extend selection by lines"), {}},
+        {QStringLiteral("Show / hide time gaps between lines"), {QStringLiteral("timeGaps")}},
     };
 
     const QStringList en = helpTableRows(QStringLiteral(":/help/help_en.md"), QStringLiteral("## Keyboard shortcuts"));

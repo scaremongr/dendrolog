@@ -915,6 +915,61 @@ static void checkOpenPanels(const QDir& dir)
         AppSettings::instance().setThemeMode(ThemeMode::System);
     }
 
+    // Разрывы во времени (U-25): черта и подпись — AppTheme::timeGapLine /
+    // timeGapText из палитры при отрисовке; вид после смены темы — как
+    // созданный в новой, черта — цветом своей темы.
+    {
+        QByteArray bytes;
+        const char* times[] = {"10:00:00", "10:00:01", "10:00:02", "10:07:00", "10:07:01", "10:07:02"};
+        for (int i = 0; i < 6; ++i)
+            bytes += QByteArray("2026-03-05 ") + times[i] + ".000 [w] INFO - step " + QByteArray::number(i) + '\n';
+        const QString path = testdocs::writeFile(dir, QStringLiteral("gaps.log"), bytes);
+        auto doc = std::make_shared<testdocs::Document>(testdocs::buildResident({path}, testdocs::buildSchema()));
+        const auto makeView = [doc]() -> std::unique_ptr<QWidget> {
+            auto view = std::make_unique<LogListView>();
+            view->setModel(doc->model.get());
+            view->setTimeGapsAllowed(true);
+            return view;
+        };
+        AppSettings::instance().setTimeGaps(true);
+        checkRepaintsOnThemeChange("Log view, time gaps", makeView);
+        for (const ThemeMode mode : {ThemeMode::Light, ThemeMode::Dark}) {
+            AppSettings::instance().setThemeMode(mode);
+            testdocs::pump(20);
+            std::unique_ptr<QWidget> w = shown(makeView);
+            auto* view = static_cast<LogListView*>(w.get());
+            testdocs::waitFor([&] { return !view->hasPendingLayout(); }, 5000);
+            const QVector<TimeDelta::TimeGap> gaps = view->timeGapsOnScreen();
+            CHECK(gaps.size() == 1 && gaps[0].row == 3 && gaps[0].ms == 418000,
+                  QStringLiteral("time gaps: one gap over row 3 (%1)").arg(gaps.size()));
+            if (gaps.size() != 1)
+                continue;
+            const QImage image = grabOf(*view->viewport());
+            const QPalette pal = view->palette();
+            QPalette other = pal;
+            const bool dark = pal.color(QPalette::Base).lightness() < 128;
+            other.setColor(QPalette::Base, dark ? Qt::white : Qt::black);
+            other.setColor(QPalette::Text, dark ? Qt::black : Qt::white);
+            const int y = view->visualRect(doc->model->index(3, 0)).top();
+            int mine = 0, foreign = 0, text = 0;
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor c = image.pixelColor(x, y);
+                mine += c == AppTheme::timeGapLine(pal);
+                foreign += c == AppTheme::timeGapLine(other);
+            }
+            const QRect label = view->timeGapLabelRect(3, 418000);
+            for (int yy = qMax(0, label.top()); yy <= qMin(image.height() - 1, label.bottom()); ++yy)
+                for (int xx = qMax(0, label.left()); xx <= qMin(image.width() - 1, label.right()); ++xx)
+                    text += image.pixelColor(xx, yy) != pal.color(QPalette::Base);
+            const char* name = dark ? "dark" : "light";
+            CHECK(mine > image.width() / 2 && foreign == 0,
+                  QStringLiteral("%1: the gap line in this theme's colour at y=%2 (%3 px, other theme %4, width %5)")
+                      .arg(name).arg(y).arg(mine).arg(foreign).arg(image.width()));
+            CHECK(text > 10, QStringLiteral("%1: the gap label has text (%2 px)").arg(name).arg(text));
+        }
+        AppSettings::instance().setThemeMode(ThemeMode::System);
+    }
+
     // Метки файлов слитой вкладки (U-23): полоса и метка — AppTheme::fileColor
     // из палитры; вид и легенда после смены темы — как созданные в новой.
     {

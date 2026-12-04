@@ -128,6 +128,12 @@ public:
     // highlightOccurrences, по умолчанию включено.
     bool highlightOccurrences() const { return m_highlightOccurrences; }
     void setHighlightOccurrences(bool enabled);
+    // Разрывы во времени между строками (U-25): [View] timeGaps, по
+    // умолчанию включено; порог — [View] timeGapSeconds, 0 — «авто».
+    bool timeGaps() const { return m_timeGaps; }
+    void setTimeGaps(bool enabled);
+    int timeGapSeconds() const { return m_timeGapSeconds; }
+    void setTimeGapSeconds(int seconds);
 
     // ---- Theme ---------------------------------------------------------- //
 
@@ -283,6 +289,8 @@ private:
     bool        m_timeDelta       { false };
     bool        m_ansiColors      { true };
     bool        m_highlightOccurrences { true };
+    bool        m_timeGaps        { true };
+    int         m_timeGapSeconds  { 0 };
     ThemeMode   m_themeMode       { ThemeMode::System };
     bool        m_autoReload      { false };
     int         m_autoReloadIntervalSecs { 2 };

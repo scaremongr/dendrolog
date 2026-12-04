@@ -57,6 +57,8 @@
 #include "viewidle.h"
 
 #include <QApplication>
+#include <QClipboard>
+#include <QTest>
 #include <QFrame>
 #include <QItemSelectionModel>
 #include <QPushButton>
@@ -1110,6 +1112,151 @@ static void checkKeyboard(const QString& name, LogListView& view)
 }
 
 // ---------------------------------------------------------------------------
+// U-62: выделение строк с клавиатуры и Shift+щелчком
+// ---------------------------------------------------------------------------
+
+static void pressShiftKey(LogListView& view, int key, Qt::KeyboardModifiers mods = Qt::ShiftModifier)
+{
+    QKeyEvent event(QEvent::KeyPress, key, mods);
+    QApplication::sendEvent(&view, &event);
+    idle();
+}
+
+static QString rowText(const LogListView& view, int row)
+{
+    return view.model()->data(view.model()->index(row, 0)).toString();
+}
+
+static QString rangesText(const QVector<TimeDelta::RowRange>& ranges)
+{
+    QStringList parts;
+    for (const TimeDelta::RowRange& r : ranges)
+        parts << QStringLiteral("%1..%2").arg(r.first).arg(r.last);
+    return parts.join(QLatin1Char(','));
+}
+
+// Скопированное Ctrl+C (без фоновых полей — синхронно).
+static QString copied(LogListView& view)
+{
+    QApplication::clipboard()->clear();
+    QKeyEvent event(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+    QApplication::sendEvent(&view, &event);
+    idle();
+    return QApplication::clipboard()->text();
+}
+
+static QString wholeRows(const LogListView& view, int first, int last)
+{
+    QStringList lines;
+    for (int r = first; r <= last; ++r)
+        lines << rowText(view, r);
+    return lines.join(QLatin1Char('\n'));
+}
+
+// Выделение — строки first..last, текущая строка и выбор пользователя —
+// активная, она видна (вид следует за активным краем).
+static void expectSelection(LogListView& view, int first, int last, int active, const QString& what)
+{
+    const QVector<TimeDelta::RowRange> ranges = view.selectedRowRanges();
+    CHECK(ranges.size() == 1 && ranges[0].first == first && ranges[0].last == last,
+          QStringLiteral("%1: выделены строки %2, ожидались %3..%4 %5")
+              .arg(what, rangesText(ranges)).arg(first).arg(last).arg(viewState(view)));
+    CHECK(view.hasTextSelection(), QStringLiteral("%1: нет выделения текста").arg(what));
+    CHECK(currentRow(view) == active && view.userSelectedRow() == active,
+          QStringLiteral("%1: текущая %2, выбор %3, ожидалась активная %4")
+              .arg(what).arg(currentRow(view)).arg(view.userSelectedRow()).arg(active));
+    CHECK(rowIntersectsViewport(view, active),
+          QStringLiteral("%1: активная строка %2 не на экране %3").arg(what).arg(active).arg(viewState(view)));
+}
+
+static void checkShiftSelection(const QString& name, LogListView& view)
+{
+    setContext(name + QStringLiteral(" / выделение строк (U-62)"));
+    auto* logModel = qobject_cast<LogModel*>(view.model());
+    const int rows = view.model()->rowCount();
+    if (rows < 400 || !logModel)
+        return;
+    const int historyBefore = logModel->navHistory().entries().size();
+
+    selectRow(view, 10);
+    view.setFollowTail(true);
+    view.scrollTo(view.model()->index(10, 0), QAbstractItemView::PositionAtCenter);
+    idle();
+    for (int i = 0; i < 3; ++i)
+        pressShiftKey(view, Qt::Key_Down);
+    expectSelection(view, 10, 13, 13, QStringLiteral("Shift+Down ×3"));
+    CHECK(!view.followTail(), QStringLiteral("Shift+Down снимает follow-tail"));
+    CHECK(copied(view) == wholeRows(view, 10, 13),
+          QStringLiteral("Shift+Down ×3: Ctrl+C — строки 10..13 целиком"));
+
+    // Через якорь вверх: якорная строка остаётся выделенной целиком.
+    for (int i = 0; i < 5; ++i)
+        pressShiftKey(view, Qt::Key_Up);
+    expectSelection(view, 8, 10, 8, QStringLiteral("Shift+Up ×5 через якорь"));
+    CHECK(copied(view) == wholeRows(view, 8, 10),
+          QStringLiteral("Shift+Up через якорь: Ctrl+C — строки 8..10 целиком"));
+
+    pressShiftKey(view, Qt::Key_PageDown);
+    const int afterPage = currentRow(view);
+    // С переносом строк страница бывает в две-три высокие строки.
+    CHECK(afterPage > 8, QStringLiteral("Shift+PgDn сдвинул активный край: %1").arg(afterPage));
+    expectSelection(view, qMin(10, afterPage), qMax(10, afterPage), afterPage, QStringLiteral("Shift+PgDn"));
+    CHECK(copied(view) == wholeRows(view, qMin(10, afterPage), qMax(10, afterPage)),
+          QStringLiteral("Shift+PgDn: Ctrl+C — строки 10..%1").arg(afterPage));
+
+    pressShiftKey(view, Qt::Key_End);
+    expectSelection(view, 10, rows - 1, rows - 1, QStringLiteral("Shift+End"));
+    pressShiftKey(view, Qt::Key_Home);
+    expectSelection(view, 0, 10, 0, QStringLiteral("Shift+Home"));
+
+    // Стрелка без Shift снимает выделение текста.
+    pressKey(view, Qt::Key_Down);
+    CHECK(!view.hasTextSelection() && currentRow(view) == 1,
+          QStringLiteral("Down без Shift снимает выделение (текущая %1)").arg(currentRow(view)));
+    CHECK(view.selectedRowRanges().size() == 1 && view.selectedRowRanges()[0].first == 1
+              && view.selectedRowRanges()[0].last == 1,
+          QStringLiteral("Down без Shift: выделена одна строка: %1").arg(rangesText(view.selectedRowRanges())));
+
+    // Shift+щелчок дальше экрана: строка 20 выбрана, вид ушёл к строке 300.
+    selectRow(view, 20);
+    const QModelIndex far = view.model()->index(300, 0);
+    view.scrollTo(far, QAbstractItemView::PositionAtTop);
+    idle();
+    CHECK(!rowIntersectsViewport(view, 20), QStringLiteral("строка 20 ушла с экрана %1").arg(viewState(view)));
+    const QRect target = view.visualRect(view.model()->index(305, 0));
+    const QPoint at(view.textLeft() + 4 * QFontMetrics(view.font()).horizontalAdvance(QLatin1Char('0')),
+                    target.top() + QFontMetrics(view.font()).height() / 2);
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::ShiftModifier, at);
+    idle();
+    expectSelection(view, 20, 305, 305, QStringLiteral("Shift+щелчок"));
+    {
+        const QString text = copied(view);
+        const QString head = wholeRows(view, 20, 304) + QLatin1Char('\n');
+        const QString tail = text.mid(head.size());
+        CHECK(text.startsWith(head) && !tail.isEmpty() && tail.size() < rowText(view, 305).size()
+                  && rowText(view, 305).startsWith(tail),
+              QStringLiteral("Shift+щелчок: Ctrl+C — строки 20..304 и начало 305-й до места щелчка (%1 знаков)")
+                  .arg(tail.size()));
+    }
+    // Тот же якорь: Shift+Down продолжает от места щелчка до конца 306-й.
+    pressShiftKey(view, Qt::Key_Down);
+    expectSelection(view, 20, 306, 306, QStringLiteral("Shift+щелчок, затем Shift+Down"));
+    // Обычный щелчок начинает заново (вид мог сдвинуться за 306-й).
+    view.scrollTo(view.model()->index(305, 0), QAbstractItemView::EnsureVisible);
+    idle();
+    const QRect again = view.visualRect(view.model()->index(305, 0));
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier,
+                      QPoint(at.x(), again.top() + QFontMetrics(view.font()).height() / 2));
+    idle();
+    CHECK(!view.hasTextSelection() && currentRow(view) == 305,
+          QStringLiteral("щелчок без Shift снимает выделение (текущая %1)").arg(currentRow(view)));
+
+    CHECK(logModel->navHistory().entries().size() == historyBefore,
+          QStringLiteral("выделение не пишет историю переходов (%1 → %2)")
+              .arg(historyBefore).arg(logModel->navHistory().entries().size()));
+}
+
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Полный лог (R-3): та же запись на том же месте экрана в обе стороны
@@ -1682,6 +1829,7 @@ int main(int argc, char** argv)
 
         checkGeometry(b.name, *view);
         checkKeyboard(b.name, *view);
+        checkShiftSelection(b.name, *view);
 
         for (const Trigger& t : allTriggers) {
             for (const double position : kPositions)
@@ -1719,6 +1867,7 @@ int main(int argc, char** argv)
         // держать текущую строку на экране, а последняя строка — достижима.
         checkGeometry(b.name + QStringLiteral(", перенос строк"), *view);
         checkKeyboard(b.name + QStringLiteral(", перенос строк"), *view);
+        checkShiftSelection(b.name + QStringLiteral(", перенос строк"), *view);
     }
     // Поля пришли позже с переносом строк: у резидентного высоты строк
     // меняются; у индексного перенос выключен (hugeRowMode) — тот же

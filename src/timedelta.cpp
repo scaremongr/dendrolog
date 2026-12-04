@@ -207,4 +207,72 @@ QString selectionToolTip(const SelectionSummary& summary)
         .arg(moment(summary.fromMs), moment(summary.toMs), formatDetailed(summary.durationMs).mid(1));
 }
 
+qint64 roundGapThreshold(qint64 ms)
+{
+    static constexpr qint64 kSteps[] = {
+        kMinute, 2 * kMinute, 5 * kMinute, 10 * kMinute, 15 * kMinute, 30 * kMinute,
+        kHour, 2 * kHour, 6 * kHour, 12 * kHour, kDay,
+    };
+    if (ms <= kMinGapMs)
+        return kMinGapMs;
+    for (const qint64 step : kSteps)
+        if (ms <= step)
+            return step;
+    // Дальше — целые сутки; годы 0001–9999 не переполняют.
+    return (ms + kDay - 1) / kDay * kDay;
+}
+
+qint64 gapThreshold(QVector<qint64> positiveGapsMs, int settingSeconds)
+{
+    if (settingSeconds > 0)
+        return qint64(settingSeconds) * kSecond;
+    if (positiveGapsMs.size() < kMinAutoGaps)
+        return kMinGapMs;
+    const auto mid = positiveGapsMs.begin() + positiveGapsMs.size() / 2;
+    std::nth_element(positiveGapsMs.begin(), mid, positiveGapsMs.end());
+    const qint64 median = *mid;
+    // 10 × медиана: медиана — до 10^17 мс (годы 0001–9999 < 3,2·10^14).
+    return roundGapThreshold(median * kAutoGapFactor);
+}
+
+QVector<TimeGap> rowGaps(const LogModel& model, int first, int last,
+                         const std::function<int(int)>& previous)
+{
+    QVector<TimeGap> out;
+    first = qMax(0, first);
+    last = qMin(last, model.rowCount() - 1);
+    for (int row = first; row <= last; ++row) {
+        // Метка, первая показанная строка записи; «нулевая» не мешает.
+        if (!needsPrevious(model, row, /*ignoreZero=*/true))
+            continue;
+        const int prev = previous ? previous(row) : previousTimedRow(model, row);
+        if (prev < 0)
+            continue;
+        const qint64 prevMs = model.visibleMetaAt(prev).timestampMs;
+        const qint64 ms = model.visibleMetaAt(row).timestampMs;
+        if (!hasTimestampMs(prevMs) || !hasTimestampMs(ms) || ms <= prevMs)
+            continue;
+        out.push_back({row, prev, ms - prevMs});
+    }
+    return out;
+}
+
+QVector<TimeGap> timeGaps(const LogModel& model, int first, int last, int settingSeconds,
+                          qint64* threshold, const std::function<int(int)>& previous)
+{
+    const QVector<TimeGap> all = rowGaps(model, first, last, previous);
+    QVector<qint64> values;
+    values.reserve(all.size());
+    for (const TimeGap& g : all)
+        values.push_back(g.ms);
+    const qint64 limit = gapThreshold(values, settingSeconds);
+    if (threshold)
+        *threshold = limit;
+    QVector<TimeGap> out;
+    for (const TimeGap& g : all)
+        if (g.ms > limit)
+            out.push_back(g);
+    return out;
+}
+
 } // namespace TimeDelta

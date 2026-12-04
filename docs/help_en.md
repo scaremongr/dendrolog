@@ -56,6 +56,7 @@ filtering, highlighting and live reload.
 - **The selected word in every visible line.** Double-click a word (say, a `requestId`) or select text inside one line with the mouse, and the same text is softly boxed in grey in all the other lines on the screen — you see where else it occurs without searching. The match is case-sensitive and uses the text as shown. A selection shorter than 2 characters, longer than 200, of spaces only or across several lines highlights nothing; clearing the selection clears the boxes. Turn it off with **View → Highlight Selected Text** (on by default; applies to every tab and the Search panel).
 - **Double-click recognises:** quoted strings, timestamps, URLs, file paths, hex literals, IP addresses, filenames, numbers, words. Consecutive separators are selected as a group; clicking whitespace selects only the whitespace (no jump to the next word).
 - **Extend selection with the keyboard:** `Shift+←/→` by character, `Ctrl+Shift+←/→` by token/block.
+- **Select lines:** `Shift`+click extends the selection to the clicked place across any number of lines (scroll first if it is far away); `Shift+↑/↓`, `Shift+PgUp/PgDn` and `Shift+Home/End` extend it line by line — down to the end of the line, up to its start. Without a selection it starts from the whole current line; the current line follows the moving end and the view follows it. The arrows without `Shift` or a plain click drop the selection. `Ctrl+C` copies the selected lines, and the status bar shows how many lines and how long they take.
 - **Copy** — `Ctrl+C`: the selected text, or without a text selection the current line. The lines are copied as they are shown — with the selected fields when the log shows them. When the fields of a schema are computed in the background (a template with a regular expression), the copy is prepared in the background too: the status bar says **Copying N lines…** and then **Copied N lines**.
 - **`Space`** (while the log has the focus) — wrap / unwrap the current line, the same as `View → Wrap / Unwrap Current Line` and the `+N` / `−` toggle; the key can be reassigned in Settings.
 - **Right-click → context menu:**
@@ -275,6 +276,7 @@ The answer is checked before it is shown: a template that does not compile, or p
 - "Previous" means the previous line the tab shows: under a filter the delta is measured between the shown lines. The delta stands on the first shown line of an entry; the other lines of a multi-line entry (a stack trace) share its time and stay blank, and so does a line without a timestamp. A line earlier than the one above it (a merged tab, a large log in file order) gets a negative delta: `−1 h 01 m`.
 - **Time zero:** right-click a line → **Set as Time Zero**, or select it and press `Ctrl+Shift+D` (`Go → Set / Clear Time Zero`). While a time zero is set, the column shows the time from it on every entry (lines before it — with `−`); the zero line itself shows `= 0`. The same command on the zero line — or **Clear Time Zero** in any line's context menu — clears it. A line without a timestamp cannot be the zero. The zero stays through filters (a hidden zero still counts), tail updates, reloads and the switch to the large-file mode; each tab has its own, and it is not saved.
 - **Entry Details** always shows both deltas of the selected line under its header: `Δ previous` and `Δ time zero` (from a minute on — with the exact milliseconds). The tooltip of a delta cell shows the same.
+- **Time gaps** (`View → Time Gaps`, on by default): where the timestamps of two neighbouring shown entries are far apart, a thin line runs along the border between them with the gap at the right — `+5 m 12 s`. The pauses in a log are visible while scrolling, without the delta column. The lines do not move or change height; a line earlier than the one above it (a large log in file order) gets no gap line. The threshold is automatic: ten times the typical gap between the entries on the screen, rounded up to 1, 2, 5, 10, 15 or 30 minutes, 1, 2, 6 or 12 hours or a day, and never below a minute (with fewer than three gaps on the screen — a minute). A fixed threshold in seconds is the `timeGapSeconds` key of the `[View]` group in `DendroLog.ini` (`0` — automatic). Only the tabs draw gaps, not the Search panel.
 
 ## Next and previous error
 
@@ -439,8 +441,10 @@ A session is a snapshot of the whole window in a `*.dlsession` file: open it lat
 | File labels: Name / Color Only / Hidden | — (menu View → File Labels; right-click the margin or a column) |
 | Show / hide line numbers | — (menu View → Line Numbers; right-click the margin or a column) |
 | Show / hide the time delta column | — (menu View → Time Delta; right-click the margin or a column) |
+| Show / hide time gaps between lines | — (menu View → Time Gaps) |
 | Highlight selected text in visible lines | — (menu View → Highlight Selected Text) |
 | Set / clear time zero | `Ctrl+Shift+D` |
 | Extend selection by character | `Shift+←/→` |
 | Extend selection by token | `Ctrl+Shift+←/→` |
+| Extend selection by lines | `Shift+↑/↓`, `Shift+PgUp/PgDn`, `Shift+Home/End`, `Shift`+click |
 | Show/Hide panels | `Ctrl+F1`, `Ctrl+F3…F12` |

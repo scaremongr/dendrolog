@@ -207,6 +207,8 @@ LogViewWidget::LogViewWidget(QWidget *parent)
     // Контекстное меню строки: закладка и заметка к ней.
     m_view->setBookmarkActionsEnabled(true);
     m_view->setTimeZeroActionsEnabled(true);
+    // Разрывы во времени (U-25) — только у view вкладки.
+    m_view->setTimeGapsAllowed(true);
     connect(m_view, &LogListView::bookmarkActionRequested, this,
             [this](int row, LogListView::BookmarkAction action) {
         if (action == LogListView::BookmarkAction::Toggle) {
