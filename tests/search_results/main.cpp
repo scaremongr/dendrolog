@@ -371,6 +371,60 @@ static void testProvisionalLiveSearch(const QDir& dir, const QString& schema)
     }
 }
 
+// Поиск правилом на запись целиком (F-25): выдача — записи, чья первая
+// строка содержит образец, со всеми строками; продолжение, дописанное
+// отдельной порцией, приходит в выдачу вставкой. Оба бэкенда.
+static void testEntrySearch(const QDir& dir, const QString& schema)
+{
+    QByteArray base;
+    for (int i = 0; i < 50; ++i) {
+        base += logLine(i, "INFO", (i % 5 == 0 ? "NEEDLE record " : "plain record ") + QByteArray::number(i));
+        // Трейс записи без образца в первой строке упоминает его — построчное
+        // правило нашло бы эту строку, правило на запись — нет.
+        base += "    at Frame.call" + QByteArray(i % 5 == 1 ? " NEEDLE" : "") + "\n";
+        base += "    at Frame.next\n";
+    }
+    FilterRuleSet rules;
+    FilterRule rule;
+    rule.text = QStringLiteral("NEEDLE");
+    rule.wholeEntry = true;
+    rules.rules.append(rule);
+    rules.bindFields({"Timestamp", "Thread", "Level", "Message"});
+    for (const bool indexed : {true, false}) {
+        const QString tag = (indexed ? QStringLiteral("indexed") : QStringLiteral("resident"))
+                          + QStringLiteral(" whole-entry search");
+        const QString path = testdocs::writeFile(dir, "entry-search-" + tag + ".log", base);
+        auto doc = indexed ? testdocs::buildIndexed({path}, schema)
+                           : testdocs::buildResident({path}, schema);
+        SearchResultsController c;
+        c.setSource(doc.model.get());
+        c.search(rules);
+        CHECK(waitResults(c, 30), tag + ": 10 entries with their stack traces");
+        bool allOfMatching = true;
+        for (int row = 0; row < c.model()->rowCount(); ++row) {
+            const auto e = c.model()->entryAt(row);
+            const int record = (e->originalLineNumber() - 1) / 3;
+            allOfMatching = allOfMatching && record % 5 == 0;
+        }
+        CHECK(allOfMatching, tag + ": only lines of entries whose first line has the text");
+
+        int resets = 0;
+        QObject::connect(c.model(), &QAbstractItemModel::modelReset, c.model(), [&] { ++resets; });
+        const auto append = [&](const QByteArray& bytes) {
+            return indexed ? testdocs::appendIndexedTail(doc, 0, bytes, schema)
+                           : testdocs::appendResidentTail(doc, 0, bytes, schema);
+        };
+        CHECK(append(logLine(200, "ERROR", "NEEDLE tail")), tag + ": append a head");
+        CHECK(waitResults(c, 31), tag + ": the appended head is found");
+        CHECK(append("    at Tail.call\n    at Tail.next\n"), tag + ": append its continuation");
+        CHECK(waitResults(c, 33), tag + ": the continuation follows its entry into the results");
+        CHECK(append(logLine(201, "INFO", "plain tail") + "    at Other.call NEEDLE\n"),
+              tag + ": append an entry without the text");
+        CHECK(waitResults(c, 33), tag + ": its continuation with the text stays out");
+        CHECK(resets == 0, tag + ": appends come as inserts, not a full search");
+    }
+}
+
 // Метки и цвета файлов выдачи — у вкладки-источника (S-14): совпадения в
 // одном файле из трёх не делают выдачу «одно-файловой» с другими метками.
 static void testLabelsFromSource(const QDir& dir, const QString& schema)
@@ -727,6 +781,7 @@ int main(int argc, char** argv)
     testLiveSearch(dir, schema, path);
     testEncodingLiveSearch(dir, schema);
     testProvisionalLiveSearch(dir, schema);
+    testEntrySearch(dir, schema);
     std::fprintf(stdout, "Search results: %d failure(s)\n", failures);
     return failures ? 1 : 0;
 }

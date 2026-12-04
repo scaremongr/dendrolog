@@ -4978,10 +4978,12 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
         break;
     }
     // Шаблон строки (U-24, док Patterns — F-15): text — регекс шаблона,
-    // правило Text Filters вкладки, как у выделенного текста.
+    // правило Text Filters вкладки на запись целиком (F-25): шаблон — у
+    // первой строки записи, её продолжения (стек-трейс) идут с ней.
     case LogListView::TextAction::PatternShowOnly:
     case LogListView::TextAction::PatternHide:
-        addQuickFilter(text, action == LogListView::TextAction::PatternHide, QString(), /*regex=*/true);
+        addQuickFilter(text, action == LogListView::TextAction::PatternHide, QString(), /*regex=*/true,
+                       /*wholeEntry=*/true);
         break;
     case LogListView::TextAction::PatternGoToNext: {
         if (!m_activeLogView)
@@ -4994,7 +4996,8 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
     }
 }
 
-void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString& fieldName, bool regex)
+void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString& fieldName, bool regex,
+                                bool wholeEntry)
 {
     LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
     if (!m_filterPanel || !model || text.isEmpty())
@@ -5010,13 +5013,13 @@ void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString
     const bool panelDescribesTab = panelRules == applied
         || (!panelRules.isActive() && !applied.isActive());
     if (panelDescribesTab) {
-        m_filterPanel->addQuickRule(text, exclude, fieldName, regex);
+        m_filterPanel->addQuickRule(text, exclude, fieldName, regex, wholeEntry);
         applyTextFiltersToActiveView();
         ui->textFilterDockWidget->show();
         ui->textFilterDockWidget->raise();
     } else {
         FilterRuleSet rules = applied;
-        rules.rules.append(m_filterPanel->quickRule(text, exclude, fieldName, regex));
+        rules.rules.append(m_filterPanel->quickRule(text, exclude, fieldName, regex, wholeEntry));
         FieldSchemaController::bindRules(m_activeLogView, rules);
         model->setFilterRules(rules);
         refreshMainViewHighlights(m_activeLogView);

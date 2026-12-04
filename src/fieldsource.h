@@ -134,8 +134,12 @@ public:
     // файла file (token уникален среди записей прохода). headText — текст
     // первой строки записи, если известен (живёт, пока курсор на этой записи;
     // QString копируется без копии данных); nullptr — fetch по требованию.
-    void setLine(quint64 token, const LogFile* file, qint64 line, const QString* headText)
+    // ownRecord — строка свободного текста (LogEntry::isPlainText): для
+    // правила на запись целиком (F-25) она сама себе запись.
+    void setLine(quint64 token, const LogFile* file, qint64 line, const QString* headText,
+                 bool ownRecord = false)
     {
+        m_ownRecord = ownRecord;
         if (m_hasRecord && token == m_token && file == m_file)
             return;
         m_hasRecord = true;
@@ -154,7 +158,11 @@ public:
         }
     }
 
-    // Память ответов правил по полю на текущей записи: -1 — не считали.
+    // Строка, сообщённая последним setLine, — свободный текст (F-25).
+    bool lineIsOwnRecord() const { return m_ownRecord; }
+
+    // Память ответов правил на текущей записи (по полю и на запись целиком):
+    // -1 — не считали.
     int ruleState(int rule) const
     {
         return rule < m_ruleState.size() ? m_ruleState[rule] : -1;
@@ -189,6 +197,7 @@ private:
     void* m_context = nullptr;
 
     bool m_hasRecord = false;
+    bool m_ownRecord = false;
     quint64 m_token = 0;
     const LogFile* m_file = nullptr;
     qint64 m_line = 0;

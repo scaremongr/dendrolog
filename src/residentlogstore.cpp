@@ -94,7 +94,7 @@ void ResidentLogStore::mergeSortedBatch(const QVector<std::shared_ptr<LogEntry>>
     passing.reserve(sortedBatch.size());
     const FieldScanner scanner = m_model.fieldSource().scanner();
     FieldRecordCursor record(&scanner);
-    FieldRecordCursor* const fields = m_model.filterRules().needsFields() ? &record : nullptr;
+    FieldRecordCursor* const fields = m_model.filterRules().needsRecord() ? &record : nullptr;
     for (const auto& e : sortedBatch) {
         if (passesFilters(e, fields))
             passing.append(e);
@@ -152,7 +152,7 @@ void ResidentLogStore::startBatchFilterJob(const QVector<std::shared_ptr<LogEntr
     QFuture<FilterResult> future = QtConcurrent::run(
         [sortedBatch, hidden, levels, startTime, endTime, rules, scanner, cancel]() -> FilterResult {
             FieldRecordCursor record(&scanner);
-            FieldRecordCursor* const fields = rules.needsFields() ? &record : nullptr;
+            FieldRecordCursor* const fields = rules.needsRecord() ? &record : nullptr;
             FilterResult passing;
             for (qsizetype i = 0; i < sortedBatch.size(); ++i) {
                 if ((i & 0x3FF) == 0 && cancel->load(std::memory_order_relaxed))
@@ -876,7 +876,7 @@ void ResidentLogStore::rebuildFilteredEntries()
 
     const FieldScanner scanner = m_model.fieldSource().scanner();
     FieldRecordCursor record(&scanner);
-    FieldRecordCursor* const fields = m_model.filterRules().needsFields() ? &record : nullptr;
+    FieldRecordCursor* const fields = m_model.filterRules().needsRecord() ? &record : nullptr;
     for (const auto& entry : m_allEntries) {
         if (passesFilters(entry, fields)) {
             m_filteredEntries.push_back(entry);
@@ -931,7 +931,7 @@ void ResidentLogStore::startFilterJob()
     QFuture<FilterResult> future = QtConcurrent::run(
         [entries, hidden, levels, startTime, endTime, rules, scanner, cancel]() -> FilterResult {
             FieldRecordCursor record(&scanner);
-            FieldRecordCursor* const fields = rules.needsFields() ? &record : nullptr;
+            FieldRecordCursor* const fields = rules.needsRecord() ? &record : nullptr;
             FilterResult passing;
             passing.reserve(entries.size());
             for (qsizetype i = 0; i < entries.size(); ++i) {

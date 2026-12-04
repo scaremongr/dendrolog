@@ -15,6 +15,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -67,7 +68,7 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
     headerRow->addWidget(m_fieldCombo, /*stretch=*/1);
 
     m_gearButton = makeToolButton(QStringLiteral("⚙"),
-        tr("Advanced: case sensitivity and regular-expression mode."));
+        tr("Advanced: case sensitivity, regular-expression mode and whole entry."));
     m_gearButton->setCheckable(true);
     headerRow->addWidget(m_gearButton);
 
@@ -111,6 +112,25 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
     advLayout->addWidget(m_regexCheckBox);
     advLayout->addStretch(1);
 
+    // Область правила (F-25) — своей строкой: узкой панели три флажка в ряд
+    // не уместить.
+    m_wholeEntryChoice = rule.wholeEntry;
+    m_wholeEntryCheckBox = new QCheckBox(tr("Whole entry"), this);
+    m_wholeEntryCheckBox->setObjectName(QStringLiteral("filterRuleWholeEntry"));
+    m_wholeEntryCheckBox->setChecked(rule.wholeEntry);
+    auto* entryRow = new QWidget(this);
+    auto* entryLayout = new QHBoxLayout(entryRow);
+    entryLayout->setContentsMargins(4, 0, 0, 0);
+    entryLayout->addWidget(m_wholeEntryCheckBox);
+    entryLayout->addStretch(1);
+    auto* advanced = new QWidget(this);
+    auto* advancedLayout = new QVBoxLayout(advanced);
+    advancedLayout->setContentsMargins(0, 0, 0, 0);
+    advancedLayout->setSpacing(2);
+    advancedLayout->addWidget(m_advancedRow);
+    advancedLayout->addWidget(entryRow);
+    m_advancedRow = advanced;
+
     m_advancedRow->setVisible(false);
     rows->addWidget(m_advancedRow);
 
@@ -123,7 +143,15 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
     // ---- Сигналы ------------------------------------------------------ //
     connect(m_textEdit, &QLineEdit::returnPressed, this, &FilterRuleCard::applyShortcutPressed);
     connect(m_textEdit, &QLineEdit::textChanged, this, [this]() { updateRegexValidity(); });
-    connect(m_fieldCombo, &QComboBox::currentIndexChanged, this, [this]() { updateRegexValidity(); });
+    connect(m_fieldCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        updateWholeEntry();
+        updateRegexValidity();
+    });
+    connect(m_wholeEntryCheckBox, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_wholeEntryCheckBox->isEnabled())
+            m_wholeEntryChoice = on;
+        updateGearHighlight();
+    });
     connect(m_gearButton, &QToolButton::toggled, this, [this](bool on) {
         m_advancedRow->setVisible(on);
     });
@@ -147,6 +175,7 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
 
     setAccentColor(m_color);
     updateColorButton();
+    updateWholeEntry();
     updateGearHighlight();
     updateRegexValidity();
 }
@@ -173,6 +202,8 @@ FilterRule FilterRuleCard::rule() const
     rule.fieldName        = m_fieldCombo->currentData().toString();
     rule.caseSensitive    = m_caseSensitiveCheckBox->isChecked();
     rule.isRegex          = m_regexCheckBox->isChecked();
+    // У правила по полю область не важна (F-25) — хранится выбор для строки.
+    rule.wholeEntry       = m_wholeEntryChoice;
     rule.highlightColor   = m_color;
     rule.highlightEnabled = m_highlightEnabled;
     return rule;
@@ -200,6 +231,7 @@ void FilterRuleCard::setFieldNames(const QStringList& fieldNames)
         m_fieldCombo->setCurrentIndex(idx);
     }
     m_fieldCombo->blockSignals(false);
+    updateWholeEntry();
 
     m_schemaFields = fieldNames;
     m_schemaKnown = true;
@@ -307,13 +339,28 @@ void FilterRuleCard::updateColorButton()
     }
 }
 
+void FilterRuleCard::updateWholeEntry()
+{
+    const bool byField = !m_fieldCombo->currentData().toString().isEmpty();
+    const QSignalBlocker block(m_wholeEntryCheckBox);
+    m_wholeEntryCheckBox->setEnabled(!byField);
+    m_wholeEntryCheckBox->setChecked(byField || m_wholeEntryChoice);
+    m_wholeEntryCheckBox->setToolTip(byField
+        ? tr("A rule on a field always decides by the first line of a multi-line entry "
+             "and applies to all its lines.")
+        : tr("Decide by the first line of a multi-line entry and apply to all its lines."));
+    updateGearHighlight();
+}
+
 void FilterRuleCard::updateGearHighlight()
 {
-    const bool hasContent = m_caseSensitiveCheckBox->isChecked() || m_regexCheckBox->isChecked();
+    const bool byField = !m_fieldCombo->currentData().toString().isEmpty();
+    const bool hasContent = m_caseSensitiveCheckBox->isChecked() || m_regexCheckBox->isChecked()
+                         || (!byField && m_wholeEntryChoice);
     tintToolButton(m_gearButton, hasContent);
     m_gearButton->setToolTip(hasContent
         ? tr("Advanced settings contain values — click to view.")
-        : tr("Advanced: case sensitivity and regular-expression mode."));
+        : tr("Advanced: case sensitivity, regular-expression mode and whole entry."));
 }
 
 // ===========================================================================
@@ -661,9 +708,11 @@ void FilterPanelWidget::onAddRuleClicked()
     card->focusText();
 }
 
-FilterRule FilterPanelWidget::quickRule(const QString& text, bool exclude, const QString& fieldName, bool regex) const
+FilterRule FilterPanelWidget::quickRule(const QString& text, bool exclude, const QString& fieldName,
+                                        bool regex, bool wholeEntry) const
 {
     FilterRule rule;
+    rule.wholeEntry = wholeEntry;
     rule.text = text;
     rule.fieldName = fieldName;
     rule.isRegex = regex;
@@ -677,9 +726,10 @@ FilterRule FilterPanelWidget::quickRule(const QString& text, bool exclude, const
     return rule;
 }
 
-void FilterPanelWidget::addQuickRule(const QString& text, bool exclude, const QString& fieldName, bool regex)
+void FilterPanelWidget::addQuickRule(const QString& text, bool exclude, const QString& fieldName, bool regex,
+                                     bool wholeEntry)
 {
-    const FilterRule rule = quickRule(text, exclude, fieldName, regex);
+    const FilterRule rule = quickRule(text, exclude, fieldName, regex, wholeEntry);
     // Одинокая пустая стартовая карточка — заменить, а не копить пустые правила.
     if (m_cards.size() == 1 && m_cards.first()->rule().text.isEmpty())
         removeCard(m_cards.first());

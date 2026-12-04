@@ -11,6 +11,12 @@
 //   • правило по полю на многострочных записях: Include оставляет
 //     стек-трейс своей записи, Exclude убирает его вместе с записью;
 //     дозапись посреди записи; оба бэкенда;
+//   • правило «по всей строке» на запись целиком (F-25): решается по
+//     тексту первой строки записи тем же курсором — Include оставляет
+//     запись со стек-трейсом, Exclude убирает её целиком, регекс, AND / OR
+//     с построчным правилом и с правилом по полю, свободный текст — сам себе
+//     запись, продолжения дозаписью; extract не зовётся ни разу, в том числе
+//     у Background-схемы (ни на GUI-потоке, ни в воркере);
 //   • предфильтр не теряет совпадение в значении с экранированием (JSON
 //     \uXXXX, quoted шаблона);
 //   • колонки нет в схеме вкладки — правило нейтрально; есть — ищет в поле
@@ -225,6 +231,9 @@ struct RecordLog {
     QByteArray bytes;
     // номер строки (с 1) → поток её записи
     QVector<QString> threadOfLine;
+    // номер строки (с 1) → текст первой строки её записи и самой строки
+    QVector<QString> headOfLine;
+    QVector<QString> textOfLine;
 };
 
 RecordLog recordLog(int records, quint32 seed)
@@ -232,6 +241,8 @@ RecordLog recordLog(int records, quint32 seed)
     QRandomGenerator rng(seed);
     RecordLog log;
     log.threadOfLine.append(QString()); // строки с 1
+    log.headOfLine.append(QString());
+    log.textOfLine.append(QString());
     const char* threads[] = { "main", "worker-1", "io-pool" };
     QDateTime ts = fixtureBaseTime();
     for (int i = 0; i < records; ++i) {
@@ -243,12 +254,18 @@ RecordLog recordLog(int records, quint32 seed)
                                  .arg(i);
         log.bytes += line.toUtf8();
         log.threadOfLine.append(thread);
+        const QString head = line.chopped(1);
+        log.headOfLine.append(head);
+        log.textOfLine.append(head);
         const int frames = int(rng.bounded(4));
         for (int f = 0; f < frames; ++f) {
             // Строка трейса упоминает чужой поток: правило «по всей строке»
             // её бы нашло, правило по полю — нет.
-            log.bytes += QStringLiteral("    at Module%1.call [main] line %2\n").arg(f).arg(i).toUtf8();
+            const QString frame = QStringLiteral("    at Module%1.call [main] line %2").arg(f).arg(i);
+            log.bytes += (frame + QLatin1Char('\n')).toUtf8();
             log.threadOfLine.append(thread);
+            log.headOfLine.append(head);
+            log.textOfLine.append(frame);
         }
     }
     return log;
@@ -530,6 +547,172 @@ void testRecordRule(Backend b, const QDir& dir)
     Q_UNUSED(mainLines);
 }
 
+FilterRule entryRuleOf(const QString& text,
+                       FilterRule::Action action = FilterRule::Action::Include,
+                       bool regex = false)
+{
+    FilterRule r;
+    r.text = text;
+    r.action = action;
+    r.isRegex = regex;
+    r.wholeEntry = true;
+    return r;
+}
+
+// Правило на запись целиком (F-25): решение по тексту первой строки записи
+// действует на все её строки; поля не разбираются.
+void testEntryRule(Backend b, const QDir& dir)
+{
+    const QString label = name(b) + QStringLiteral(" / whole-entry rule");
+    const RecordLog log = recordLog(400, 11);
+    const QString path = writeFile(dir, QStringLiteral("entry-rule-%1.log").arg(name(b)), log.bytes);
+    const QString schema = buildSchema();
+    Document doc = build(b, {path}, schema);
+    CHECK(doc.errors.isEmpty(), label + ": loads");
+    LogModel& m = *doc.model;
+
+    QVector<QString> heads = log.headOfLine, texts = log.textOfLine;
+    using Pred = std::function<bool(const QString& head, const QString& text)>;
+    const auto expect = [&](const Pred& pred, const QString& what) {
+        QSet<int> want, got;
+        for (int line = 1; line < heads.size(); ++line)
+            if (pred(heads[line], texts[line]))
+                want.insert(line);
+        for (int r = 0; r < m.rowCount(); ++r)
+            got.insert(m.entryAt(r)->originalLineNumber());
+        CHECK(got == want && !want.isEmpty(),
+              QStringLiteral("%1: %2 — %3 rows, expected %4").arg(label, what)
+                  .arg(got.size()).arg(want.size()));
+    };
+    const auto apply = [&](FilterRuleSet set, const QString& what) {
+        set.bindFields(doc.layout.columns);
+        m.setFilterRules(set);
+        CHECK(settle(m, 0), label + QStringLiteral(": %1 settles").arg(what));
+    };
+    const auto has = [](const QString& s, const char* needle) {
+        return s.contains(QLatin1String(needle));
+    };
+
+    FilterRuleSet include;
+    include.rules = { entryRuleOf(QStringLiteral("[main]")) };
+    include.bindFields(doc.layout.columns);
+    CHECK(include.needsRecord() && !include.needsFields(),
+          label + ": a whole-entry rule needs the record cursor, not fields");
+    m.fieldSource().resetStats();
+    apply(include, QStringLiteral("include"));
+    expect([&](const QString& h, const QString&) { return has(h, "[main]"); },
+           QStringLiteral("Include keeps the whole entry with its stack trace"));
+
+    FilterRuleSet exclude;
+    exclude.rules = { entryRuleOf(QStringLiteral("[main]"), FilterRule::Action::Exclude) };
+    apply(exclude, QStringLiteral("exclude"));
+    expect([&](const QString& h, const QString&) { return !has(h, "[main]"); },
+           QStringLiteral("Exclude removes the entry with its stack trace"));
+
+    FilterRuleSet regex;
+    regex.rules = { entryRuleOf(QStringLiteral("\\[ma.n\\].*ERROR"), FilterRule::Action::Include, true) };
+    apply(regex, QStringLiteral("regex"));
+    expect([&](const QString& h, const QString&) { return has(h, "[main] ERROR"); },
+           QStringLiteral("regex rule on the whole entry"));
+
+    // AND с построчным правилом: трейсы записей main.
+    FilterRuleSet andLine;
+    FilterRule at;
+    at.text = QStringLiteral("    at ");
+    andLine.rules = { entryRuleOf(QStringLiteral("[main]")), at };
+    apply(andLine, QStringLiteral("AND line rule"));
+    expect([&](const QString& h, const QString& t) { return has(h, "[main]") && t.startsWith(u' '); },
+           QStringLiteral("whole-entry rule AND a per-line rule"));
+
+    // OR с построчным правилом: записи main целиком и строки с «request 7».
+    FilterRuleSet orLine;
+    FilterRule req;
+    req.text = QStringLiteral("request 7");
+    req.connector = FilterRule::Connector::Or;
+    orLine.rules = { entryRuleOf(QStringLiteral("[main]")), req };
+    apply(orLine, QStringLiteral("OR line rule"));
+    expect([&](const QString& h, const QString& t) { return has(h, "[main]") || has(t, "request 7"); },
+           QStringLiteral("whole-entry rule OR a per-line rule"));
+
+    // AND с правилом по полю: записи io-pool уровня ERROR, целиком.
+    FilterRuleSet andField = fieldRule(QStringLiteral("Thread"), QStringLiteral("io-pool"));
+    andField.rules << entryRuleOf(QStringLiteral(" ERROR "));
+    apply(andField, QStringLiteral("AND field rule"));
+    expect([&](const QString& h, const QString&) { return has(h, "[io-pool] ERROR "); },
+           QStringLiteral("field rule AND a whole-entry rule"));
+    const qint64 fieldExtracts = m.fieldSource().stats().scanExtracts;
+
+    // Только правило на запись — ни одного extract.
+    m.fieldSource().resetStats();
+    apply(exclude, QStringLiteral("exclude again"));
+    apply(include, QStringLiteral("include again"));
+    CHECK(m.fieldSource().stats().scanExtracts == 0 && m.fieldSource().stats().guiExtracts == 0,
+          QStringLiteral("%1: a whole-entry rule never calls extract (%2 scan, %3 GUI)")
+              .arg(label).arg(m.fieldSource().stats().scanExtracts)
+              .arg(m.fieldSource().stats().guiExtracts));
+    CHECK(fieldExtracts > 0, label + ": the field rule parses fields");
+
+    // Дозапись посреди записи: первая строка — одной порцией, продолжения —
+    // другой; затем ещё порция продолжений к последней записи.
+    QDateTime ts = fixtureBaseTime().addDays(1);
+    for (const QString& thread : { QStringLiteral("main"), QStringLiteral("io-pool") }) {
+        const QString head = QStringLiteral("%1 [%2] INFO - tail record")
+                                 .arg(ts.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")), thread);
+        ts = ts.addSecs(1);
+        CHECK(appendTail(b, doc, (head + QLatin1Char('\n')).toUtf8(), schema), label + ": append a head");
+        heads.append(head);
+        texts.append(head);
+        QByteArray trace;
+        for (int f = 0; f < 3; ++f) {
+            const QString frame = QStringLiteral("    at Tail%1.call [main]").arg(f);
+            trace += (frame + QLatin1Char('\n')).toUtf8();
+            heads.append(head);
+            texts.append(frame);
+        }
+        CHECK(appendTail(b, doc, trace, schema), label + ": append continuation lines");
+    }
+    expect([&](const QString& h, const QString&) { return has(h, "[main]"); },
+           QStringLiteral("continuation appended mid-entry follows its entry (Include)"));
+    apply(exclude, QStringLiteral("exclude after append"));
+    expect([&](const QString& h, const QString&) { return !has(h, "[main]"); },
+           QStringLiteral("continuation appended mid-entry follows its entry (Exclude)"));
+    QByteArray more;
+    for (int f = 0; f < 2; ++f) {
+        const QString frame = QStringLiteral("    at More%1.call [main]").arg(f);
+        more += (frame + QLatin1Char('\n')).toUtf8();
+        heads.append(heads.constLast());
+        texts.append(frame);
+    }
+    CHECK(appendTail(b, doc, more, schema), label + ": append more continuation lines");
+    expect([&](const QString& h, const QString&) { return !has(h, "[main]"); },
+           QStringLiteral("second appended portion under Exclude"));
+    CHECK(m.fieldSource().stats().scanExtracts == 0,
+          QStringLiteral("%1: appends under a whole-entry rule — no extract (%2)")
+              .arg(label).arg(m.fieldSource().stats().scanExtracts));
+
+    // Свободный текст (преамбула до первой записи) — сам себе запись.
+    const QByteArray preamble = "plain [main] one\nplain two\nplain [main] three\n"
+        "2026-03-05 10:00:00.000 [worker-1] INFO - first record\n"
+        "    at Pre.call [main]\n"
+        "2026-03-05 10:00:01.000 [main] INFO - second record\n"
+        "    at Pre.call\n";
+    const QString prePath = writeFile(dir, QStringLiteral("entry-plain-%1.log").arg(name(b)), preamble);
+    Document pre = build(b, {prePath}, schema);
+    FilterRuleSet preInclude = include;
+    preInclude.bindFields(pre.layout.columns);
+    pre.model->setFilterRules(preInclude);
+    CHECK(settle(*pre.model, 0), label + ": plain-text include settles");
+    QList<int> lines;
+    for (int r = 0; r < pre.model->rowCount(); ++r)
+        lines << pre.model->entryAt(r)->originalLineNumber();
+    std::sort(lines.begin(), lines.end());
+    QStringList shown;
+    for (int l : lines)
+        shown << QString::number(l);
+    CHECK(lines == QList<int>({ 1, 3, 6, 7 }),
+          QStringLiteral("%1: a free-text line is its own entry (got %2)").arg(label, shown.join(u',')));
+}
+
 // Колонки нет в схеме вкладки — правило нейтрально; есть — ищет в поле при
 // любом показе (галочка показа полей правил не меняет).
 void testMissingColumnAndDisplay(Backend b, const QDir& dir)
@@ -714,6 +897,37 @@ bool jobBlocked(const SlowDoc& d)
 int firstShownRow(const LogListView& view)
 {
     return view.indexAt(QPoint(view.viewport()->width() / 2, 2)).row();
+}
+
+// Правило на запись при Background-схеме (F-17, шаг 6): извлекатель не
+// зовётся вовсе — ни на GUI-потоке, ни в воркере.
+void testEntryRuleBackground(Backend b, const QDir& dir)
+{
+    const QString label = name(b) + QStringLiteral(" / whole-entry rule, background schema");
+    const RecordLog log = recordLog(300, 23);
+    const QString path = writeFile(dir, QStringLiteral("entry-bg-%1.log").arg(name(b)), log.bytes);
+    SlowDoc d = slowDoc(b, path, false);
+    LogModel& m = *d.doc.model;
+    d.gate->close();
+    const qint64 before = d.gate->calls.load();
+    FilterRuleSet rules;
+    rules.rules = { entryRuleOf(QStringLiteral("[worker-1]"), FilterRule::Action::Exclude) };
+    rules.bindFields(d.doc.layout.columns);
+    m.setFilterRules(rules);
+    CHECK(!m.fieldRulesInBackground(), label + ": not a background field filter");
+    CHECK(settle(m, 0), label + ": settles with the extractor blocked");
+    QSet<int> want, got;
+    for (int line = 1; line < log.headOfLine.size(); ++line)
+        if (!log.headOfLine[line].contains(QLatin1String("[worker-1]")))
+            want.insert(line);
+    for (int r = 0; r < m.rowCount(); ++r)
+        got.insert(m.entryAt(r)->originalLineNumber());
+    CHECK(got == want, QStringLiteral("%1: entries without worker-1 (%2 rows, expected %3)")
+                           .arg(label).arg(got.size()).arg(want.size()));
+    CHECK(d.gate->calls.load() == before && d.gate->guiCalls.load() == 0,
+          QStringLiteral("%1: no extract calls (%2 total, %3 on the GUI thread)")
+              .arg(label).arg(d.gate->calls.load() - before).arg(d.gate->guiCalls.load()));
+    d.gate->release();
 }
 
 void testBackgroundDisplay(Backend b, const QDir& dir)
@@ -1324,6 +1538,8 @@ int main(int argc, char** argv)
     for (const Backend b : { Backend::Resident, Backend::Indexed }) {
         testSchemaSwitchAndCache(b, dir);
         testRecordRule(b, dir);
+        testEntryRule(b, dir);
+        testEntryRuleBackground(b, dir);
         testMissingColumnAndDisplay(b, dir);
         testPrefilterEscapes(b, dir);
         testBackgroundDisplay(b, dir);

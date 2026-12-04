@@ -1497,7 +1497,7 @@ bool IndexedLogStore::refPassesFiltersNow(RowRef ref) const
             }, &context);
         const bool isHead = line == 0 || index.logicalId(line - 1) != index.logicalId(line);
         record.setLine(recordToken(fileId, index.logicalId(line)), f.logFile.get(), line,
-                       isHead ? &text : nullptr);
+                       isHead ? &text : nullptr, index.isPlainTextLine(line));
         if (!rules.matchesLine(QStringView(text), &record))
             return false;
     }
@@ -1608,7 +1608,8 @@ void IndexedLogStore::startFilterJob(bool fullRescan, const PendingRange* range)
             SequentialLineReaders headReaders(paths, decoders, 64 * 1024);
             SequentialLineReaders readers(std::move(paths), std::move(decoders));
             const bool needText = rules.isActive();
-            const bool needFields = rules.needsFields();
+            // Курсор записи — правилам по полю и на запись целиком (F-25).
+            const bool needRecord = rules.needsRecord();
             struct HeadContext {
                 const QVector<FileInput>* files;
                 SequentialLineReaders* readers;
@@ -1656,13 +1657,13 @@ void IndexedLogStore::startFilterJob(bool fullRescan, const PendingRange* range)
                         fileId, index.lineStartOffset(line), index.lineByteLength(line));
                     // Запись строки (F-17, шаг 3): строки записи в обоих
                     // порядках вкладки соседние — первая обычно уже прошла.
-                    if (needFields) {
+                    if (needRecord) {
                         const bool isHead = line == 0 || index.logicalId(line - 1) != logical;
                         headContext.fileId = fileId;
                         record.setLine(recordToken(fileId, logical), input.file.get(), line,
-                                       isHead ? &text : nullptr);
+                                       isHead ? &text : nullptr, index.isPlainTextLine(line));
                     }
-                    if (!rules.matchesLine(QStringView(text), needFields ? &record : nullptr))
+                    if (!rules.matchesLine(QStringView(text), needRecord ? &record : nullptr))
                         continue;
                 }
                 passing.append(ref);

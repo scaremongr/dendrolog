@@ -189,6 +189,9 @@ constexpr int kFilterQuietMs = 0;
 // Правило по полю решается на записи (F-17, шаг 3): когда все действующие
 // правила — по полю (уровни, время и файл — тоже на записи), запись видна
 // целиком или не видна вовсе: строки-продолжения следуют за своей записью.
+// То же у правила по всей строке с областью «запись» (F-25) — и у смеси
+// таких правил с правилами по полю; строка свободного текста для него сама
+// себе запись, поэтому такие строки в счёт не идут.
 // До шага 3 продолжение давало «не содержит» — стек-трейс прятался от
 // Include своей записи и оставался от Exclude скрытой (ожидание изменено
 // осознанно, docs/design/F-17.md, «Сделано → шаг 3»).
@@ -198,7 +201,7 @@ static void checkRecordsWhole(const LogModel& model, const QString& what)
     bool fieldOnly = rules.isActive();
     for (int i = 0; i < rules.rules.size() && fieldOnly; ++i) {
         const FilterRule& r = rules.rules[i];
-        if (r.isActive() && (r.fieldName.isEmpty() || rules.fieldMissing(i)))
+        if (r.isActive() && ((r.fieldName.isEmpty() && !r.wholeEntry) || rules.fieldMissing(i)))
             fieldOnly = false;
     }
     if (!fieldOnly)
@@ -208,16 +211,18 @@ static void checkRecordsWhole(const LogModel& model, const QString& what)
     const LogScanSnapshot all = model.scanSnapshot(false);
     for (qint64 row = 0; row < all.rowCount(); ++row) {
         const LogEntryMeta meta = all.metaAt(row);
-        ++total[Key(meta.sourceFile, meta.logicalEntryId)];
+        if (!meta.isPlainText)
+            ++total[Key(meta.sourceFile, meta.logicalEntryId)];
     }
     for (int row = 0; row < model.rowCount(); ++row) {
         const LogEntryMeta meta = model.visibleMetaAt(row);
-        ++shown[Key(meta.sourceFile, meta.logicalEntryId)];
+        if (!meta.isPlainText)
+            ++shown[Key(meta.sourceFile, meta.logicalEntryId)];
     }
     int broken = 0;
     for (auto it = shown.cbegin(); it != shown.cend(); ++it)
         broken += it.value() == total.value(it.key()) ? 0 : 1;
-    CHECK(broken == 0, what + QStringLiteral(": правило по полю — запись видна целиком (%1 записей разорваны)")
+    CHECK(broken == 0, what + QStringLiteral(": правило по полю / на запись — запись видна целиком (%1 записей разорваны)")
                                   .arg(broken));
 }
 

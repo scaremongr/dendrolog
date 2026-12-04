@@ -4322,9 +4322,9 @@ void scenarioTextActions(MainWindow& win, const Fixtures& fx)
 
 // «Lines Like This ▸» меню строки (U-24): шаблон записи строки — тот же текст
 // и регекс, что у дока Patterns; Show Only / Hide — правило-регекс в Text
-// Filters вкладки, Highlight — маркер-регекс, Go to Next — быстрый поиск.
-// Правило по всей строке построчное: продолжения записи (стек-трейс) ему не
-// следуют — ожидание считается по строкам, как у дока.
+// Filters вкладки на запись целиком (F-25: стек-трейс следует за первой
+// строкой записи — ожидание считается перебором по записям), Highlight —
+// маркер-регекс, Go to Next — быстрый поиск.
 void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
 {
     section(QStringLiteral("lines like this (row context menu)"));
@@ -4360,19 +4360,39 @@ void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
         const auto prev = model->entryAt(r - 1);
         return prev->logicalEntryId() != entry->logicalEntryId() || prev->sourceFile() != entry->sourceFile();
     };
-    // Строк (не записей) с таким шаблоном: правило по всей строке — построчное.
-    const auto linesOf = [&](const QString& pattern) {
+    // Шаблон записи каждой строки (первой строки записи; свободный текст —
+    // сам себе запись) — перебором до фильтров, по файлу и номеру строки.
+    QHash<QPair<const LogFile*, int>, QString> entryPattern;
+    for (int r = 0; r < allRows; ++r) {
+        const auto entry = model->entryAt(r);
+        entryPattern.insert({entry->sourceFile().get(), entry->originalLineNumber()},
+                            MessageTemplates::normalize(headOf(r)));
+    }
+    const auto patternOfRow = [&](int r) {
+        const auto entry = model->entryAt(r);
+        return entryPattern.value({entry->sourceFile().get(), entry->originalLineNumber()});
+    };
+    // Строк записей с таким шаблоном (правило шаблона — на запись целиком).
+    const auto linesOf = [&](const QString& p) {
         int n = 0;
-        for (int r = 0; r < model->rowCount(); ++r)
-            n += MessageTemplates::normalize(model->entryAt(r)->message()) == pattern ? 1 : 0;
+        for (auto it = entryPattern.cbegin(); it != entryPattern.cend(); ++it)
+            n += it.value() == p ? 1 : 0;
         return n;
     };
-    // Самый частый шаблон первых строк записей и строка-продолжение.
+    // Правило в панели — с включённым «Whole entry».
+    const auto lastCardWholeEntry = [&]() {
+        const QList<QCheckBox*> boxes = filters
+            ? filters->findChildren<QCheckBox*>(QStringLiteral("filterRuleWholeEntry"))
+            : QList<QCheckBox*>();
+        return !boxes.isEmpty() && boxes.constLast()->isChecked() && boxes.constLast()->isEnabled();
+    };
+    // Самый частый шаблон первых строк записей с продолжениями (правило
+    // шаблона их не теряет, F-25) и строка-продолжение.
     QHash<QString, int> counts;
     int continuation = -1;
     for (int r = 0; r < allRows; ++r) {
         const auto entry = model->entryAt(r);
-        if (isHead(r))
+        if (isHead(r) && r + 1 < allRows && !isHead(r + 1))
             ++counts[MessageTemplates::normalize(entry->message())];
         else if (continuation < 0 && r > allRows / 3 && !entry->message().trimmed().isEmpty())
             continuation = r;
@@ -4386,6 +4406,9 @@ void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
         if (isHead(r) && MessageTemplates::normalize(model->entryAt(r)->message()) == pattern)
             row = r;
     const int patternLines = linesOf(pattern);
+    int patternHeads = 0;
+    for (int r = 0; r < allRows; ++r)
+        patternHeads += isHead(r) && MessageTemplates::normalize(model->entryAt(r)->message()) == pattern;
     check(row >= 0 && continuation >= 0 && patternLines > 1 && patternLines < allRows,
           QStringLiteral("alpha has a repeated pattern (%1 lines) and a continuation line").arg(patternLines));
     if (row < 0 || continuation < 0)
@@ -4407,7 +4430,7 @@ void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
     const auto sameRule = [](const FilterRule& a, const FilterRule& b) {
         return a.action == b.action && a.connector == b.connector && a.text == b.text
             && a.fieldName == b.fieldName && a.caseSensitive == b.caseSensitive && a.isRegex == b.isRegex
-            && a.enabled == b.enabled;
+            && a.enabled == b.enabled && a.wholeEntry == b.wholeEntry;
     };
     const QString regex = MessageTemplates::regexFor(model->entryAt(row)->message());
     {
@@ -4447,17 +4470,19 @@ void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
         const FilterRuleSet applied = model->filterRules();
         check(!applied.rules.isEmpty() && applied.rules.constLast().isRegex && applied.rules.constLast().text == regex
                   && applied.rules.constLast().caseSensitive
-                  && applied.rules.constLast().action == FilterRule::Action::Exclude && filters
-                  && filters->ruleSet() == applied && textDock->isVisible(),
-              QStringLiteral("Hide Lines Like This adds an exclude regex rule to Text Filters"));
+                  && applied.rules.constLast().action == FilterRule::Action::Exclude
+                  && applied.rules.constLast().wholeEntry && filters
+                  && filters->ruleSet() == applied && textDock->isVisible() && lastCardWholeEntry(),
+              QStringLiteral("Hide Lines Like This adds an exclude whole-entry regex rule to Text Filters"));
         if (!applied.rules.isEmpty())
             menuRule = applied.rules.constLast();
         bool none = true;
         for (int r = 0; r < model->rowCount() && none; ++r)
-            none = MessageTemplates::normalize(model->entryAt(r)->message()) != pattern;
-        check(none && model->rowCount() == allRows - patternLines,
-              QStringLiteral("Hide Lines Like This hides exactly the lines of the pattern (%1 of %2, %3 hidden)")
-                  .arg(model->rowCount()).arg(allRows).arg(patternLines));
+            none = patternOfRow(r) != pattern;
+        check(none && model->rowCount() == allRows - patternLines && patternLines > patternHeads,
+              QStringLiteral("Hide Lines Like This hides the entries of the pattern with their continuations "
+                             "(%1 of %2, %3 hidden, %4 entries)")
+                  .arg(model->rowCount()).arg(allRows).arg(patternLines).arg(patternHeads));
         check(chipOn(win, QStringLiteral("Text")), QStringLiteral("Filters → Text is checked"));
         pressCommand(win, QStringLiteral("resetFilters"));
         check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after Hide Lines Like This"));
@@ -4472,9 +4497,9 @@ void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
         check(testdocs::settle(*model), QStringLiteral("Show Only Lines Like This settles"));
         bool all = model->rowCount() > 0;
         for (int r = 0; r < model->rowCount() && all; ++r)
-            all = MessageTemplates::normalize(model->entryAt(r)->message()) == pattern;
-        check(all && model->rowCount() == patternLines,
-              QStringLiteral("Show Only Lines Like This keeps exactly the lines of the pattern (%1, %2 expected)")
+            all = patternOfRow(r) == pattern;
+        check(all && model->rowCount() == patternLines && lastCardWholeEntry(),
+              QStringLiteral("Show Only Lines Like This keeps the entries of the pattern whole (%1, %2 expected)")
                   .arg(model->rowCount()).arg(patternLines));
         pressCommand(win, QStringLiteral("resetFilters"));
         check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after Show Only Lines Like This"));
@@ -4907,6 +4932,25 @@ void scenarioPanels(MainWindow& win, const Fixtures& fx)
                 }
                 return n;
             };
+            // Строк записей шаблона (правило шаблона — на запись целиком, F-25).
+            const auto entryLinesOf = [&](const QString& pattern) {
+                int n = 0;
+                QString headPattern;
+                int prevId = 0;
+                const LogFile* prevFile = nullptr;
+                for (int r = 0; r < model->rowCount(); ++r) {
+                    const auto entry = model->entryAt(r);
+                    const bool first = entry->isPlainText() || r == 0 || entry->logicalEntryId() != prevId
+                                       || entry->sourceFile().get() != prevFile;
+                    prevId = entry->logicalEntryId();
+                    prevFile = entry->sourceFile().get();
+                    if (first)
+                        headPattern = MessageTemplates::normalize(entry->message());
+                    n += headPattern == pattern ? 1 : 0;
+                }
+                return n;
+            };
+            const int topLines = entryLinesOf(top.text);
             check(top.count == recordsOf(top.text) && top.count > 0 && top.count < allRows,
                   QStringLiteral("the count of the top pattern is its records (%1)").arg(top.count));
             auto* textDock = dock(win, "textFilterDockWidget");
@@ -4918,12 +4962,14 @@ void scenarioPanels(MainWindow& win, const Fixtures& fx)
             check(testdocs::settle(*model), QStringLiteral("the pattern filter settles"));
             const FilterRuleSet applied = model->filterRules();
             check(!applied.rules.isEmpty() && applied.rules.constLast().isRegex && applied.rules.constLast().caseSensitive
-                      && applied.rules.constLast().text == MessageTemplates::regexFor(top.example) && filters
+                      && applied.rules.constLast().text == MessageTemplates::regexFor(top.example)
+                      && applied.rules.constLast().wholeEntry && filters
                       && filters->ruleSet() == applied && textDock->isVisible(),
-                  QStringLiteral("Show Only This Pattern adds a regex rule to Text Filters"));
-            check(model->rowCount() == top.count,
-                  QStringLiteral("Show Only This Pattern keeps the records of the pattern (%1 lines, %2 records)")
-                      .arg(model->rowCount()).arg(top.count));
+                  QStringLiteral("Show Only This Pattern adds a whole-entry regex rule to Text Filters"));
+            check(model->rowCount() == topLines && recordsOf(top.text) == top.count,
+                  QStringLiteral("Show Only This Pattern keeps the records of the pattern whole "
+                                 "(%1 lines, %2 expected, %3 records)")
+                      .arg(model->rowCount()).arg(topLines).arg(top.count));
             check(waitFor([&]() { return !panel->isComputing() && panel->rowCount() == 1; }, 30000),
                   QStringLiteral("Patterns follows the filter: one pattern is left (%1)").arg(panel->rowCount()));
             pressCommand(win, QStringLiteral("resetFilters"));
@@ -4939,8 +4985,10 @@ void scenarioPanels(MainWindow& win, const Fixtures& fx)
                     topRow = r;
             }
             panel->requestAction(topRow, PatternsPanel::Action::Hide);
-            check(testdocs::settle(*model) && recordsOf(top.text) == 0 && model->rowCount() < allRows && model->rowCount() > 0,
-                  QStringLiteral("Hide This Pattern removes its records (%1 of %2 lines left)").arg(model->rowCount()).arg(allRows));
+            check(testdocs::settle(*model) && recordsOf(top.text) == 0 && model->rowCount() == allRows - topLines
+                      && model->rowCount() > 0,
+                  QStringLiteral("Hide This Pattern removes its records whole (%1 of %2 lines left, %3 hidden)")
+                      .arg(model->rowCount()).arg(allRows).arg(topLines));
             pressCommand(win, QStringLiteral("resetFilters"));
             check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after Hide This Pattern"));
             if (filters)
