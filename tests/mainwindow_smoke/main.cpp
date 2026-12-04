@@ -41,6 +41,8 @@
 #include "filteremptynotice.h"
 #include "panelflash.h"
 #include "filterpanelwidget.h"
+#include "fieldvalues.h"
+#include "fieldvaluespanel.h"
 #include "logfieldslist.h"
 #include "messagetemplates.h"
 #include "patternspanel.h"
@@ -6800,7 +6802,7 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
                 auto* showOnly = menu->findChild<QAction*>(QStringLiteral("fieldShowOnly"));
                 check(names == QStringList({QStringLiteral("fieldShowOnly"), QStringLiteral("fieldHide"),
                                             QStringLiteral("fieldHighlight"), QStringLiteral("fieldCopy"),
-                                            QStringLiteral("fieldEdit")})
+                                            QStringLiteral("fieldValues"), QStringLiteral("fieldEdit")})
                           && showOnly && showOnly->text().contains(QStringLiteral("Level")) && showOnly->text().contains(level),
                       QStringLiteral("fields list: the menu of a value (%1)").arg(names.join(QStringLiteral(", "))));
             }
@@ -6858,6 +6860,77 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
                 check(list->valueOf(levelColumn) == level, QStringLiteral("fields list: the value stays with selected fields"));
                 whole->click();
                 check(waitAllLoaded(win) && !levelBox->isEnabled(), QStringLiteral("fields list: back to the whole line"));
+            }
+            // «Values…» (F-20): секция Values — значения поля среди показанных
+            // строк, числа против перебора записей; Show Only — правило по полю
+            // с регексом ровно значения в Text Filters; × прячет секцию.
+            {
+                auto* values = fieldsDock->findChild<FieldValuesPanel*>(QStringLiteral("fieldValuesPanel"));
+                check(values && !values->isVisibleTo(fieldsDock), QStringLiteral("values: the section is hidden at first"));
+                std::unique_ptr<QMenu> menu(list->createMenu(levelColumn));
+                if (auto* open = menu->findChild<QAction*>(QStringLiteral("fieldValues")))
+                    open->trigger();
+                check(values && values->isVisibleTo(fieldsDock) && values->field() == QStringLiteral("Level")
+                          && waitFor([&]() { return values->hasResult() && !values->isComputing(); }, 30000),
+                      QStringLiteral("values: Values… opens the section of the field"));
+                // Перебор записей: поле первой строки записи.
+                QHash<QString, qint64> perValue;
+                qint64 records = 0;
+                {
+                    int prevId = 0;
+                    const LogFile* prevFile = nullptr;
+                    for (int r = 0; r < allRows; ++r) {
+                        const auto entry = model->entryAt(r);
+                        const bool fresh = r == 0 || entry->isPlainText() || entry->logicalEntryId() != prevId
+                                           || entry->sourceFile().get() != prevFile;
+                        prevId = entry->logicalEntryId();
+                        prevFile = entry->sourceFile().get();
+                        if (!fresh)
+                            continue;
+                        ++records;
+                        const QString v = valuesOf(r).value(levelColumn);
+                        if (!v.isEmpty())
+                            ++perValue[v];
+                    }
+                }
+                if (values && values->hasResult() && values->rowCount() > 0) {
+                    const QString top = values->valueAt(0);
+                    check(values->result().records == records && values->countAt(0) == perValue.value(top)
+                              && values->result().values.size() == perValue.size(),
+                          QStringLiteral("values: the first value «%1» — %2 records (%3 expected), %4 values (%5)")
+                              .arg(top).arg(values->countAt(0)).arg(perValue.value(top))
+                              .arg(values->result().values.size()).arg(perValue.size()));
+                    if (panel)
+                        panel->setRuleSet(FilterRuleSet());
+                    int expectedRows = 0;
+                    for (int r = 0; r < allRows; ++r)
+                        expectedRows += valuesOf(r).value(levelColumn) == top ? 1 : 0;
+                    values->requestAction(0, FieldValuesPanel::Action::ShowOnly);
+                    check(testdocs::settle(*model), QStringLiteral("values: Show Only settles"));
+                    const FilterRuleSet rules = model->filterRules();
+                    check(!rules.rules.isEmpty() && rules.rules.constLast().fieldName == QStringLiteral("Level")
+                              && rules.rules.constLast().isRegex
+                              && rules.rules.constLast().text == FieldValues::exactRegex(top) && panel
+                              && panel->ruleSet() == rules,
+                          QStringLiteral("values: Show Only adds a rule on the field to Text Filters"));
+                    check(model->rowCount() == expectedRows,
+                          QStringLiteral("values: Show Only — the lines of these records (%1, %2 expected)")
+                              .arg(model->rowCount()).arg(expectedRows));
+                    check(waitFor([&]() { return values->hasResult() && !values->isComputing(); }, 30000)
+                              && values->rowCount() == 1 && values->valueAt(0) == top
+                              && values->countAt(0) == perValue.value(top) && model->rowCount() < allRows,
+                          QStringLiteral("values: Show Only keeps exactly the records with «%1» (%2 rows of %3)")
+                              .arg(top).arg(model->rowCount()).arg(allRows));
+                    pressCommand(win, QStringLiteral("resetFilters"));
+                    check(testdocs::settle(*model) && model->rowCount() == allRows,
+                          QStringLiteral("values: Reset Filters"));
+                    if (panel)
+                        panel->setRuleSet(FilterRuleSet());
+                    showDock(win, textDock, false);
+                }
+                if (auto* close = values ? values->findChild<QToolButton*>(QStringLiteral("fieldValuesClose")) : nullptr)
+                    close->click();
+                check(values && !values->isVisibleTo(fieldsDock), QStringLiteral("values: × hides the section"));
             }
             // «Edit This Field…» — редактор схем с этим полем.
             {

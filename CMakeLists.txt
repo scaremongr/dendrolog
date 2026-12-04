@@ -122,6 +122,8 @@ set(DENDROLOG_CORE_SOURCES
     # шаблона, сбор по снапшоту.
     src/messagetemplates.h
     src/messagetemplates.cpp
+    src/fieldvalues.h
+    src/fieldvalues.cpp
     src/lineclassifier.h
     src/lineclassifier.cpp
     src/lineformat.h
@@ -345,6 +347,8 @@ set(DENDROLOG_APP_SOURCES
     # значение у выбранной строки, действия над значением.
     src/logfieldslist.h
     src/logfieldslist.cpp
+    src/fieldvaluespanel.h
+    src/fieldvaluespanel.cpp
     src/aiconsentdialog.h
     src/aiconsentdialog.cpp
 )

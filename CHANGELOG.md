@@ -21,6 +21,15 @@ All notable changes to DendroLog are documented here. The format follows
   show only, hide, highlight, go to the next line — work as usual. **Back to
   Patterns** or removing the time filter ends the comparison.
 
+- **What values a field has, and how many** (F-20). **Values…** in the menu of
+  a field in the Log Fields panel shows the most frequent values of that field
+  among the shown lines: the value, the number of records and a bar of its
+  share, with **(empty)**, **(no value)** and, past 10,000 distinct values,
+  **(other values)**. Which threads, hosts or status codes are here and which
+  one is noisy — at a glance; it follows the filters and the appended lines.
+  Double-click a value to show only its records (a rule on the field that
+  matches exactly this value); the menu also hides, highlights and copies it.
+
 - **A filter rule on the whole entry** (F-25). A Text Filters rule on the
   entire row has a new switch in its advanced settings (⚙): **Whole entry** —
   decide by the first line of a multi-line entry and apply to all its lines.

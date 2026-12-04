@@ -63,7 +63,8 @@
   itself** when a log is opened — the one you chose before for files with
   that name, else the best fitting one — without reading the file again. The
   Log Fields panel shows the fields of the selected line; one click keeps or
-  hides the lines with that value.
+  hides the lines with that value. **Values…** of a field lists its most
+  frequent values among the shown lines, with counts and shares.
 - **JSON Lines and logfmt without setup** — the line format of a file is
   detected like its encoding: JSON Lines and logfmt logs open with time, level
   and message taken from keys (epoch numbers and pino levels included) and the
