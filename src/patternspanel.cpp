@@ -46,6 +46,15 @@ QString timeText(qint64 ms)
                               : QString();
 }
 
+// Время расчёта в строке состояния — только когда оно заметно (дольше секунды):
+// «0 ms» пользователю ничего не говорит.
+QString durationText(qint64 ms)
+{
+    if (ms < 1000)
+        return QString();
+    return QCoreApplication::translate("PatternsPanel", " · %1 s").arg(QLocale().toString(double(ms) / 1000.0, 'f', 1));
+}
+
 constexpr int kRangeRole = Qt::UserRole + 2;
 constexpr int kSparkMargin = 3;   ///< поля столбиков в ячейке (и подписей под заголовком)
 
@@ -1095,9 +1104,9 @@ void PatternsPanel::updateStatus()
                            .arg(c.count(MessageTemplates::Change::Up))
                            .arg(c.count(MessageTemplates::Change::Down))
                            .arg(c.count(MessageTemplates::Change::Same));
-        text += tr(" · %1 → %2 record(s) · %3 ms")
-                    .arg(locale.toString(qlonglong(c.beforeRecords)), locale.toString(qlonglong(c.afterRecords)))
-                    .arg(m_collectMs);
+        text += tr(" · %1 → %2 record(s)")
+                    .arg(locale.toString(qlonglong(c.beforeRecords)), locale.toString(qlonglong(c.afterRecords)));
+        text += durationText(m_collectMs);
         text += QLatin1Char('\n') + tr("All the lines of the tab with its level, text and file filters");
         if (c.capped)
             text += QLatin1Char('\n') + tr("Too many distinct messages — the counts are approximate.");
@@ -1116,7 +1125,7 @@ void PatternsPanel::updateStatus()
                                   : tr("%1 of %2 pattern(s) in %3 record(s)")
                                         .arg(locale.toString(shown), locale.toString(total),
                                              locale.toString(qlonglong(m_result.records)));
-    text += tr(" · of the shown lines · %1 ms").arg(m_collectMs);
+    text += tr(" · of the shown lines") + durationText(m_collectMs);
     if (m_result.capped)
         text += QLatin1Char('\n') + tr("Too many distinct messages — the counts are approximate.");
     m_status->setText(text);
@@ -1216,13 +1225,11 @@ bool PatternsPanel::canCompare() const
 
 MessageTemplates::Interval PatternsPanel::filterInterval() const
 {
-    // Фильтр времени включает обе границы: «стало» — [начало, конец + 1 мс).
-    MessageTemplates::Interval after;
-    if (canCompare()) {
-        after.fromMs = m_model->startTimeFilter().toMSecsSinceEpoch();
-        after.toMs = m_model->endTimeFilter().toMSecsSinceEpoch() + 1;
-    }
-    return after;
+    // Фильтр времени включает обе границы — правило в MessageTemplates::intervalOfTimeFilter.
+    if (!canCompare())
+        return {};
+    return MessageTemplates::intervalOfTimeFilter(m_model->startTimeFilter().toMSecsSinceEpoch(),
+                                                  m_model->endTimeFilter().toMSecsSinceEpoch());
 }
 
 void PatternsPanel::setCompareMode(bool on)
@@ -1296,21 +1303,23 @@ QString PatternsPanel::intervalText(const MessageTemplates::Interval& interval, 
     if (dated)
         format.prepend(QStringLiteral("dd.MM "));
     const auto edge = [&format](qint64 ms) { return QDateTime::fromMSecsSinceEpoch(ms).toString(format); };
-    return edge(interval.fromMs) + QChar(0x2013) + edge(interval.toMs);
+    return edge(interval.fromMs) + QChar(0x2013) + edge(interval.shownEndMs());
 }
 
 QString PatternsPanel::intervalsTitle(const MessageTemplates::Interval& after, const MessageTemplates::Interval& before)
 {
     // Точность — по самой «мелкой» границе: минуты, секунды или миллисекунды.
+    // Границы — как их видит пользователь (shownEndMs: без технического «+1 мс»).
     bool minutes = true, seconds = true;
-    for (const qint64 ms : {before.fromMs, before.toMs, after.fromMs, after.toMs}) {
+    for (const qint64 ms : {before.fromMs, before.shownEndMs(), after.fromMs, after.shownEndMs()}) {
         const QTime t = QDateTime::fromMSecsSinceEpoch(ms).time();
         minutes = minutes && t.second() == 0 && t.msec() == 0;
         seconds = seconds && t.msec() == 0;
     }
     // Интервалы в разных сутках — с датой.
+    // Конец ровно в полночь — ещё те же сутки.
     const bool dated = QDateTime::fromMSecsSinceEpoch(before.fromMs).date()
-                       != QDateTime::fromMSecsSinceEpoch(after.toMs - 1).date();
+                       != QDateTime::fromMSecsSinceEpoch(qMax(after.fromMs, after.shownEndMs() - 1)).date();
     return tr("%1 vs %2").arg(intervalText(after, dated, minutes, seconds),
                               intervalText(before, dated, minutes, seconds));
 }
