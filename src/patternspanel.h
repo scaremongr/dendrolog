@@ -10,6 +10,7 @@
 #include <memory>
 
 class LogModel;
+class QCheckBox;
 class QComboBox;
 class QEvent;
 class QLabel;
@@ -19,6 +20,7 @@ class QTimer;
 class QToolButton;
 class QTreeView;
 class PatternsTableModel;
+class PatternsCompareModel;
 class PatternsHeader;
 class SparklineDelegate;
 
@@ -49,6 +51,23 @@ class SparklineDelegate;
 //   • контекстное меню — «только этот шаблон», «скрыть шаблон» (правило
 //     Text Filters с регексом MessageTemplates::regexFor), «подсветить»
 //     (Row Highlighters), копировать шаблон и пример.
+//
+// Режим сравнения (F-24) — «что изменилось»: при фильтре времени вкладки с
+// обеими границами кнопка «Compare with Previous Interval» (или тот же пункт
+// меню таймлайна) показывает вместо таблицы шаблонов таблицу изменений —
+//
+//   09:00–09:10 vs 08:50–09:00
+//   Change      Before  After  Pattern
+//   + New            0     12  Cache rebuilt for #
+//   ▲ Up ×5         4     20  Timeout on node #
+//   ▼ Down ×3      30     10  Slow query #
+//   − Gone           7      0  Queue drained
+//
+// (MessageTemplates::compare в пуле по ВСЕМ строкам вкладки и её прочим
+// фильтрам — фильтр времени скрыл бы «было»). Same — по переключателю «Show
+// unchanged». Действия строк — прежние; у Gone переход к следующей строке
+// недоступен: её записи скрыты фильтром времени. Выход — «Back to
+// Patterns», снятие фильтра времени (одной из границ) или другая вкладка.
 //
 // Расчёт — MessageTemplates::collect в пуле по снапшоту ВИДИМЫХ строк
 // (QtConcurrent::run + QFutureWatcher, поколение и флаг отмены — как у
@@ -92,6 +111,30 @@ public:
     QStringList rangeLabels() const;
     /// Подпись края сетки: время, дата — у сетки длиннее суток (F-19).
     static QString rangeEdgeText(qint64 ms, const TimeBins::Grid& grid);
+    // ---- Сравнение интервалов (F-24) -------------------------------------------
+    /// Можно ли сравнивать: у вкладки фильтр времени с обеими границами.
+    bool canCompare() const;
+    /// Включить (если можно) или выключить режим сравнения.
+    void setCompareMode(bool on);
+    bool isCompareMode() const { return m_compareMode; }
+    /// Итог последнего законченного сравнения (hasComparison).
+    const MessageTemplates::Comparison& comparison() const { return m_comparison; }
+    bool hasComparison() const { return m_hasComparison; }
+    /// Строки таблицы изменений (после «Show unchanged» и поиска).
+    int changeRowCount() const;
+    const MessageTemplates::ChangeRow* changeAt(int row) const;
+    void setShowUnchanged(bool show);
+    bool showUnchanged() const { return m_showUnchanged; }
+    /// Заголовок режима: «09:00–09:10 vs 08:50–09:00».
+    QString compareTitle() const;
+    static QString intervalsTitle(const MessageTemplates::Interval& after, const MessageTemplates::Interval& before);
+    /// Надпись вместо таблицы (пусто — таблица на виду).
+    QString placeholderText() const;
+    /// Можно ли перейти к следующей строке шаблона строки row; нет — причина.
+    bool canGoToNext(int row, QString* why = nullptr) const;
+    /// Подпись изменения: «+ New», «▲ Up ×5», …
+    static QString changeText(const MessageTemplates::ChangeRow& row);
+
     /// Прямоугольник корзины bin строки row в координатах вьюпорта таблицы
     /// (пусто — нет такой строки, корзины или места).
     QRect binRect(int row, int bin) const;
@@ -106,6 +149,8 @@ signals:
     void highlightRequested(const QString& regex);
     void goToNextRequested(const QString& regex);
     void statusMessage(const QString& text);
+    /// Режим сравнения включён или выключен (F-24).
+    void compareModeChanged(bool on);
     /// Сбор закончен (итог применён) — тест ждёт по нему.
     void collected();
 
@@ -125,10 +170,17 @@ private:
     void updateTimeColumnWidth();
     void onHeaderClicked(int section);
     void setHoveredBar(int row, int bin);
+    void rebuildChangeRows();
+    MessageTemplates::Interval filterInterval() const;
+    static QString intervalText(const MessageTemplates::Interval& interval, bool dated, bool minutes, bool seconds);
+    void updateCompareControls();
+    void showContextMenu(QTreeView* view, const QPoint& pos);
 
     struct Outcome {
         int generation = 0;
+        bool compare = false;
         MessageTemplates::Result result;
+        MessageTemplates::Comparison comparison;
         qint64 ms = 0;
     };
 
@@ -145,6 +197,10 @@ private:
     qint64 m_collectMs = 0;
     Sort m_sort = Sort::MostFrequent;
     QString m_search;
+    bool m_compareMode = false;
+    bool m_hasComparison = false;
+    bool m_showUnchanged = false;
+    MessageTemplates::Comparison m_comparison;
 
     QTimer* m_refreshTimer = nullptr;
     QLineEdit* m_searchEdit = nullptr;
@@ -156,6 +212,14 @@ private:
     PatternsHeader* m_header = nullptr;
     SparklineDelegate* m_sparkline = nullptr;
     PatternsTableModel* m_table = nullptr;
+    // Режим сравнения: своя строка заголовка и своя таблица.
+    QToolButton* m_compareButton = nullptr;
+    QWidget* m_compareBar = nullptr;
+    QLabel* m_compareTitle = nullptr;
+    QCheckBox* m_unchangedCheck = nullptr;
+    QToolButton* m_backButton = nullptr;
+    QTreeView* m_compareView = nullptr;
+    PatternsCompareModel* m_changes = nullptr;
 };
 
 #endif // PATTERNSPANEL_H

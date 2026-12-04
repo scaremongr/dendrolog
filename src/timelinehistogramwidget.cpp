@@ -1538,6 +1538,33 @@ QMenu* TimelineHistogramWidget::createContextMenu(const QPoint& pos)
         QGuiApplication::clipboard()->setText(interval);
     });
 
+    // Сравнение с предыдущим интервалом (F-24): у корзины — её границы, у
+    // фильтра времени с обеими границами — его.
+    menu->addSeparator();
+    QAction* compare = menu->addAction(haveBin ? tr("Compare with Previous Interval (%1)").arg(interval)
+                                               : tr("Compare with Previous Interval"));
+    compare->setObjectName(QStringLiteral("timelineCompareInterval"));
+    compare->setEnabled(haveBin);
+    compare->setToolTip(haveBin ? tr("Show the interval %1 and list in the Patterns panel what changed since the "
+                                     "interval of the same length before it")
+                                      .arg(interval)
+                                : tr("Right-click a bar to compare its interval with the previous one"));
+    connect(compare, &QAction::triggered, this, [this, range]() {
+        emit compareRequested(range.first, range.second);
+    });
+    const bool haveFilter = m_model && m_model->startTimeFilter().isValid() && m_model->endTimeFilter().isValid();
+    const QDateTime filterFrom = haveFilter ? m_model->startTimeFilter() : QDateTime();
+    const QDateTime filterTo = haveFilter ? m_model->endTimeFilter() : QDateTime();
+    QAction* compareFilter = menu->addAction(tr("Compare Time Filter with Previous Interval"));
+    compareFilter->setObjectName(QStringLiteral("timelineCompareFilter"));
+    compareFilter->setEnabled(haveFilter);
+    compareFilter->setToolTip(haveFilter ? tr("List in the Patterns panel what changed in the time filter interval "
+                                              "since the interval of the same length before it")
+                                         : tr("Drag over the timeline to set a time filter first"));
+    connect(compareFilter, &QAction::triggered, this, [this, filterFrom, filterTo]() {
+        emit compareRequested(filterFrom, filterTo);
+    });
+
     menu->addSeparator();
     QAction* reset = menu->addAction(tr("Reset Time Filter"));
     reset->setObjectName(QStringLiteral("timelineResetTimeFilter"));

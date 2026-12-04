@@ -1038,6 +1038,46 @@ static void checkOpenPanels(const QDir& dir)
         checkRepaintsOnThemeChange("Patterns, empty", []() -> std::unique_ptr<QWidget> {
             return std::make_unique<PatternsPanel>();
         });
+        // Док Patterns в режиме сравнения (F-24): заголовок «стало vs было»,
+        // таблица изменений (New, Up, Down, Gone; цвет уровня у шаблона).
+        {
+            QByteArray bytes;
+            const auto line = [&bytes](const char* time, const char* rest) {
+                bytes += QByteArray("2026-03-05 ") + time + ' ' + rest + '\n';
+            };
+            for (int i = 0; i < 12; ++i) {
+                const QByteArray s = QByteArray::number(10 + i * 4);
+                line(QByteArray("08:5" + QByteArray::number(i % 9) + ":" + s + ".000").constData(),
+                     i < 8 ? "[w] INFO - slow query on shard 4" : "[w] WARN - queue drained after 30 ms");
+                line(QByteArray("09:0" + QByteArray::number(i % 9) + ":" + s + ".000").constData(),
+                     i < 4 ? "[w] ERROR - cache rebuilt for tenant 7" : "[w] INFO - timeout on node 12");
+                line(QByteArray("09:0" + QByteArray::number(i % 9) + ":" + s + ".500").constData(),
+                     i < 2 ? "[w] INFO - slow query on shard 5" : "[w] INFO - timeout on node 13");
+            }
+            const QString path = testdocs::writeFile(dir, QStringLiteral("patterns-compare.log"), bytes);
+            auto compareDoc = std::make_shared<testdocs::Document>(testdocs::buildResident({path}, testdocs::buildSchema()));
+            compareDoc->model->setTimeRangeFilter(
+                QDateTime::fromString(QStringLiteral("2026-03-05 09:00:00.000"), QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")),
+                QDateTime::fromString(QStringLiteral("2026-03-05 09:09:59.999"), QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")));
+            testdocs::settle(*compareDoc->model, 0);
+            checkRepaintsOnThemeChange("Patterns, compare", [compareDoc]() -> std::unique_ptr<QWidget> {
+                auto panel = std::make_unique<PatternsPanel>();
+                panel->setAttribute(Qt::WA_ShowWithoutActivating);
+                panel->resize(560, 360);
+                panel->move(300, 300);
+                panel->show();
+                panel->setModel(compareDoc->model.get());
+                PatternsPanel* p = panel.get();
+                p->setCompareMode(true);
+                testdocs::waitFor([p]() { return p->hasComparison() && !p->isComputing(); }, 30000);
+                CHECK(p->isCompareMode() && p->changeRowCount() >= 3 && p->placeholderText().isEmpty(),
+                      QStringLiteral("Patterns, compare: %1 change row(s), title '%2', placeholder '%3'")
+                          .arg(p->changeRowCount()).arg(p->compareTitle(), p->placeholderText()));
+                if (auto* status = panel->findChild<QLabel*>(QStringLiteral("patternsStatus")))
+                    status->setText(QStringLiteral("patterns"));
+                return panel;
+            });
+        }
         // Окно «Find a Schema» (F-17, шаг 5): варианты посчитаны, таблица образцов.
         checkRepaintsOnThemeChange("Find a Schema", [doc]() -> std::unique_ptr<QWidget> {
             auto window = std::make_unique<SchemaCandidatesWindow>(nullptr);
@@ -1447,15 +1487,30 @@ static void checkTimelineBarActions(TimelineHistogramWidget& timeline, LogModel*
         auto* show = menu->findChild<QAction*>(QStringLiteral("timelineShowInterval"));
         auto* copy = menu->findChild<QAction*>(QStringLiteral("timelineCopyInterval"));
         auto* reset = menu->findChild<QAction*>(QStringLiteral("timelineResetTimeFilter"));
-        CHECK(show && copy && reset, QStringLiteral("timeline menu: the three actions"));
-        if (show && copy && reset) {
+        auto* compare = menu->findChild<QAction*>(QStringLiteral("timelineCompareInterval"));
+        auto* compareFilter = menu->findChild<QAction*>(QStringLiteral("timelineCompareFilter"));
+        CHECK(show && copy && reset && compare && compareFilter, QStringLiteral("timeline menu: the five actions"));
+        if (show && copy && reset && compare && compareFilter) {
             const QList<QAction*> order = menu->actions();
-            CHECK(order.size() == 4 && order[0] == show && order[1] == copy && order[2]->isSeparator()
-                      && order[3] == reset,
-                  QStringLiteral("timeline menu: order Show, Copy, —, Reset"));
-            CHECK(show->isEnabled() && copy->isEnabled() && !reset->isEnabled(),
-                  QStringLiteral("timeline menu without a time filter: show %1, copy %2, reset %3")
-                      .arg(show->isEnabled()).arg(copy->isEnabled()).arg(reset->isEnabled()));
+            CHECK(order.size() == 7 && order[0] == show && order[1] == copy && order[2]->isSeparator()
+                      && order[3] == compare && order[4] == compareFilter && order[5]->isSeparator()
+                      && order[6] == reset,
+                  QStringLiteral("timeline menu: order Show, Copy, —, Compare, Compare Filter, —, Reset"));
+            CHECK(show->isEnabled() && copy->isEnabled() && !reset->isEnabled() && compare->isEnabled()
+                      && !compareFilter->isEnabled(),
+                  QStringLiteral("timeline menu without a time filter: show %1, copy %2, reset %3, compare %4/%5")
+                      .arg(show->isEnabled()).arg(copy->isEnabled()).arg(reset->isEnabled())
+                      .arg(compare->isEnabled()).arg(compareFilter->isEnabled()));
+            // F-24: сравнение корзины — её границы.
+            QVector<QPair<QDateTime, QDateTime>> compared;
+            QObject::connect(&timeline, &TimelineHistogramWidget::compareRequested, menu.get(),
+                             [&](const QDateTime& from, const QDateTime& to) { compared.append({from, to}); });
+            compare->trigger();
+            CHECK(compare->text().contains(interval) && compared.size() == 1
+                      && compared[0].first.toMSecsSinceEpoch() == binFrom
+                      && compared[0].second.toMSecsSinceEpoch() == binTo,
+                  QStringLiteral("timeline menu: Compare with Previous Interval — the bin's range («%1»)")
+                      .arg(compare->text()));
             CHECK(show->text().contains(interval) && reset->text() == QStringLiteral("Reset Time Filter"),
                   QStringLiteral("timeline menu texts «%1», «%2»; interval «%3»").arg(show->text(), reset->text(), interval));
             QGuiApplication::clipboard()->clear();
@@ -1485,6 +1540,16 @@ static void checkTimelineBarActions(TimelineHistogramWidget& timeline, LogModel*
         int resets = 0;
         QObject::connect(&timeline, &TimelineHistogramWidget::resetRequested, menu.get(), [&]() { ++resets; });
         CHECK(reset && reset->isEnabled(), QStringLiteral("timeline menu: Reset with a time filter"));
+        // F-24: сравнение фильтра времени — его границы.
+        auto* compareFilter = menu->findChild<QAction*>(QStringLiteral("timelineCompareFilter"));
+        QVector<QPair<QDateTime, QDateTime>> compared;
+        QObject::connect(&timeline, &TimelineHistogramWidget::compareRequested, menu.get(),
+                         [&](const QDateTime& from, const QDateTime& to) { compared.append({from, to}); });
+        if (compareFilter)
+            compareFilter->trigger();
+        CHECK(compareFilter && compareFilter->isEnabled() && compared.size() == 1
+                  && compared[0].first == ranges[0].first && compared[0].second == ranges[0].second,
+              QStringLiteral("timeline menu: Compare Time Filter — the filter's range"));
         if (reset)
             reset->trigger();
         CHECK(resets == 1, QStringLiteral("timeline menu: Reset asks for the reset"));
@@ -1510,7 +1575,7 @@ static void checkTimelineBarActions(TimelineHistogramWidget& timeline, LogModel*
         bool anyEnabled = false;
         for (QAction* a : actions)
             anyEnabled = anyEnabled || (!a->isSeparator() && a->isEnabled());
-        CHECK(actions.size() == 4 && !anyEnabled, QStringLiteral("timeline menu without a model has enabled actions"));
+        CHECK(actions.size() == 7 && !anyEnabled, QStringLiteral("timeline menu without a model has enabled actions"));
     }
 
     // Esc во время протяжки: фильтр не меняется, выделение исчезает.

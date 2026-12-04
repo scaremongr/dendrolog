@@ -8,6 +8,19 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **What changed between two intervals** (F-24). With a time filter set (drag
+  over the timeline, double-click a bar), the Patterns panel has **Compare
+  with Previous Interval**: it compares the message patterns of the interval
+  with those of the interval of the same length right before it —
+  *09:00–09:10 vs 08:50–09:00* — and lists the **New** patterns first, then
+  those that went **Up** or **Down** at least twice and by at least 5 records,
+  then the **Gone** ones, with the numbers before and after (**Show
+  unchanged** lists the rest). The right-click menu of a timeline bar has the
+  same item: it filters to the bar and opens the comparison at once. The
+  other filters of the tab (levels, text, files) apply; the row actions —
+  show only, hide, highlight, go to the next line — work as usual. **Back to
+  Patterns** or removing the time filter ends the comparison.
+
 - **A filter rule on the whole entry** (F-25). A Text Filters rule on the
   entire row has a new switch in its advanced settings (⚙): **Whole entry** —
   decide by the first line of a multi-line entry and apply to all its lines.

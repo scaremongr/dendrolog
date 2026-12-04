@@ -17,6 +17,16 @@
 //      помещаются, подсказка каждого столбика против перебора, подсветка
 //      столбика под курсором, щелчок по заголовку и список сортировки — одно
 //      состояние, порядок против независимой сортировки.
+//   6. Сравнение интервалов (F-24): classify — таблица порогов (4 → 9 — Up,
+//      4 → 8 — Same: разница меньше kMinChangeRecords); compare на обоих
+//      бэкендах, одна и слитая вкладка — против перебора записей через
+//      entryAt (числа, вид, порядок), заданные виды и порядок, граница
+//      «было | стало» — в «стало», строки без меток не участвуют, уровни,
+//      исключение по тексту и скрытый файл, отмена, пустое «было»; «стало» —
+//      шаблоны вкладки под фильтром времени тем же интервалом. Панель: кнопка
+//      только при фильтре с обеими границами, таблица = compare, заголовок,
+//      Show unchanged, у Gone перехода нет, Show Only оставляет ровно записи
+//      шаблона, выход кнопкой и снятием фильтра, надписи вместо таблицы.
 
 #include "filterruleset.h"
 #include "logmodel.h"
@@ -32,6 +42,8 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QHeaderView>
+#include <QLabel>
+#include <QToolButton>
 #include <QHelpEvent>
 #include <QMouseEvent>
 #include <QToolTip>
@@ -702,6 +714,551 @@ void testPanel(const QDir& tmp)
     }
 }
 
+// ---------------------------------------------------------------------------
+// 6. Сравнение интервалов (F-24)
+// ---------------------------------------------------------------------------
+
+QDateTime compareBase()
+{
+    return QDateTime::fromString(QStringLiteral("2026-03-05 09:00:00.000"), QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+}
+
+// Лог с заданными числами записей шаблонов в «было» [08:50, 09:00) и «стало»
+// [09:00, 09:10). Строки — по времени; часть записей — с продолжением
+// (стек-трейс), в начале — строки без метки. part / parts — доля строк этого
+// файла (слитая вкладка из двух файлов делит записи по очереди).
+QByteArray compareLog(int part = 0, int parts = 1)
+{
+    struct Group {
+        const char* level;
+        const char* text;   // %1 — число
+        int before;
+        int after;
+        bool trace;
+    };
+    const Group groups[] = {
+        {"INFO", "Steady heartbeat %1", 20, 20, false},
+        {"WARN", "Queue drained after %1 ms", 7, 0, false},
+        {"INFO", "Timeout on node %1", 4, 20, true},
+        {"INFO", "Retry %1 scheduled", 3, 9, false},
+        {"DEBUG", "Slow query %1", 30, 10, false},
+        {"INFO", "EdgeA %1", 4, 9, false},
+        {"INFO", "EdgeB %1", 4, 8, false},
+        {"ERROR", "Cache rebuilt for %1", 0, 3, true},
+        {"INFO", "Deploy finished, build %1", 0, 1, false},
+    };
+    struct Line {
+        qint64 ms;
+        QString text;
+        bool trace;
+    };
+    QVector<Line> lines;
+    const qint64 t0 = compareBase().toMSecsSinceEpoch();
+    const qint64 tenMin = 600000;
+    int g = 0;
+    for (const Group& group : groups) {
+        for (int side = 0; side < 2; ++side) {
+            const int n = side == 0 ? group.before : group.after;
+            const qint64 from = side == 0 ? t0 - tenMin : t0;
+            for (int k = 0; k < n; ++k) {
+                const qint64 ms = from + 1000 + (qint64(k) * 9973 + g * 1777) % (tenMin - 2000);
+                lines.append({ms, QStringLiteral("[main] %1 %2").arg(QLatin1String(group.level),
+                                                                    QString::fromLatin1(group.text).arg(100 + k)),
+                              group.trace && k % 2 == 0});
+            }
+        }
+        ++g;
+    }
+    // Ровно на границах: 09:00:00.000 — «стало», 08:50:00.000 — «было»,
+    // 09:10:00.000 — ни то ни другое; вне интервалов — 08:40.
+    lines.append({t0, QStringLiteral("[main] INFO Boundary event"), false});
+    lines.append({t0 - tenMin, QStringLiteral("[main] INFO Start event"), false});
+    lines.append({t0 + tenMin, QStringLiteral("[main] INFO Late event"), false});
+    lines.append({t0 + tenMin, QStringLiteral("[main] INFO Late event"), false});
+    for (int k = 0; k < 5; ++k)
+        lines.append({t0 - 2 * tenMin + k * 1000, QStringLiteral("[main] INFO Old event %1").arg(k), false});
+    std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.ms < b.ms; });
+
+    QByteArray out;
+    if (part == 0)
+        for (int k = 0; k < 3; ++k)
+            out += QStringLiteral("untimed preamble line %1\n").arg(k).toUtf8();
+    for (int i = 0; i < lines.size(); ++i) {
+        if (i % parts != part)
+            continue;
+        out += (QDateTime::fromMSecsSinceEpoch(lines[i].ms).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))
+                + QLatin1Char(' ') + lines[i].text + QLatin1Char('\n'))
+                   .toUtf8();
+        if (lines[i].trace)
+            out += "    at com.example.Node.call(Node.java:42)\n    at com.example.Main.run(Main.java:7)\n";
+    }
+    return out;
+}
+
+MessageTemplates::Interval afterInterval()
+{
+    const qint64 t0 = compareBase().toMSecsSinceEpoch();
+    return {t0, t0 + 600000};
+}
+
+struct Head {
+    QString pattern;
+    qint64 ms = kNoTimestampMs;
+    LogLevel level = LogLevel::Unknown;
+    QString file;
+    QString text;
+};
+
+// Первые строки записей модели БЕЗ фильтров — перебором через entryAt.
+QVector<Head> recordHeads(LogModel& model)
+{
+    QVector<Head> out;
+    int prevId = 0;
+    const LogFile* prevFile = nullptr;
+    for (int r = 0; r < model.rowCount(); ++r) {
+        const auto e = model.entryAt(r);
+        const LogFile* file = e->sourceFile().get();
+        const bool head = e->isPlainText() || r == 0 || e->logicalEntryId() != prevId || file != prevFile;
+        prevId = e->logicalEntryId();
+        prevFile = file;
+        if (!head)
+            continue;
+        out.append({MessageTemplates::normalize(e->message()), e->timestampMs(), e->level(), e->sourceFile()->filePath,
+                    e->message()});
+    }
+    return out;
+}
+
+struct Counts {
+    qint64 before = 0;
+    qint64 after = 0;
+    bool operator==(const Counts& o) const { return before == o.before && after == o.after; }
+};
+
+// Перебор: записи с меткой в интервалах, прошедшие уровни, скрытые файлы и
+// исключение по подстроке (без учёта регистра).
+QHash<QString, Counts> bruteCompare(const QVector<Head>& heads, const MessageTemplates::Interval& before,
+                                    const MessageTemplates::Interval& after, const QSet<LogLevel>& levels = {},
+                                    const QSet<QString>& hidden = {}, const QString& exclude = QString())
+{
+    QHash<QString, Counts> out;
+    for (const Head& h : heads) {
+        if (!hasTimestampMs(h.ms) || (!levels.isEmpty() && !levels.contains(h.level)) || hidden.contains(h.file)
+            || (!exclude.isEmpty() && h.text.contains(exclude, Qt::CaseInsensitive)))
+            continue;
+        const bool inAfter = h.ms >= after.fromMs && h.ms < after.toMs;
+        const bool inBefore = h.ms >= before.fromMs && h.ms < before.toMs;
+        if (inAfter)
+            ++out[h.pattern].after;
+        else if (inBefore)
+            ++out[h.pattern].before;
+    }
+    return out;
+}
+
+// Вид изменения — независимо от classify: пороги словами постановки.
+MessageTemplates::Change expectedChange(qint64 n, qint64 m)
+{
+    using C = MessageTemplates::Change;
+    if (n == 0)
+        return m > 0 ? C::New : C::Same;
+    if (m == 0)
+        return C::Gone;
+    if (m >= 2 * n && m - n >= 5)
+        return C::Up;
+    if (n >= 2 * m && n - m >= 5)
+        return C::Down;
+    return C::Same;
+}
+
+int rankOf(MessageTemplates::Change c)
+{
+    using C = MessageTemplates::Change;
+    return c == C::New ? 0 : c == C::Up ? 1 : c == C::Down ? 2 : c == C::Gone ? 3 : 4;
+}
+
+// Итог против перебора: строки, числа, вид, порядок.
+bool comparisonAgrees(const MessageTemplates::Comparison& got, const QHash<QString, Counts>& want, QString* why)
+{
+    if (got.rows.size() != want.size()) {
+        *why = QStringLiteral("шаблонов %1 / %2").arg(got.rows.size()).arg(want.size());
+        return false;
+    }
+    qint64 before = 0, after = 0;
+    for (auto it = want.constBegin(); it != want.constEnd(); ++it) {
+        before += it->before;
+        after += it->after;
+    }
+    if (got.beforeRecords != before || got.afterRecords != after) {
+        *why = QStringLiteral("записей %1 → %2, перебор %3 → %4").arg(got.beforeRecords).arg(got.afterRecords)
+                   .arg(before).arg(after);
+        return false;
+    }
+    for (int i = 0; i < got.rows.size(); ++i) {
+        const MessageTemplates::ChangeRow& r = got.rows[i];
+        const auto it = want.constFind(r.text);
+        if (it == want.constEnd() || r.before != it->before || r.after != it->after
+            || r.change != expectedChange(it->before, it->after) || MessageTemplates::normalize(r.example) != r.text) {
+            *why = QStringLiteral("шаблон «%1»: %2 → %3, перебор %4 → %5, вид %6")
+                       .arg(r.text).arg(r.before).arg(r.after).arg(it == want.constEnd() ? -1 : it->before)
+                       .arg(it == want.constEnd() ? -1 : it->after).arg(int(r.change));
+            return false;
+        }
+        if (i == 0)
+            continue;
+        // Порядок: New ↓стало, Up ↓отношение, Down ↓обратное, Gone ↓было, Same ↓стало.
+        const MessageTemplates::ChangeRow& p = got.rows[i - 1];
+        const int pr = rankOf(p.change), rr = rankOf(r.change);
+        bool ok = pr <= rr;
+        if (ok && pr == rr) {
+            using C = MessageTemplates::Change;
+            switch (r.change) {
+            case C::New:
+            case C::Same: ok = p.after >= r.after; break;
+            case C::Gone: ok = p.before >= r.before; break;
+            case C::Up: ok = double(p.after) / p.before >= double(r.after) / r.before; break;
+            case C::Down: ok = double(p.before) / p.after >= double(r.before) / r.after; break;
+            }
+        }
+        if (!ok) {
+            *why = QStringLiteral("порядок: «%1» (%2 → %3) перед «%4» (%5 → %6)")
+                       .arg(p.text).arg(p.before).arg(p.after).arg(r.text).arg(r.before).arg(r.after);
+            return false;
+        }
+    }
+    return true;
+}
+
+void testClassify()
+{
+    using C = MessageTemplates::Change;
+    const struct {
+        qint64 before, after;
+        C change;
+    } table[] = {
+        {0, 0, C::Same}, {0, 1, C::New}, {0, 100, C::New}, {1, 0, C::Gone}, {50, 0, C::Gone},
+        {4, 9, C::Up},       // вдвое и на 5 — Up
+        {4, 8, C::Same},     // вдвое, но только на 4 (< kMinChangeRecords)
+        {3, 6, C::Same},     // вдвое, на 3
+        {5, 10, C::Up},      // ровно вдвое и ровно на 5
+        {10, 19, C::Same},   // ×1.9
+        {10, 20, C::Up},
+        {9, 4, C::Down}, {8, 4, C::Same}, {20, 10, C::Down}, {19, 10, C::Same}, {6, 3, C::Same},
+        {1, 6, C::Up}, {6, 1, C::Down}, {100, 100, C::Same},
+    };
+    for (const auto& row : table) {
+        const C want = row.change;
+        check(MessageTemplates::classify(row.before, row.after) == want
+                  && want == expectedChange(row.before, row.after),
+              QStringLiteral("classify %1 → %2 = %3").arg(row.before).arg(row.after).arg(int(want)));
+    }
+    const MessageTemplates::Interval after{1000, 4000};
+    const MessageTemplates::Interval before = MessageTemplates::previousInterval(after);
+    check(before.fromMs == -2000 && before.toMs == 1000 && before.lengthMs() == after.lengthMs(),
+          QStringLiteral("previousInterval — той же длины прямо перед"));
+    check(after.contains(1000) && !after.contains(4000) && before.contains(-2000) && !before.contains(1000),
+          QStringLiteral("интервалы полуоткрытые"));
+}
+
+void testCompare(const QDir& tmp)
+{
+    const QString path = testdocs::writeFile(tmp, QStringLiteral("compare.log"), compareLog());
+    const QString partA = testdocs::writeFile(tmp, QStringLiteral("compare-a.log"), compareLog(0, 2));
+    const QString partB = testdocs::writeFile(tmp, QStringLiteral("compare-b.log"), compareLog(1, 2));
+    const QString noise = testdocs::writeFile(
+        tmp, QStringLiteral("noise.log"),
+        testdocs::makeLogBytes(4000, 53, "\n", compareBase().addSecs(-1800), true, true, /*monotonic=*/false));
+    const MessageTemplates::Interval after = afterInterval();
+    const MessageTemplates::Interval before = MessageTemplates::previousInterval(after);
+    QVector<QHash<QString, Counts>> perBackend;
+    for (int backend = 0; backend < 2; ++backend) {
+        const QString label = backend == 0 ? QStringLiteral("сравнение, резидентный") : QStringLiteral("сравнение, индексный");
+        for (int merged = 0; merged < 2; ++merged) {
+            const QString name = label + (merged ? QStringLiteral(", слитая вкладка") : QString());
+            const QStringList paths = merged ? QStringList{partA, partB} : QStringList{path};
+            testdocs::Document doc = backend == 0 ? testdocs::buildResident(paths, QString())
+                                                  : testdocs::buildIndexed(paths, QString());
+            check(doc.errors.isEmpty(), name + QStringLiteral(": загрузка ") + doc.errors.join(QLatin1Char(';')));
+            LogModel& model = *doc.model;
+            const QVector<Head> heads = recordHeads(model);
+            const QHash<QString, Counts> want = bruteCompare(heads, before, after);
+            const MessageTemplates::Comparison got = MessageTemplates::compare(model.scanSnapshot(false), before, after);
+            QString why;
+            check(comparisonAgrees(got, want, &why) && got.hasTimestamps && !got.cancelled,
+                  name + QStringLiteral(": = перебор записей (%1 шаблонов) %2").arg(got.rows.size()).arg(why));
+            perBackend.append(want);
+            // Заданные виды и порядок.
+            QStringList order;
+            for (const auto& r : got.rows)
+                order << QStringLiteral("%1 %2→%3").arg(int(r.change)).arg(r.before).arg(r.after);
+            const QStringList expected = {
+                QStringLiteral("0 0→3"),  QStringLiteral("0 0→1"), QStringLiteral("0 0→1"),     // New: Cache, Boundary, Deploy
+                QStringLiteral("1 4→20"), QStringLiteral("1 3→9"), QStringLiteral("1 4→9"),     // Up: ×5, ×3, ×2.25
+                QStringLiteral("2 30→10"),                                                     // Down
+                QStringLiteral("3 7→0"),  QStringLiteral("3 1→0"),                              // Gone: Queue, Start
+                QStringLiteral("4 20→20"), QStringLiteral("4 4→8"),                             // Same
+            };
+            check(order == expected, name + QStringLiteral(": виды и порядок «%1»").arg(order.join(QStringLiteral(", "))));
+            check(got.rows.size() == 11 && got.rows[0].text.endsWith(QStringLiteral("Cache rebuilt for #"))
+                      && got.rows[0].level == LogLevel::Error && got.rows[1].text.endsWith(QStringLiteral("Boundary event"))
+                      && got.rows[8].text.endsWith(QStringLiteral("Start event"))
+                      && got.rows[7].lastBeforeMs >= before.fromMs && got.rows[7].lastBeforeMs < before.toMs,
+                  name + QStringLiteral(": запись на границе — в «стало», на начале «было» — в «было»"));
+            // Прочие фильтры: уровни, исключение по подстроке, скрытый файл.
+            {
+                const QSet<LogLevel> levels{LogLevel::Info, LogLevel::Error, LogLevel::Warn};
+                MessageTemplates::RecordFilter filter;
+                filter.levels = levels;
+                FilterRule rule;
+                rule.text = QStringLiteral("timeout");
+                rule.action = FilterRule::Action::Exclude;
+                filter.rules.rules << rule;
+                filter.rules.bindFields(model.availableFields());
+                if (merged)
+                    filter.hiddenFiles = {partB};
+                const QHash<QString, Counts> wantFiltered =
+                    bruteCompare(heads, before, after, levels, filter.hiddenFiles, QStringLiteral("timeout"));
+                const auto filtered = MessageTemplates::compare(model.scanSnapshot(false), before, after, &filter);
+                check(comparisonAgrees(filtered, wantFiltered, &why) && filtered.rows.size() < got.rows.size(),
+                      name + QStringLiteral(": уровни, текст и файлы — как перебор (%1 шаблонов) %2")
+                                 .arg(filtered.rows.size()).arg(why));
+            }
+            // Отмена.
+            std::atomic_bool cancel{true};
+            check(MessageTemplates::compare(model.scanSnapshot(false), before, after, nullptr, &cancel).cancelled,
+                  name + QStringLiteral(": отмена"));
+            // «Было» до начала лога — пусто.
+            const MessageTemplates::Interval first{after.fromMs - 7200000, after.fromMs - 7200000 + 600000};
+            const auto early = MessageTemplates::compare(model.scanSnapshot(false), MessageTemplates::previousInterval(first),
+                                                         first);
+            check(early.hasTimestamps && early.beforeRecords == 0 && early.afterRecords == 0,
+                  name + QStringLiteral(": «было» до начала лога — пусто"));
+        }
+        // Неупорядоченный лог со стек-трейсами и строками без меток: против
+        // перебора и против collect под фильтром времени вкладки.
+        for (int merged = 0; merged < 2; ++merged) {
+            const QString name = label + QStringLiteral(", шумный лог") + (merged ? QStringLiteral(", слитая вкладка") : QString());
+            const QStringList paths = merged ? QStringList{noise, path} : QStringList{noise};
+            testdocs::Document doc = backend == 0 ? testdocs::buildResident(paths, QString())
+                                                  : testdocs::buildIndexed(paths, QString());
+            LogModel& model = *doc.model;
+            const QVector<Head> heads = recordHeads(model);
+            const MessageTemplates::Interval a{compareBase().toMSecsSinceEpoch() - 1200000,
+                                               compareBase().toMSecsSinceEpoch() - 600000};
+            const MessageTemplates::Interval b = MessageTemplates::previousInterval(a);
+            const auto want = bruteCompare(heads, b, a);
+            const auto got = MessageTemplates::compare(model.scanSnapshot(false), b, a);
+            QString why;
+            check(comparisonAgrees(got, want, &why) && got.afterRecords > 100 && got.beforeRecords > 100,
+                  name + QStringLiteral(": = перебор (%1 → %2 записей) %3").arg(got.beforeRecords).arg(got.afterRecords).arg(why));
+            // «Стало» = шаблоны показанных строк под фильтром времени этим интервалом.
+            model.setTimeRangeFilter(QDateTime::fromMSecsSinceEpoch(a.fromMs), QDateTime::fromMSecsSinceEpoch(a.toMs - 1));
+            check(testdocs::settle(model, 0), name + QStringLiteral(": фильтр времени"));
+            const MessageTemplates::Result shown = MessageTemplates::collect(model.scanSnapshot(true));
+            QHash<QString, qint64> afterCounts;
+            for (const auto& r : got.rows)
+                if (r.after > 0)
+                    afterCounts.insert(r.text, r.after);
+            QHash<QString, qint64> shownCounts;
+            for (const auto& p : shown.patterns)
+                shownCounts.insert(p.text, p.count);
+            check(afterCounts == shownCounts && shown.records == got.afterRecords,
+                  name + QStringLiteral(": «стало» = шаблоны вкладки под фильтром времени (%1 / %2 записей)")
+                             .arg(got.afterRecords).arg(shown.records));
+        }
+    }
+    check(perBackend.size() == 4 && perBackend[0] == perBackend[2] && perBackend[1] == perBackend[3]
+              && perBackend[0] == perBackend[1],
+          QStringLiteral("сравнение: бэкенды и слитая вкладка дают одни и те же числа"));
+
+    // Лог без меток: сравнивать нечего.
+    const QString plain = testdocs::writeFile(tmp, QStringLiteral("plain.log"),
+                                              QByteArray("alpha 1\nbeta 2\ngamma 3\nalpha 4\n"));
+    for (int backend = 0; backend < 2; ++backend) {
+        testdocs::Document doc = backend == 0 ? testdocs::buildResident({plain}, QString())
+                                              : testdocs::buildIndexed({plain}, QString());
+        const auto got = MessageTemplates::compare(doc.model->scanSnapshot(false), before, after);
+        check(!got.hasTimestamps && got.rows.isEmpty(), QStringLiteral("сравнение без меток — hasTimestamps = false"));
+    }
+}
+
+void testComparePanel(const QDir& tmp)
+{
+    const QString path = testdocs::writeFile(tmp, QStringLiteral("compare-panel.log"), compareLog());
+    const QString plain = testdocs::writeFile(tmp, QStringLiteral("compare-plain.log"),
+                                              QByteArray("alpha 1\nbeta 2\ngamma 3\nalpha 4\n"));
+    const MessageTemplates::Interval after = afterInterval();
+    const MessageTemplates::Interval before = MessageTemplates::previousInterval(after);
+    for (int backend = 0; backend < 2; ++backend) {
+        const QString name = backend == 0 ? QStringLiteral("сравнение в панели, резидентный")
+                                          : QStringLiteral("сравнение в панели, индексный");
+        testdocs::Document doc = backend == 0 ? testdocs::buildResident({path}, QString())
+                                              : testdocs::buildIndexed({path}, QString());
+        LogModel& model = *doc.model;
+        PatternsPanel panel;
+        panel.resize(560, 420);
+        Spy collected, filter, next, status, modeChanges;
+        QObject::connect(&panel, &PatternsPanel::collected, [&collected]() { ++collected.n; });
+        QObject::connect(&panel, &PatternsPanel::filterRequested, [&filter](const QString& regex, bool exclude) {
+            ++filter.n;
+            filter.text = regex;
+            filter.flag = exclude;
+        });
+        QObject::connect(&panel, &PatternsPanel::goToNextRequested, [&next](const QString& regex) {
+            ++next.n;
+            next.text = regex;
+        });
+        QObject::connect(&panel, &PatternsPanel::statusMessage, [&status](const QString& text) {
+            ++status.n;
+            status.text = text;
+        });
+        QObject::connect(&panel, &PatternsPanel::compareModeChanged, [&modeChanges](bool on) {
+            ++modeChanges.n;
+            modeChanges.flag = on;
+        });
+        panel.setModel(&model);
+        panel.show();
+        check(testdocs::waitFor([&]() { return collected.n >= 1 && !panel.isComputing(); }),
+              name + QStringLiteral(": шаблоны посчитаны"));
+        auto* compareButton = panel.findChild<QToolButton*>(QStringLiteral("patternsCompare"));
+        auto* back = panel.findChild<QToolButton*>(QStringLiteral("patternsBack"));
+        auto* normalView = panel.findChild<QTreeView*>(QStringLiteral("patternsView"));
+        auto* compareView = panel.findChild<QTreeView*>(QStringLiteral("patternsCompareView"));
+        auto* placeholder = panel.findChild<QLabel*>(QStringLiteral("patternsPlaceholder"));
+        if (!compareButton || !back || !normalView || !compareView || !placeholder) {
+            check(false, name + QStringLiteral(": элементы режима сравнения"));
+            continue;
+        }
+        // Без фильтра времени — недоступно.
+        check(!panel.canCompare() && !compareButton->isEnabled() && compareButton->isVisible(),
+              name + QStringLiteral(": без фильтра времени кнопка недоступна"));
+        panel.setCompareMode(true);
+        check(!panel.isCompareMode() && modeChanges.n == 0, name + QStringLiteral(": без фильтра режим не включается"));
+        // Одна граница — тоже нет.
+        model.setTimeRangeFilter(QDateTime::fromMSecsSinceEpoch(after.fromMs), QDateTime());
+        check(testdocs::settle(model, 0) && !compareButton->isEnabled(),
+              name + QStringLiteral(": фильтр с одной границей — кнопка недоступна"));
+        // Обе границы: фильтр времени включает конец — «стало» [09:00, 09:10).
+        model.setTimeRangeFilter(QDateTime::fromMSecsSinceEpoch(after.fromMs),
+                                 QDateTime::fromMSecsSinceEpoch(after.toMs - 1));
+        check(testdocs::settle(model, 0) && compareButton->isEnabled(),
+              name + QStringLiteral(": фильтр с обеими границами — кнопка доступна"));
+        const int before0 = collected.n;
+        QTest::mouseClick(compareButton, Qt::LeftButton);
+        check(panel.isCompareMode() && modeChanges.n == 1 && modeChanges.flag,
+              name + QStringLiteral(": кнопка включает сравнение"));
+        check(testdocs::waitFor([&]() { return collected.n > before0 && !panel.isComputing() && panel.hasComparison(); }),
+              name + QStringLiteral(": сравнение посчитано"));
+        check(panel.compareTitle() == QStringLiteral("09:00–09:10 vs 08:50–09:00"),
+              name + QStringLiteral(": заголовок «%1»").arg(panel.compareTitle()));
+        check(compareView->isVisible() && !normalView->isVisible() && !compareButton->isVisible() && back->isVisible(),
+              name + QStringLiteral(": таблица изменений вместо таблицы шаблонов"));
+        // Таблица = compare по тем же строкам, без Same.
+        const auto direct = MessageTemplates::compare(model.scanSnapshot(false), before, after);
+        QStringList table, want;
+        for (int r = 0; r < panel.changeRowCount(); ++r)
+            table << panel.changeAt(r)->text + QStringLiteral(" %1→%2").arg(panel.changeAt(r)->before).arg(panel.changeAt(r)->after);
+        for (const auto& r : direct.rows)
+            if (r.change != MessageTemplates::Change::Same)
+                want << r.text + QStringLiteral(" %1→%2").arg(r.before).arg(r.after);
+        check(table == want && table.size() == 9, name + QStringLiteral(": таблица = compare без Same (%1 строк)").arg(table.size()));
+        check(compareView->model()->columnCount() == 4
+                  && compareView->model()->headerData(0, Qt::Horizontal).toString() == QStringLiteral("Change")
+                  && compareView->model()->headerData(1, Qt::Horizontal).toString() == QStringLiteral("Before")
+                  && compareView->model()->headerData(2, Qt::Horizontal).toString() == QStringLiteral("After")
+                  && compareView->model()->index(0, 0).data().toString() == QStringLiteral("+ New")
+                  && compareView->model()->index(3, 0).data().toString() == QStringLiteral("▲ Up ×5")
+                  && compareView->model()->index(5, 0).data().toString() == QStringLiteral("▲ Up ×2.3")
+                  && compareView->model()->index(6, 0).data().toString() == QStringLiteral("▼ Down ×3"),
+              name + QStringLiteral(": колонки и подписи изменений («%1», «%2»)")
+                         .arg(compareView->model()->index(3, 0).data().toString(),
+                              compareView->model()->index(5, 0).data().toString()));
+        panel.setShowUnchanged(true);
+        check(panel.changeRowCount() == direct.rows.size(), name + QStringLiteral(": Show unchanged — все шаблоны"));
+        panel.setShowUnchanged(false);
+        // Gone: перехода нет (причина), Show Only — есть.
+        int gone = -1;
+        for (int r = 0; r < panel.changeRowCount() && gone < 0; ++r)
+            if (panel.changeAt(r)->change == MessageTemplates::Change::Gone)
+                gone = r;
+        QString why;
+        check(gone >= 0 && !panel.canGoToNext(gone, &why) && why.contains(QStringLiteral("time filter")),
+              name + QStringLiteral(": у Gone переход недоступен: «%1»").arg(why));
+        panel.requestAction(gone, PatternsPanel::Action::GoToNext);
+        check(next.n == 0 && status.n == 1 && status.text == why, name + QStringLiteral(": Go to Next у Gone — сообщение"));
+        panel.requestAction(gone, PatternsPanel::Action::Hide);
+        check(filter.n == 1 && filter.flag && filter.text == MessageTemplates::regexFor(panel.changeAt(gone)->example),
+              name + QStringLiteral(": Hide у Gone — регекс шаблона"));
+        panel.requestAction(0, PatternsPanel::Action::GoToNext);
+        check(next.n == 1 && panel.canGoToNext(0), name + QStringLiteral(": у New переход есть"));
+        // Show Only первой строки (New, 3 записи «стало») — ровно её записи.
+        const MessageTemplates::ChangeRow top = *panel.changeAt(0);
+        panel.requestAction(0, PatternsPanel::Action::ShowOnly);
+        check(filter.n == 2 && !filter.flag && filter.text == MessageTemplates::regexFor(top.example),
+              name + QStringLiteral(": Show Only — регекс шаблона"));
+        FilterRule rule;
+        rule.text = filter.text;
+        rule.isRegex = true;
+        rule.caseSensitive = true;
+        rule.wholeEntry = true;
+        FilterRuleSet rules;
+        rules.rules << rule;
+        rules.bindFields(model.availableFields());
+        const int before1 = collected.n;
+        model.setFilterRules(rules);
+        check(testdocs::settle(model, 0), name + QStringLiteral(": правило шаблона"));
+        int records = 0;
+        for (int r = 0; r < model.rowCount(); ++r)
+            records += model.entryAt(r)->message().contains(QStringLiteral("Cache rebuilt")) ? 1 : 0;
+        check(top.after == 3 && records == 3 && model.rowCount() >= 3,
+              name + QStringLiteral(": Show Only оставляет ровно записи шаблона (%1 строк, %2 записей)")
+                         .arg(model.rowCount()).arg(records));
+        // Сравнение следует за прочими фильтрами: остался один шаблон.
+        check(testdocs::waitFor([&]() { return collected.n > before1 && !panel.isComputing(); })
+                  && panel.isCompareMode() && panel.changeRowCount() == 1 && panel.changeAt(0)->text == top.text,
+              name + QStringLiteral(": сравнение следует за правилом (%1 строк)").arg(panel.changeRowCount()));
+        model.setFilterRules(FilterRuleSet());
+        check(testdocs::settle(model, 0), name + QStringLiteral(": правило снято"));
+        // Выход кнопкой.
+        QTest::mouseClick(back, Qt::LeftButton);
+        check(!panel.isCompareMode() && modeChanges.n == 2 && !modeChanges.flag,
+              name + QStringLiteral(": Back to Patterns"));
+        check(testdocs::waitFor([&]() { return panel.hasResult() && !panel.isComputing(); }) && normalView->isVisible()
+                  && !compareView->isVisible() && compareButton->isVisible(),
+              name + QStringLiteral(": снова шаблоны показанных строк"));
+        // Снятие фильтра времени заканчивает сравнение.
+        panel.setCompareMode(true);
+        check(panel.isCompareMode(), name + QStringLiteral(": снова сравнение"));
+        model.setTimeRangeFilter(QDateTime(), QDateTime());
+        check(testdocs::settle(model, 0) && !panel.isCompareMode() && !compareButton->isEnabled(),
+              name + QStringLiteral(": снятый фильтр времени заканчивает сравнение"));
+        // «Было» до начала лога — надпись вместо таблицы.
+        const qint64 early = after.fromMs - 2 * 600000;
+        model.setTimeRangeFilter(QDateTime::fromMSecsSinceEpoch(early), QDateTime::fromMSecsSinceEpoch(early + 600000 - 1));
+        check(testdocs::settle(model, 0), name + QStringLiteral(": фильтр на начале лога"));
+        panel.setCompareMode(true);
+        check(testdocs::waitFor([&]() { return panel.hasComparison() && !panel.isComputing(); })
+                  && panel.placeholderText().contains(QStringLiteral("Nothing was logged in the previous interval"))
+                  && placeholder->isVisible() && !compareView->isVisible(),
+              name + QStringLiteral(": пустое «было» — надпись «%1»").arg(panel.placeholderText()));
+        panel.setModel(nullptr);
+        check(!panel.isCompareMode(), name + QStringLiteral(": без модели — не сравнение"));
+
+        // Лог без меток.
+        testdocs::Document plainDoc = backend == 0 ? testdocs::buildResident({plain}, QString())
+                                                   : testdocs::buildIndexed({plain}, QString());
+        plainDoc.model->setTimeRangeFilter(QDateTime::fromMSecsSinceEpoch(after.fromMs),
+                                           QDateTime::fromMSecsSinceEpoch(after.toMs - 1));
+        testdocs::settle(*plainDoc.model, 0);
+        panel.setModel(plainDoc.model.get());
+        panel.setCompareMode(true);
+        check(testdocs::waitFor([&]() { return panel.hasComparison() && !panel.isComputing(); })
+                  && panel.placeholderText().contains(QStringLiteral("timestamp")) && placeholder->isVisible(),
+              name + QStringLiteral(": без меток — надпись «%1»").arg(panel.placeholderText()));
+        panel.setModel(nullptr);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -713,6 +1270,9 @@ int main(int argc, char** argv)
     testRegex();
     testCollect(QDir(tmpDir.path()));
     testPanel(QDir(tmpDir.path()));
+    testClassify();
+    testCompare(QDir(tmpDir.path()));
+    testComparePanel(QDir(tmpDir.path()));
     std::fprintf(stderr, "message_templates: %d проверок, %d провалов\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
