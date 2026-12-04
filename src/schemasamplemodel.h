@@ -32,6 +32,8 @@ class SchemaSampleModel : public QAbstractTableModel {
 public:
     static constexpr int kTopValues = 6;      ///< частых значений в подсказке
     static constexpr int kMaxMisses = 50;
+    /// Строк с самыми длинными значениями колонки (widestRows, S-36).
+    static constexpr int kWidestRows = 8;
 
     struct Miss {
         qint64 line = 0;        ///< строка файла (0 — образец без номера)
@@ -92,6 +94,12 @@ public:
     /// Образцы по порядку с итогом разбора (после computed).
     const QVector<LineView>& lineViews() const { return m_views; }
 
+    /// Длина значения колонки в строке (как rawCell().size(), без копии).
+    int cellSize(int row, int column) const;
+    /// Строки таблицы с самыми длинными значениями колонки (не больше
+    /// kWidestRows, длиннейшие первыми): ширину колонки окно меряет по ним, а
+    /// не по тысяче строк resizeColumnsToContents на GUI-потоке (S-36).
+    QVector<int> widestRows(int column) const { return m_widest.value(column); }
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     int columnCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
@@ -116,6 +124,7 @@ private:
         QVector<Row> rows;
         QVector<QVector<QPair<QString, int>>> top;   ///< по колонке
         QVector<int> distinct;
+        QVector<QVector<int>> widest;   ///< по колонке
         QVector<Miss> misses;
         QVector<LineView> views;
         SchemaFit::Result fit;
@@ -131,6 +140,7 @@ private:
     QVector<Row> m_rows;
     QVector<QVector<QPair<QString, int>>> m_top;
     QVector<int> m_distinct;
+    QVector<QVector<int>> m_widest;
     QVector<Miss> m_misses;
     QVector<LineView> m_views;
     SchemaFit::Result m_fit;

@@ -132,13 +132,18 @@ void CardFrame::applyFrameStyle()
     const QString border = m_accentBorder && m_accent.isValid()
         ? QStringLiteral("2px solid %1").arg(m_accent.name())
         : QStringLiteral("1px solid %1").arg(neutral);
-    setStyleSheet(QStringLiteral(
-        "CardFrame { border: %1; border-radius: 4px; }").arg(border));
+    // Тот же стиль — не ставить заново: setStyleSheet переполировывает всё
+    // поддерево карточки (карточка поля редактора схем зовёт это на каждую
+    // правку, S-36).
+    const QString frame = QStringLiteral("CardFrame { border: %1; border-radius: 4px; }").arg(border);
+    if (styleSheet() != frame)
+        setStyleSheet(frame);
 
     if (m_stripe) {
-        m_stripe->setStyleSheet(QStringLiteral(
-            "background-color: %1; border: none; border-radius: 2px;")
-                .arg(m_accent.isValid() ? m_accent.name() : neutral));
+        const QString stripe = QStringLiteral("background-color: %1; border: none; border-radius: 2px;")
+                                   .arg(m_accent.isValid() ? m_accent.name() : neutral);
+        if (m_stripe->styleSheet() != stripe)
+            m_stripe->setStyleSheet(stripe);
     }
 }
 

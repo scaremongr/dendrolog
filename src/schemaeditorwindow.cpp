@@ -840,7 +840,7 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     // Таблица пересчитана — прежнее выделение указывает на другие ячейки.
     connect(m_samples, &QAbstractItemModel::modelReset, this, [this]() { m_cellSelection = CellSelection(); });
     connect(m_samples, &SchemaSampleModel::computed, this, [this]() {
-        m_table->resizeColumnsToContents();
+        fitTableColumns();
         showMisses();
         rebuildPreview();
         // Сброс модели снял текущую ячейку таблицы — вернуть её к выбранному полю.
@@ -1501,6 +1501,23 @@ void SchemaEditorWindow::rebuildStrip()
     m_strip->setCurrentPiece(m_selectedLiteral >= 0 ? m_selectedLiteral : m_selectedPiece);
 }
 
+void SchemaEditorWindow::fitTableColumns()
+{
+    // Как resizeColumnsToContents, но мерить не тысячу строк на колонку, а
+    // строки с самыми длинными значениями (их находит расчёт в пуле): ширина
+    // по длиннейшим значениям, событие GUI-потока — без работы по всей
+    // выборке (S-36).
+    QHeaderView* header = m_table->horizontalHeader();
+    for (int c = 0; c < m_samples->columnCount(); ++c) {
+        int content = 0;
+        for (const int row : m_samples->widestRows(c))
+            content = qMax(content, m_table->sizeHintForIndex(m_samples->index(row, c)).width());
+        if (content > 0 && m_table->showGrid())
+            ++content;
+        header->resizeSection(c, qMax(content, header->sectionSizeHint(c)));
+    }
+}
+
 void SchemaEditorWindow::rebuildPreview()
 {
     using State = SchemaSampleModel::LineView::State;
@@ -1520,7 +1537,7 @@ void SchemaEditorWindow::rebuildPreview()
         if (v.row >= 0) {
             for (int c = 0; c < columns; ++c) {
                 const int start = m_samples->cellStart(v.row, c);
-                const int size = start >= 0 ? int(m_samples->rawCell(v.row, c).size()) : 0;
+                const int size = start >= 0 ? m_samples->cellSize(v.row, c) : 0;
                 if (size > 0)
                     line.spans.append(SchemaLinePreview::Span{c, start, size});
             }

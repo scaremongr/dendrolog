@@ -311,6 +311,7 @@ private:
     void rebuildList();
     void rebuildStrip();
     void rebuildPreview();
+    void fitTableColumns();
     void updateCard();
     void updateGuide();
     bool autoDetect(bool keepIfNone = false);

@@ -21,7 +21,8 @@ class QToolButton;
 //
 // Только вид: спаны полей даёт окно (SchemaSampleModel), операцию выполняет
 // оно же. Текст не правится. Цвета — из палитры при каждой раскраске; на
-// PaletteChange раскраска строится заново.
+// PaletteChange раскраска строится заново. Раскрашены только строки экрана с
+// запасом (S-36): прокрутка за запас раскрашивает заново.
 // ============================================================================
 class SchemaLinePreview : public QPlainTextEdit {
     Q_OBJECT
@@ -82,12 +83,22 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+    /// Запас раскрашенных строк над и под экраном (S-36).
+    static constexpr int kColorMargin = 16;
     void recolor();
+    /// Номера первой и последней строки на экране.
+    QPair<int, int> visibleRange() const;
+    /// Строки, которые раскрашивает recolor: экран и запас.
+    QPair<int, int> wantedRange() const;
+    /// Экран ушёл за раскрашенные строки — раскрасить заново.
+    void ensureColored();
     void placeMakeButton();
 
     QVector<Line> m_lines;
     QStringList m_names;
     int m_current = -1;
+    int m_colorFirst = 0;   ///< раскрашенные строки (recolor)
+    int m_colorLast = -1;
     QToolButton* m_makeButton = nullptr;
     QPoint m_pressPos;
     bool m_pressed = false;

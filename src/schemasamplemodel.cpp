@@ -152,7 +152,23 @@ void SchemaSampleModel::restart()
         }
         out.top.resize(columns);
         out.distinct.resize(columns);
+        out.widest.resize(columns);
         for (int c = 0; c < columns; ++c) {
+            // Самые длинные значения колонки: по ним окно меряет её ширину.
+            QVector<QPair<int, int>> longest;   // длина, строка
+            for (int r = 0; r < out.rows.size(); ++r) {
+                const int length = int(out.rows[r].values.value(c).size());
+                if (longest.size() == kWidestRows && length <= longest.constLast().first)
+                    continue;
+                const auto at = std::upper_bound(longest.begin(), longest.end(), length,
+                                                 [](int l, const QPair<int, int>& e) { return l > e.first; });
+                longest.insert(at, {length, r});
+                if (longest.size() > kWidestRows)
+                    longest.removeLast();
+            }
+            for (const auto& e : longest)
+                out.widest[c].append(e.second);
+
             QVector<QPair<QString, int>> all;
             all.reserve(counts[c].size());
             for (auto it = counts[c].cbegin(); it != counts[c].cend(); ++it)
@@ -183,6 +199,7 @@ void SchemaSampleModel::onFinished()
     m_rows = out.rows;
     m_top = out.top;
     m_distinct = out.distinct;
+    m_widest = out.widest;
     m_misses = out.misses;
     m_views = out.views;
     m_fit = out.fit;
@@ -220,6 +237,15 @@ QString SchemaSampleModel::rawCell(int row, int column) const
     if (start < 0)
         return QString();
     return m_rows[row].text.mid(start, m_rows[row].sizes.value(column));
+}
+
+int SchemaSampleModel::cellSize(int row, int column) const
+{
+    if (cellStart(row, column) < 0)
+        return 0;
+    const Row& r = m_rows[row];
+    const int start = r.starts.value(column);
+    return qBound(0, r.sizes.value(column), int(r.text.size()) - start);
 }
 
 Qt::ItemFlags SchemaSampleModel::flags(const QModelIndex& index) const

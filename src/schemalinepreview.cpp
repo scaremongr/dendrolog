@@ -40,7 +40,10 @@ SchemaLinePreview::SchemaLinePreview(QWidget* parent)
         placeMakeButton();
         emit lineSelectionChanged();
     });
-    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &SchemaLinePreview::placeMakeButton);
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() {
+        ensureColored();
+        placeMakeButton();
+    });
     connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, &SchemaLinePreview::placeMakeButton);
 }
 
@@ -97,9 +100,16 @@ void SchemaLinePreview::recolor()
     const QColor partialBg = CardFrame::mixedColor(base, QColor(0xd0, 0x30, 0x30), 0.09);
     const QColor muted = CardFrame::mutedTextColor(pal);
 
+    // Раскрашены только строки на экране и по запасу над и под ним (S-36):
+    // заливка всех строк выборки (тысячи ExtraSelection) стоила событию
+    // GUI-потока миллисекунды на каждую правку схемы. Прокрутка и смена
+    // размера за пределы запаса раскрашивают заново (ensureColored).
+    const auto [first, last] = wantedRange();
+    m_colorFirst = first;
+    m_colorLast = last;
     QList<QTextEdit::ExtraSelection> selections;
-    QTextBlock block = document()->firstBlock();
-    for (int i = 0; i < m_lines.size() && block.isValid(); ++i, block = block.next()) {
+    QTextBlock block = document()->findBlockByNumber(first);
+    for (int i = first; i <= last && i < m_lines.size() && block.isValid(); ++i, block = block.next()) {
         const Line& line = m_lines[i];
         if (line.state == Line::State::Missed || line.state == Line::State::Partial) {
             // Не прочитана вовсе — гуще; прочитана до половины (остаток ушёл
@@ -137,6 +147,33 @@ void SchemaLinePreview::recolor()
         }
     }
     setExtraSelections(selections);
+}
+
+QPair<int, int> SchemaLinePreview::visibleRange() const
+{
+    const QTextBlock top = firstVisibleBlock();
+    const int first = top.isValid() ? top.blockNumber() : 0;
+    // Строки без переноса одной высоты: число строк экрана — по высоте строки.
+    const int lineHeight = qMax(1, fontMetrics().lineSpacing());
+    const int shown = viewport()->height() / lineHeight + 1;
+    return {first, first + shown};
+}
+
+QPair<int, int> SchemaLinePreview::wantedRange() const
+{
+    const auto [first, last] = visibleRange();
+    return {qMax(0, first - kColorMargin), last + kColorMargin};
+}
+
+void SchemaLinePreview::ensureColored()
+{
+    if (m_lines.isEmpty())
+        return;
+    const auto [first, last] = visibleRange();
+    const int lastLine = qMin(last, int(m_lines.size()) - 1);
+    if (first >= m_colorFirst && lastLine <= m_colorLast)
+        return;
+    recolor();
 }
 
 SchemaLinePreview::Selection SchemaLinePreview::lineSelection() const
@@ -283,6 +320,7 @@ void SchemaLinePreview::mouseReleaseEvent(QMouseEvent* event)
 void SchemaLinePreview::resizeEvent(QResizeEvent* event)
 {
     QPlainTextEdit::resizeEvent(event);
+    ensureColored();
     placeMakeButton();
 }
 

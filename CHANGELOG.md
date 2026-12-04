@@ -115,6 +115,12 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Changed
 
+- **The schema editor answers faster on a large sample** (S-36). After each
+  edit (Make Field, where a field ends, a rename) the editor no longer colours
+  all sample lines and measures a thousand table rows at once: it colours the
+  lines on screen and sizes the columns by their longest values, so the
+  window stays responsive while the result arrives.
+
 - **The status bar names the file once** (U-61). In a tab of several files the
   line format and encoding indicators no longer both start with the name of
   the current line's file (*worker-eu-2.log: Plain text (auto)* next to
