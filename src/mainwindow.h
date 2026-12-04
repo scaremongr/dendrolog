@@ -405,6 +405,8 @@ private:
     void updateLogFieldValues();
     void onFieldValueAction(const QString& field, const QString& value, int action);
     void showFieldValues(int column);
+    void fitFieldValuesSplit();
+    bool m_fieldValuesUserSized = false;
     // «Показать только / скрыть строки с текстом» одним правилом: общий путь
     // контекстного меню лога (вся строка) и списка полей (поле fieldName).
     // regex — text это регулярное выражение (шаблон сообщения дока Patterns):

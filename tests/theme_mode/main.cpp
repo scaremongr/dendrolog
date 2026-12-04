@@ -61,6 +61,7 @@
 #include "testdocuments.h"
 
 #include <QApplication>
+#include <QTreeView>
 #include <QClipboard>
 #include <QMenu>
 #include <QTest>
@@ -1057,6 +1058,85 @@ static void checkOpenPanels(const QDir& dir)
         checkRepaintsOnThemeChange("Field values, no field", []() -> std::unique_ptr<QWidget> {
             return std::make_unique<FieldValuesPanel>();
         });
+        // Полоска доли читается (приёмка F-20): заливка без дорожки, контраст
+        // к фону ячейки не меньше 3:1, закрашенная ширина — доля записей
+        // значения от ширины колонки, у меньшего числа — меньше. Обе темы.
+        // Потоки C ×5, A ×3, B ×1: доли 5/9, 1/3 и 1/9.
+        QString shares;
+        const char* threads[] = {"C", "A", "C", "B", "C", "A", "C", "A", "C"};
+        for (int i = 0; i < 9; ++i)
+            shares += QStringLiteral("2026-03-05 10:00:%1.000 [%2] INFO - row %3\n")
+                          .arg(i, 2, 10, QLatin1Char('0')).arg(QLatin1String(threads[i])).arg(i);
+        const QString sharesPath = testdocs::writeFile(dir, QStringLiteral("value-shares.log"), shares.toUtf8());
+        auto sharesDoc = std::make_shared<testdocs::Document>(
+            testdocs::buildResident({sharesPath}, testdocs::buildSchema()));
+        sharesDoc->model->setAvailableFields(sharesDoc->layout.columns);
+        for (const ThemeMode mode : {ThemeMode::Light, ThemeMode::Dark}) {
+            const char* themeName = mode == ThemeMode::Dark ? "dark" : "light";
+            AppSettings::instance().setThemeMode(mode);
+            testdocs::pump(40);
+            FieldValuesPanel panel;
+            panel.setAttribute(Qt::WA_ShowWithoutActivating);
+            panel.resize(360, 260);
+            panel.move(300, 300);
+            panel.show();
+            panel.setModel(sharesDoc->model.get());
+            panel.setField(1, QStringLiteral("Thread"));
+            testdocs::waitFor([&panel]() { return panel.hasResult() && !panel.isComputing(); }, 30000);
+            testdocs::pump(20);
+            CHECK(panel.rowCount() == 3 && panel.valueAt(1) == QStringLiteral("A") && panel.countAt(1) == 3,
+                  QStringLiteral("Field values, %1: threads C, A, B (%2 rows, second '%3' x%4)")
+                      .arg(QLatin1String(themeName)).arg(panel.rowCount()).arg(panel.valueAt(1)).arg(panel.countAt(1)));
+            auto* view = panel.findChild<QTreeView*>(QStringLiteral("fieldValuesView"));
+            const QPalette palette = view ? view->palette() : panel.palette();
+            const QColor bar = FieldValuesPanel::shareBarColor(palette);
+            const double contrast = AppTheme::contrastRatio(bar, palette.color(QPalette::Base));
+            CHECK(contrast >= FieldValuesPanel::kShareContrast,
+                  QStringLiteral("Field values, %1: share bar %2 on %3 — contrast %4 (want >= 3)")
+                      .arg(QLatin1String(themeName), bar.name(), palette.color(QPalette::Base).name())
+                      .arg(contrast, 0, 'f', 2));
+            const qint64 records = panel.result().records;
+            int lastValue = -1;
+            for (int r = 0; r < panel.rowCount(); ++r)
+                if (panel.rowKind(r) == FieldValuesPanel::RowKind::Value)
+                    lastValue = r;
+            CHECK(view && records > 0 && lastValue > 0 && panel.countAt(lastValue) < panel.countAt(0),
+                  QStringLiteral("Field values, %1: two values with different counts (%2 rows)")
+                      .arg(QLatin1String(themeName)).arg(panel.rowCount()));
+            if (!view || records <= 0 || lastValue <= 0)
+                continue;
+            const QImage image = panel.grab().toImage();
+            const auto painted = [&](int row, int* columnWidth) {
+                const QRect cell = view->visualRect(view->model()->index(row, 2));
+                const QPoint origin = view->viewport()->mapTo(&panel, cell.topLeft());
+                *columnWidth = cell.width();
+                const int y = origin.y() + cell.height() / 2;
+                int n = 0;
+                for (int x = origin.x(); x < origin.x() + cell.width(); ++x) {
+                    if (x < 0 || x >= image.width() || y < 0 || y >= image.height())
+                        continue;
+                    const QColor c = image.pixelColor(x, y);
+                    if (qAbs(c.red() - bar.red()) <= 6 && qAbs(c.green() - bar.green()) <= 6
+                        && qAbs(c.blue() - bar.blue()) <= 6)
+                        ++n;
+                }
+                return n;
+            };
+            int width0 = 0, widthLast = 0;
+            const int top = painted(1, &width0);   // A — треть записей
+            const int low = painted(lastValue, &widthLast);
+            const int area = width0 - 6;   // поля полоски — по 3 px
+            const double share0 = double(panel.countAt(1)) / double(records);
+            const double shareLast = double(panel.countAt(lastValue)) / double(records);
+            CHECK(qAbs(top - int(share0 * area + 0.5)) <= 2,
+                  QStringLiteral("Field values, %1: value A, %2 of %3 records, paints %4 of %5 px (want %6)")
+                      .arg(QLatin1String(themeName)).arg(panel.countAt(1)).arg(records).arg(top).arg(area)
+                      .arg(share0 * area, 0, 'f', 1));
+            CHECK(qAbs(low - int(shareLast * area + 0.5)) <= 2 && low < top,
+                  QStringLiteral("Field values, %1: smaller value %2 paints %3 px (want %4, less than %5)")
+                      .arg(QLatin1String(themeName)).arg(panel.countAt(lastValue)).arg(low)
+                      .arg(shareLast * area, 0, 'f', 1).arg(top));
+        }
         // Окно «Find a Schema» (F-17, шаг 5): варианты посчитаны, таблица образцов.
         checkRepaintsOnThemeChange("Find a Schema", [doc]() -> std::unique_ptr<QWidget> {
             auto window = std::make_unique<SchemaCandidatesWindow>(nullptr);

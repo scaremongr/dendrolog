@@ -84,6 +84,9 @@
 #include "colorschemecontroller.h"
 
 #include <QApplication>
+#include <QTreeView>
+#include <QScrollArea>
+#include <QSplitter>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QLabel>
@@ -6821,6 +6824,26 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
                             ++perValue[v];
                     }
                 }
+                // Высота секции — по содержимому, не больше половины дока;
+                // остальное — списку полей (пустоты под таблицей нет).
+                auto* splitter = fieldsDock->findChild<QSplitter*>(QStringLiteral("logFieldsSplitter"));
+                auto* valuesView = values ? values->findChild<QTreeView*>(QStringLiteral("fieldValuesView")) : nullptr;
+                auto* fieldsScroll = splitter ? qobject_cast<QScrollArea*>(splitter->widget(0)) : nullptr;
+                if (splitter && valuesView && fieldsScroll && values) {
+                    const int rowHeight = qMax(1, valuesView->sizeHintForRow(0));
+                    const auto fits = [&]() {
+                        return valuesView->viewport()->height() <= (values->rowCount() + 2) * rowHeight
+                               && values->height() <= splitter->height() / 2 + 2
+                               && (fieldsScroll->verticalScrollBar()->maximum() == 0
+                                   || values->height() >= splitter->height() / 2 - 2);
+                    };
+                    check(waitFor(fits, 10000),
+                          QStringLiteral("values: the section is as tall as its %1 rows (table %2 px, row %3 px, "
+                                         "section %4 of %5 px), the fields list keeps the rest (scroll %6)")
+                              .arg(values->rowCount()).arg(valuesView->viewport()->height()).arg(rowHeight)
+                              .arg(values->height()).arg(splitter->height())
+                              .arg(fieldsScroll->verticalScrollBar()->maximum()));
+                }
                 if (values && values->hasResult() && values->rowCount() > 0) {
                     const QString top = values->valueAt(0);
                     check(values->result().records == records && values->countAt(0) == perValue.value(top)
@@ -6935,6 +6958,31 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
           QStringLiteral("JSON file: \"JSON Lines · keys\" instead of the schema list (%1)")
               .arg(keysTitle ? keysTitle->text() : QString()));
     LogViewWidget* jsonTab = tabAt(win, tabIndexForFile(win, jsonl));
+    // Секция Values (F-20) у ключа JSON: 40 разных req — секция упирается в
+    // половину дока и прокручивается внутри.
+    {
+        auto* list = fieldsDock ? fieldsDock->findChild<LogFieldsList*>(QStringLiteral("logFieldsList")) : nullptr;
+        auto* values = fieldsDock ? fieldsDock->findChild<FieldValuesPanel*>(QStringLiteral("fieldValuesPanel")) : nullptr;
+        auto* splitter = fieldsDock ? fieldsDock->findChild<QSplitter*>(QStringLiteral("logFieldsSplitter")) : nullptr;
+        const int reqColumn = list ? int(list->fields().indexOf(QStringLiteral("req"))) : -1;
+        check(list && values && splitter && reqColumn >= 0,
+              QStringLiteral("values: the key req is a field of the list (%1)").arg(list ? list->fields().join(',') : QString()));
+        if (list && values && splitter && reqColumn >= 0) {
+            std::unique_ptr<QMenu> menu(list->createMenu(reqColumn));
+            if (auto* open = menu->findChild<QAction*>(QStringLiteral("fieldValues")))
+                open->trigger();
+            check(waitFor([&]() { return values->field() == QStringLiteral("req") && values->hasResult()
+                                         && !values->isComputing() && values->result().values.size() == 40; }, 30000),
+                  QStringLiteral("values: the 40 values of the key req (%1)").arg(values->result().values.size()));
+            check(waitFor([&]() { return values->preferredHeight() > splitter->height() / 2
+                                         && values->height() <= splitter->height() / 2 + 2
+                                         && values->height() >= splitter->height() / 2 - 8; }, 10000),
+                  QStringLiteral("values: many values — the section takes half of the dock (%1 of %2 px, wants %3)")
+                      .arg(values->height()).arg(splitter->height()).arg(values->preferredHeight()));
+            if (auto* close = values->findChild<QToolButton*>(QStringLiteral("fieldValuesClose")))
+                close->click();
+        }
+    }
     QCheckBox* reqBox = keyBox(QStringLiteral("req"));
     QCheckBox* rareBox = keyBox(QStringLiteral("rare"));
     check(reqBox && reqBox->isChecked() && rareBox && !rareBox->isChecked(),

@@ -338,7 +338,7 @@ void testPanel(const QDir& tmp)
         QString why;
         check(agrees(panel.result(), want, &why) && panel.rowCount() == want.counts.size(),
               name + QStringLiteral(": таблица — значения показанных строк (%1 строк) %2").arg(panel.rowCount()).arg(why));
-        check(panel.statusText().contains(QStringLiteral("4 value")) && panel.statusText().contains(QStringLiteral("entries")),
+        check(panel.statusText().startsWith(QStringLiteral("4 values · ")) && panel.statusText().contains(QStringLiteral("entries")),
               name + QStringLiteral(": подпись «%1»").arg(panel.statusText()));
         for (int r = 0; r < panel.rowCount(); ++r)
             check(panel.rowKind(r) == FieldValuesPanel::RowKind::Value
@@ -377,6 +377,8 @@ void testPanel(const QDir& tmp)
         check(testdocs::waitFor([&]() { return collected >= 2 && !panel.isComputing(); }) && panel.rowCount() == 1
                   && panel.valueAt(0) == top && panel.countAt(0) == topCount,
               name + QStringLiteral(": секция следует за фильтром (%1 строк)").arg(panel.rowCount()));
+        check(panel.statusText().startsWith(QStringLiteral("1 value · %1 entries").arg(topCount)),
+              name + QStringLiteral(": одно значение — «1 value» (%1)").arg(panel.statusText()));
         panel.requestAction(0, FieldValuesPanel::Action::Hide);
         check(filters == 2 && filterExclude, name + QStringLiteral(": Hide — то же правило исключением"));
         check(applyRule(true), name + QStringLiteral(": правило Hide применено"));

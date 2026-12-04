@@ -1,5 +1,6 @@
 #include "fieldvaluespanel.h"
 
+#include "apptheme.h"
 #include "cardframe.h"
 #include "logmodel.h"
 #include "logscan.h"
@@ -97,16 +98,13 @@ public:
         if (area.width() < 4 || area.height() < 2)
             return;
         const bool selected = option.state & QStyle::State_Selected;
-        const QColor back = option.palette.color(selected ? QPalette::Highlight : QPalette::Base);
         const QColor bar = selected ? option.palette.color(QPalette::HighlightedText)
-                                    : CardFrame::mixedColor(option.palette.color(QPalette::Highlight), back, 0.8);
-        const QColor track = CardFrame::mixedColor(bar, back, 0.2);
+                                    : FieldValuesPanel::shareBarColor(option.palette);
+        // Ненулевая доля видна хотя бы пикселем; дорожки нет — длину полоски
+        // читают по ней самой, 34 % и 5 % различимы сразу.
+        const int width = share > 0 ? qMax(1, int(share * area.width() + 0.5)) : 0;
         painter->save();
         painter->setPen(Qt::NoPen);
-        painter->setBrush(track);
-        painter->drawRect(area);
-        // Ненулевая доля видна хотя бы пикселем.
-        const int width = share > 0 ? qMax(1, int(share * area.width() + 0.5)) : 0;
         if (width > 0) {
             painter->setBrush(bar);
             painter->drawRect(area.left(), area.top(), qMin(width, area.width()), area.height());
@@ -242,6 +240,40 @@ private:
 // FieldValuesPanel
 // ---------------------------------------------------------------------------
 
+QColor FieldValuesPanel::shareBarColor(const QPalette& palette)
+{
+    // Цвет выделения палитры, а где он к фону слаб (< 3:1) — ближе к тексту.
+    const QColor base = palette.color(QPalette::Base);
+    const QColor text = palette.color(QPalette::Text);
+    QColor bar = palette.color(QPalette::Highlight);
+    for (int step = 1; step <= 10 && AppTheme::contrastRatio(bar, base) < kShareContrast; ++step)
+        bar = CardFrame::mixedColor(text, palette.color(QPalette::Highlight), step / 10.0);
+    return bar;
+}
+
+int FieldValuesPanel::preferredHeight() const
+{
+    // Заголовок, подпись, поиск и строки таблицы — сколько есть, плюс одна
+    // строка запаса; без строк — заглушка.
+    const QMargins m = contentsMargins();
+    int h = m.top() + m.bottom();
+    const int spacing = layout() ? qMax(0, layout()->spacing()) : 0;
+    h += qMax(m_title->sizeHint().height(), m_closeButton->sizeHint().height()) + spacing;
+    if (!m_status->text().isEmpty())
+        h += m_status->heightForWidth(qMax(80, width())) + spacing;
+    h += m_searchEdit->sizeHint().height() + spacing;
+    if (m_view->isVisibleTo(this)) {
+        const int rows = m_table->rowCount();
+        // Настоящая высота строки таблицы; без строк — по шрифту.
+        const int hinted = rows > 0 ? m_view->sizeHintForRow(0) : 0;
+        const int rowHeight = hinted > 0 ? hinted : m_view->fontMetrics().height() + 4;
+        h += m_view->header()->sizeHint().height() + (rows + 1) * rowHeight + 2 * m_view->frameWidth();
+    } else {
+        h += m_placeholder->heightForWidth(qMax(80, width()));
+    }
+    return h;
+}
+
 FieldValuesPanel::FieldValuesPanel(QWidget* parent)
     : QWidget(parent)
     , m_refreshTimer(new QTimer(this))
@@ -338,6 +370,7 @@ void FieldValuesPanel::showPlaceholder(const QString& text)
     m_placeholder->setText(text);
     m_placeholder->setVisible(!text.isEmpty());
     m_view->setVisible(text.isEmpty());
+    emit contentHeightChanged();
 }
 
 void FieldValuesPanel::resetResult()
@@ -543,6 +576,7 @@ void FieldValuesPanel::rebuildRows()
     else
         showPlaceholder(QString());
     updateStatus();
+    emit contentHeightChanged();
 }
 
 QString FieldValuesPanel::statusText() const
@@ -558,8 +592,11 @@ void FieldValuesPanel::updateStatus()
     }
     const QLocale locale;
     const qint64 distinct = m_result.values.size() + (m_result.empty > 0 ? 1 : 0);
-    QString text = tr("%1 value(s) · %2 entries")
-                       .arg(locale.toString(qlonglong(distinct)), locale.toString(qlonglong(m_result.records)));
+    // Две формы явно: «%n value(s)» без перевода не склоняется.
+    QString text = (distinct == 1 ? tr("1 value · %1 entries").arg(locale.toString(qlonglong(m_result.records)))
+                                  : tr("%1 values · %2 entries")
+                                        .arg(locale.toString(qlonglong(distinct)),
+                                             locale.toString(qlonglong(m_result.records))));
     if (m_result.capped)
         text += QLatin1Char('\n')
                 + tr("More than %1 distinct values — the rest are counted together.")

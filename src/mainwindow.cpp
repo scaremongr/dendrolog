@@ -1862,7 +1862,14 @@ void MainWindow::setupFieldVisibilityDock()
     m_fieldsSplitter->addWidget(m_fieldValues);
     m_fieldValues->hide();
     rootLayout->addWidget(m_fieldsSplitter, 1);
-    connect(m_fieldValues, &FieldValuesPanel::closeRequested, this, [this]() { m_fieldValues->hide(); });
+    connect(m_fieldValues, &FieldValuesPanel::closeRequested, this, [this]() {
+        m_fieldValues->hide();
+        m_fieldValuesUserSized = false;
+    });
+    // Ручку подвинул пользователь — его делёж до закрытия секции.
+    connect(m_fieldsSplitter, &QSplitter::splitterMoved, this, [this]() { m_fieldValuesUserSized = true; });
+    connect(m_fieldValues, &FieldValuesPanel::contentHeightChanged, this, &MainWindow::fitFieldValuesSplit);
+    m_fieldsSplitter->installEventFilter(this);
     connect(m_fieldValues, &FieldValuesPanel::filterRequested, this,
             [this](const QString& field, const QString& regex, bool exclude) {
                 // Правило по полю с регексом ровно этого значения.
@@ -2111,18 +2118,27 @@ void MainWindow::showFieldValues(int column)
         return;
     m_fieldValues->setModel(m_activeLogView ? m_activeLogView->model() : nullptr);
     m_fieldValues->setField(column, name);
-    const bool wasHidden = m_fieldValues->isHidden();
     m_fieldValues->show();
-    if (wasHidden && m_fieldsSplitter) {
-        // Делёж — функция состояния, а не истории сплиттера: полям — сколько
-        // им нужно, но не больше двух пятых высоты; остальное — значениям.
-        const int total = m_fieldsSplitter->height();
-        const int fieldsNeed = m_fieldsSplitter->widget(0)->sizeHint().height();
-        const int fields = qBound(qMin(80, total / 2), fieldsNeed, qMax(80, total * 2 / 5));
-        m_fieldsSplitter->setSizes({fields, qMax(1, total - fields)});
-    }
+    fitFieldValuesSplit();
     ui->fieldVisibilityDockWidget->show();
     ui->fieldVisibilityDockWidget->raise();
+}
+
+// Делёж дока Log Fields между списком полей и секцией Values — функция
+// нынешнего состояния, а не истории сплиттера: секции — высота по её
+// содержимому, но не больше половины; остальное — списку полей (по нему
+// выбирают поле). Подвинутую пользователем ручку не трогаем до закрытия
+// секции.
+void MainWindow::fitFieldValuesSplit()
+{
+    if (!m_fieldValues || !m_fieldsSplitter || m_fieldValues->isHidden() || m_fieldValuesUserSized)
+        return;
+    const int total = m_fieldsSplitter->height() - m_fieldsSplitter->handleWidth();
+    if (total <= 0)
+        return;
+    const int half = total / 2;
+    const int values = qMin(half, qMax(m_fieldValues->preferredHeight(), m_fieldValues->minimumSizeHint().height()));
+    m_fieldsSplitter->setSizes({total - values, values});
 }
 
 void MainWindow::onFieldValueAction(const QString& field, const QString& value, int action)
@@ -5200,5 +5216,8 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
         onToggleTabAutoReload();
         return true;
     }
+    // Док Log Fields сменил высоту — делёж с секцией Values заново (F-20).
+    if (obj == m_fieldsSplitter && event->type() == QEvent::Resize)
+        fitFieldValuesSplit();
     return QMainWindow::eventFilter(obj, event);
 }
