@@ -2516,6 +2516,25 @@ static QVector<SchemaRow> schemaRows(const LogModel& model)
     return out;
 }
 
+// Первое расхождение двух наборов строк — для сообщения о провале.
+static QString rowsDiff(const QVector<SchemaRow>& got, const QVector<SchemaRow>& want)
+{
+    if (got == want)
+        return QString();
+    const auto show = [](const QVector<SchemaRow>& v, int i) {
+        if (i >= v.size())
+            return QStringLiteral("<none>");
+        const SchemaRow& r = v[i];
+        return QStringLiteral("line %1 record %2 level %3 ms %4 \"%5\"")
+            .arg(r.line).arg(r.record).arg(int(r.level)).arg(r.ms).arg(r.text.left(60));
+    };
+    int i = 0;
+    while (i < got.size() && i < want.size() && got[i] == want[i])
+        ++i;
+    return QStringLiteral(" [rows %1 vs %2, first difference at %3: got %4; want %5]")
+        .arg(got.size()).arg(want.size()).arg(i).arg(show(got, i), show(want, i));
+}
+
 static FieldSettings schemaSettings(const QString& schema, bool extraction = true)
 {
     FieldSettings settings;
@@ -2956,10 +2975,14 @@ static void checkFormatThreshold(const QDir& dir, const QString& regexSchema)
           "format threshold: the JSON file keeps its format and key columns");
     CHECK(tab.lineFormat(chosen).isUser() && tab.lineFormat(chosen).kind == LineFormat::Kind::Plain,
           "format threshold: the user's choice survives");
-    CHECK(schemaRows(*tab.model())
-              == freshMerged({ regexPath, keyedPath, chosenPath, bigPath }, schemaSettings(regexSchema),
-                             {{chosenPath, userFormat(LineFormat::Kind::Plain)}}, "format threshold"),
-          "format threshold: rows equal an indexed tab opened with these formats");
+    {
+        const QVector<SchemaRow> got = schemaRows(*tab.model());
+        const QVector<SchemaRow> want =
+            freshMerged({ regexPath, keyedPath, chosenPath, bigPath }, schemaSettings(regexSchema),
+                        {{chosenPath, userFormat(LineFormat::Kind::Plain)}}, "format threshold");
+        CHECK(got == want, "format threshold: rows equal an indexed tab opened with these formats"
+                               + rowsDiff(got, want));
+    }
 }
 
 
@@ -3011,7 +3034,10 @@ static void checkAutoPickLive(const QDir& dir, const QString& name)
         for (const QString& p : paths)
             tab->addLogFile(p);
         CHECK(settled(*tab), name + ": auto pick tab settles");
-        testdocs::waitFor([&] { return !c.isPicking(tab) && c.coverageOf(tab); }, 30000);
+        const bool picked = testdocs::waitFor([&] { return !c.isPicking(tab) && c.coverageOf(tab); }, 30000);
+        if (!picked)
+            std::fprintf(stderr, "  [%s] pick not finished: jobs=%d picking=%d rows=%d\n", qPrintable(name),
+                         c.pickJobsStarted(), int(c.isPicking(tab)), tab->model()->rowCount());
         CHECK(settled(*tab), name + ": settles after the pick");
         return tab;
     };
@@ -3053,7 +3079,9 @@ static void checkAutoPickLive(const QDir& dir, const QString& name)
         int passes = 0, jobsAtFirst = -1;
         LogViewWidget* tab = open({a, b}, &passes, &jobsAtFirst);
         CHECK(tab->fieldSettings().schemaName == QLatin1String("Fixture"),
-              name + ": merged tab — the schema is picked");
+              QStringLiteral("%1: merged tab — the schema is picked: \"%2\" origin %3, jobs %4, rows %5")
+                  .arg(name, tab->fieldSettings().schemaName).arg(int(tab->fieldSettings().origin))
+                  .arg(c.pickJobsStarted()).arg(tab->model()->rowCount()));
         CHECK(passes == 2, QStringLiteral("%1: merged — one pass per file (%2)").arg(name).arg(passes));
     }
 
