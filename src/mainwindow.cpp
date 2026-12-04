@@ -133,6 +133,9 @@ static const char* const kBaseToolTipProperty = "dendroBaseToolTip";
 // Приписка к подсказке после сочетания (U-48: точное число записей уровня).
 static const char* const kToolTipNoteProperty = "dendroToolTipNote";
 
+// Уровень кнопки тулбара Log Levels (U-60: её фильтр событий ловит жесты).
+static const char* const kLevelButtonProperty = "dendroLevelButton";
+
 // Подсказка действия: базовая, текущее сочетание в конце первой строки,
 // приписка отдельным абзацем.
 static QString composedToolTip(const QAction* action)
@@ -368,14 +371,23 @@ MainWindow::MainWindow(QWidget *parent)
     setBaseToolTip(ui->actionSearchNext, tr("Find next"));
     {
         const QString levelTip = tr("Show only %1 lines. Several levels can be combined;\n"
-                                    "with none selected, every level is shown.");
+                                    "with none selected, every level is shown.\n")
+                               + LevelButtons::gestureHint();
         const QList<QPair<QAction*, QString>> levels {
             { ui->actionFatal, QStringLiteral("Fatal") }, { ui->actionError, QStringLiteral("Error") },
             { ui->actionWarn,  QStringLiteral("Warn")  }, { ui->actionInfo,  QStringLiteral("Info")  },
             { ui->actionDebug, QStringLiteral("Debug") }, { ui->actionTrace, QStringLiteral("Trace") },
         };
-        for (const auto& [action, name] : levels)
+        for (const auto& [action, name] : levels) {
             setBaseToolTip(action, levelTip.arg(name));
+            // Ctrl+щелчок и Shift+щелчок по кнопке тулбара (U-60) — жесты;
+            // QAction::triggered модификаторов не несёт, поэтому — фильтр
+            // событий кнопки. Пункт меню Filters и сочетание — переключатель.
+            if (auto* button = qobject_cast<QToolButton*>(ui->levelToolBar->widgetForAction(action))) {
+                button->setProperty(kLevelButtonProperty, int(StrToLevel(name)));
+                button->installEventFilter(this);
+            }
+        }
     }
 
     // Reload — разовое дочитывание; авто-обновление — отдельный тогл рядом.
@@ -3700,6 +3712,18 @@ void MainWindow::setFilterLogLvl(LogLevel level, bool add)
     }
 }
 
+void MainWindow::applyLevelGesture(LogLevel level, LevelButtons::Gesture gesture)
+{
+    LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+    if (!model)
+        return;
+    const QSet<LogLevel> levels = LevelButtons::applyGesture(model->logLevelFilter(), level, gesture);
+    if (levels != model->logLevelFilter())
+        model->setLogLevelFilter(levels);
+    // Кнопки — по модели, без своих toggled (иначе перефильтровка на каждую).
+    updateLogLevelFilterButtons();
+}
+
 void MainWindow::on_actionFatal_toggled(bool checked)
 {
     setFilterLogLvl(LogLevel::Fatal, checked);
@@ -5125,6 +5149,23 @@ void MainWindow::changeEvent(QEvent* event)
 // ---------------------------------------------------------------------------
 bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 {
+    // Кнопка уровня: Ctrl+щелчок — только этот уровень, Shift+щелчок — этот
+    // и серьёзнее (U-60). Отпускание с модификатором забираем у кнопки (она
+    // не переключится) и применяем жест одним фильтром.
+    if (event->type() == QEvent::MouseButtonRelease) {
+        auto* button = qobject_cast<QToolButton*>(obj);
+        const QVariant level = button ? button->property(kLevelButtonProperty) : QVariant();
+        auto* me = static_cast<QMouseEvent*>(event);
+        if (level.isValid() && me->button() == Qt::LeftButton && button->isEnabled()
+            && button->rect().contains(me->position().toPoint())) {
+            const LevelButtons::Gesture gesture = LevelButtons::gestureFor(me->modifiers());
+            if (gesture != LevelButtons::Gesture::Toggle) {
+                button->setDown(false);
+                applyLevelGesture(LogLevel(level.toInt()), gesture);
+                return true;
+            }
+        }
+    }
     // Правый клик по Reload — прежний жест переключения авто-обновления
     // вкладки (рядом теперь есть и отдельный тогл). ContextMenu гасим, иначе
     // он всплыл бы в меню тулбара.

@@ -72,6 +72,8 @@ class QPoint;
 class WelcomeWidget;
 class SearchPanelWidget;
 
+namespace LevelButtons { enum class Gesture; }
+
 QT_BEGIN_NAMESPACE
 namespace Ui { class MainWindow; } // Forward declaration for the UI class
 QT_END_NAMESPACE
@@ -541,6 +543,8 @@ private:
     void openFilterPanel(FilterSummary::Kind kind);
     void clearFilter(FilterSummary::Kind kind);
     void setFilterLogLvl(LogLevel level, bool add);
+    // Жест кнопки уровня с модификатором (U-60): один setLogLevelFilter.
+    void applyLevelGesture(LogLevel level, LevelButtons::Gesture gesture);
 
     // Factory: creates a LogViewWidget with current global settings pre-applied
     LogViewWidget* createLogViewWidget();

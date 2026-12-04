@@ -21,6 +21,43 @@ constexpr int kPadLeft = 0;
 constexpr int kPadRight = 3;
 }
 
+QSet<LogLevel> applyGesture(const QSet<LogLevel>& shown, LogLevel level, Gesture gesture)
+{
+    switch (gesture) {
+    case Gesture::Toggle: {
+        QSet<LogLevel> out = shown;
+        if (!out.remove(level))
+            out.insert(level);
+        return out;
+    }
+    case Gesture::Only:
+        if (shown.size() == 1 && shown.contains(level))
+            return {};
+        return {level};
+    case Gesture::AndAbove: {
+        QSet<LogLevel> out;
+        for (int l = int(level); l <= int(LogLevel::Fatal); ++l)
+            out.insert(LogLevel(l));
+        return out;
+    }
+    }
+    return shown;
+}
+
+Gesture gestureFor(Qt::KeyboardModifiers modifiers)
+{
+    if (modifiers & Qt::ControlModifier)
+        return Gesture::Only;
+    if (modifiers & Qt::ShiftModifier)
+        return Gesture::AndAbove;
+    return Gesture::Toggle;
+}
+
+QString gestureHint()
+{
+    return QObject::tr("Ctrl+click: only this level (again: all) · Shift+click: this level and more severe");
+}
+
 QString countText(qint64 count)
 {
     return ShortCount::format(count, kExactBelow, /*groupDigits=*/false);

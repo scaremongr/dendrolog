@@ -8,6 +8,13 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Level buttons: "only this" and "this and more severe"** (U-60).
+  `Ctrl`+click a level button of the toolbar to show only that level
+  (`Ctrl`+click it again for every level); `Shift`+click shows that level and
+  all more severe ones (Warn → Warn, Error, Fatal). One gesture filters the
+  tab once. A plain click toggles as before; the Filters menu items and
+  `Alt+1…Alt+6` stay toggles. The button tooltip names the gestures.
+
 - **A filter rule on the whole entry** (F-25). A Text Filters rule on the
   entire row has a new switch in its advanced settings (⚙): **Whole entry** —
   decide by the first line of a multi-line entry and apply to all its lines.

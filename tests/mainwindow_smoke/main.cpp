@@ -1015,6 +1015,77 @@ QStringList checkLevelButtons(MainWindow& win, const QString& what)
     return labels;
 }
 
+// Жесты кнопок уровней (U-60): Ctrl+щелчок по кнопке тулбара — только этот
+// уровень (повторный — все), Shift+щелчок — этот и серьёзнее; на жест — одна
+// правка фильтра вкладки; строки против перебора; чип Levels тулбара Filters.
+// Вкладка — без фильтра уровней до и после.
+FilterChipStrip* filterChips(MainWindow& win);
+
+void checkLevelGestures(MainWindow& win, LogViewWidget* tab)
+{
+    auto* bar = win.findChild<QToolBar*>(QStringLiteral("levelToolBar"));
+    LogModel* model = tab->model();
+    const auto button = [&](const char* name) {
+        auto* action = win.findChild<QAction*>(QLatin1String(name));
+        return bar && action ? qobject_cast<QToolButton*>(bar->widgetForAction(action)) : nullptr;
+    };
+    QToolButton* warn = button("actionWarn");
+    QToolButton* error = button("actionError");
+    check(warn && error && model->logLevelFilter().isEmpty(), QStringLiteral("level gestures: buttons, no level filter"));
+    if (!warn || !error)
+        return;
+    check(warn->toolTip().contains(QStringLiteral("Ctrl+click")) && warn->toolTip().contains(QStringLiteral("Shift+click"))
+              && warn->toolTip().contains(LevelButtons::toolTipNote(QStringLiteral("Warn"), model->levelCounts()[int(LogLevel::Warn)])),
+          QStringLiteral("level gestures: the tooltip names the gestures and keeps the count: ") + warn->toolTip());
+    // Уровни всех строк — без фильтра.
+    QVector<LogLevel> all;
+    for (int r = 0; r < model->rowCount(); ++r)
+        all << model->entryAt(r)->level();
+    int edits = 0;
+    const QMetaObject::Connection counter =
+        QObject::connect(model, &LogModel::filterSettingsChanged, [&]() { ++edits; });
+    const auto click = [&](QToolButton* b, Qt::KeyboardModifiers mods, const QSet<LogLevel>& expected,
+                           const QString& what) {
+        edits = 0;
+        QTest::mouseClick(b, Qt::LeftButton, mods);
+        const bool settled = testdocs::settle(*model);
+        const QSet<LogLevel> got = model->logLevelFilter();
+        int want = 0;
+        for (LogLevel l : all)
+            want += expected.isEmpty() || expected.contains(l) ? 1 : 0;
+        bool rowsOk = model->rowCount() == want;
+        for (int r = 0; rowsOk && r < model->rowCount(); ++r)
+            rowsOk = expected.isEmpty() || expected.contains(model->entryAt(r)->level());
+        check(settled && got == expected && edits == 1 && rowsOk,
+              QStringLiteral("level gestures, %1: %2 levels (expected %3), %4 filter edit(s), %5 rows (brute force %6)")
+                  .arg(what).arg(got.size()).arg(expected.size()).arg(edits).arg(model->rowCount()).arg(want));
+        // Кнопки — по набору.
+        for (const auto& [name, level] : {std::pair{"actionFatal", LogLevel::Fatal}, {"actionError", LogLevel::Error},
+                                          {"actionWarn", LogLevel::Warn}, {"actionInfo", LogLevel::Info}}) {
+            auto* action = win.findChild<QAction*>(QLatin1String(name));
+            check(action && action->isChecked() == expected.contains(level),
+                  QStringLiteral("level gestures, %1: %2 checked = %3").arg(what, QLatin1String(name)).arg(action && action->isChecked()));
+        }
+        FilterChipStrip* strip = filterChips(win);
+        if (strip) {
+            waitFor([&]() { return !strip->summary().filtering; }, 5000);
+            const FilterSummary::Chip chip = strip->summary().chip(FilterSummary::Kind::Levels);
+            check(chip.active == !expected.isEmpty()
+                      && (expected.isEmpty() || chip.value == QString::number(expected.size())),
+                  QStringLiteral("level gestures, %1: Levels chip \"%2\"").arg(what, chip.value));
+        }
+    };
+    click(error, Qt::ControlModifier, {LogLevel::Error}, QStringLiteral("Ctrl+click Error — only Error"));
+    click(warn, Qt::ControlModifier, {LogLevel::Warn}, QStringLiteral("Ctrl+click Warn — only Warn"));
+    click(warn, Qt::ControlModifier, {}, QStringLiteral("Ctrl+click Warn again — all"));
+    click(warn, Qt::ShiftModifier, {LogLevel::Warn, LogLevel::Error, LogLevel::Fatal},
+          QStringLiteral("Shift+click Warn — Warn and above"));
+    click(error, Qt::NoModifier, {LogLevel::Warn, LogLevel::Fatal}, QStringLiteral("a plain click toggles"));
+    click(error, Qt::ControlModifier, {LogLevel::Error}, QStringLiteral("Ctrl+click from several"));
+    click(error, Qt::ControlModifier, {}, QStringLiteral("back to all"));
+    QObject::disconnect(counter);
+}
+
 // Сводка выделения в строке статуса (U-51): выделение текста через
 // несколько строк — «N lines selected · длительность» против перебора; одна
 // строка — подписи нет; фильтр, смена вкладки.
@@ -1111,6 +1182,7 @@ void scenarioTabSwitch(MainWindow& win, const Fixtures& fx)
     tabs(win)->setCurrentIndex(ia);
     check(testdocs::settle(*a->model()) && testdocs::settle(*b->model()), QStringLiteral("alpha and beta settle"));
     const QStringList alphaLevels = checkLevelButtons(win, QStringLiteral("alpha"));
+    checkLevelGestures(win, a);
     a->view()->setFocus();
     pressCommand(win, QStringLiteral("levelError"));
     check(testdocs::settle(*a->model()), QStringLiteral("level filter on alpha settles"));
