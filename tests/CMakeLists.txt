@@ -46,7 +46,7 @@ endif()
 # не в нём: полный ctest -j4 вырос бы больше чем на 40 с.
 set(DENDROLOG_NOFONTS_TESTS
     theme_mode row_chrome schema_edit logview_state filter_summary
-    level_counts time_delta)
+    level_counts time_delta message_templates)
 set(DENDROLOG_NOFONTS OFF)
 if(UNIX AND NOT APPLE AND NOT DENDROLOG_SANITIZER)
     set(DENDROLOG_NOFONTS ON)

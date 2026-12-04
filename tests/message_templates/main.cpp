@@ -7,12 +7,16 @@
 //      кириллица) и 300 случайных против нормализации перебором.
 //   3. collect — на обоих бэкендах против перебора записей модели: число
 //      записей шаблона, первая и последняя метка, уровень первой, корзины
-//      времени, порядок; под фильтром — только показанные строки; бэкенды
+//      времени («круглая» сетка, F-19 — число в корзине перебором по
+//      границам), порядок; под фильтром — только показанные строки; бэкенды
 //      согласны; отмена.
 //   4. Statistics берёт ту же нормализацию: топ сообщений = первые шаблоны.
 //   5. PatternsPanel — таблица, сортировки, поиск, действия (регекс правила
 //      оставляет ровно записи шаблона), пересбор на фильтр, скрытая панель не
-//      считает.
+//      считает; F-19 — подписи диапазона «Over time» = сетке итога и
+//      помещаются, подсказка каждого столбика против перебора, подсветка
+//      столбика под курсором, щелчок по заголовку и список сортировки — одно
+//      состояние, порядок против независимой сортировки.
 
 #include "filterruleset.h"
 #include "logmodel.h"
@@ -21,14 +25,22 @@
 #include "patternspanel.h"
 #include "statisticspanel.h"
 #include "testdocuments.h"
+#include "timehistogram.h"
 #include "userregex.h"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
+#include <QHeaderView>
+#include <QHelpEvent>
+#include <QMouseEvent>
+#include <QToolTip>
+#include <QTreeView>
 #include <QHash>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QTest>
 
 #include <cstdio>
 
@@ -80,6 +92,34 @@ void testNormalize()
     const QString stamped = MessageTemplates::normalize(QStringLiteral("2026-07-10 09:00:00,052 INFO started"));
     check(stamped.mid(MessageTemplates::displayStart(stamped)) == QStringLiteral("INFO started"),
           QStringLiteral("displayStart отрезает нормализованную метку: «%1»").arg(stamped));
+    // U-63: открывающие знаки вплотную перед первым словом остаются; метка в
+    // скобках уходит целиком; шаблон без метки — с начала.
+    const struct {
+        QString line;   // строка лога (шаблон — normalize) или сразу шаблон
+        QString shown;
+    } display[] = {
+        {QStringLiteral("2026-12-03 09:00:08.269 [main] DEBUG GET /orders 200 id=7185"),
+         QStringLiteral("[main] DEBUG GET /orders # id=#")},
+        {QStringLiteral("[2026-12-03 09:00:08] INFO started"), QStringLiteral("INFO started")},
+        {QStringLiteral("09:00:08 (worker) picked 5"), QStringLiteral("(worker) picked #")},
+        {QStringLiteral("2026-12-03T09:00:08Z \"GET /x HTTP/1.1\" 200"), QStringLiteral("\"GET /x HTTP/#.#\" #")},
+        {QStringLiteral("2026-12-03 09:00:08 <init> loaded"), QStringLiteral("<init> loaded")},
+        {QStringLiteral("2026-12-03 09:00:08 [(nested)] ok"), QStringLiteral("[(nested)] ok")},
+        {QStringLiteral("09:00:08 Запуск службы 3"), QStringLiteral("Запуск службы #")},
+        {QStringLiteral("09:00:08 [поток-1] готово"), QStringLiteral("[поток-#] готово")},
+        {QStringLiteral("GET /orders 200"), QStringLiteral("GET /orders #")},
+        {QStringLiteral("/api/v1 called"), QStringLiteral("/api/# called")},
+        {QStringLiteral("[main] started"), QStringLiteral("[main] started")},
+        {QStringLiteral("-- separator --"), QStringLiteral("-- separator --")},
+        {QStringLiteral("12 34 56"), QStringLiteral("# # #")},
+        {QString(), QString()},
+    };
+    for (const auto& row : display) {
+        const QString pattern = MessageTemplates::normalize(row.line);
+        const QString shown = pattern.mid(MessageTemplates::displayStart(pattern));
+        check(shown == row.shown,
+              QStringLiteral("displayStart «%1» → «%2» (ждали «%3»)").arg(pattern, shown, row.shown));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -185,7 +225,21 @@ struct Expected {
     qint64 lastMs = kNoTimestampMs;
     qint64 timed = 0;
     LogLevel level = LogLevel::Unknown;
+    QVector<qint64> times;   // моменты записей с меткой — корзины считает agrees по сетке итога
 };
+
+// Записей с моментом в корзине b сетки — перебором по границам, без binOf.
+qint64 inBin(const QVector<qint64>& times, const TimeBins::Grid& grid, int b)
+{
+    qint64 n = 0;
+    for (const qint64 ms : times) {
+        const bool first = b == 0 && ms < grid.startMs;
+        const bool last = b == grid.count - 1 && ms >= grid.endMs();
+        if (first || last || (ms >= grid.binStartMs(b) && ms < grid.binStartMs(b) + grid.stepMs))
+            ++n;
+    }
+    return n;
+}
 
 // Перебор записей модели через её обычный API (entryAt), без снапшота.
 QHash<QString, Expected> bruteForce(LogModel& model, qint64* records)
@@ -213,6 +267,7 @@ QHash<QString, Expected> bruteForce(LogModel& model, qint64* records)
         if (!hasTimestampMs(ms))
             continue;
         ++e.timed;
+        e.times << ms;
         if (!hasTimestampMs(e.firstMs) || ms < e.firstMs) {
             e.firstMs = ms;
             e.level = entry->level();
@@ -229,6 +284,20 @@ bool agrees(const MessageTemplates::Result& got, const QHash<QString, Expected>&
                    .arg(got.patterns.size()).arg(want.size());
         return false;
     }
+    // Сетка корзин (F-19): «круглая», как у таймлайна, покрывает диапазон меток.
+    if (got.hasGrid) {
+        const TimeBins::Grid& g = got.grid;
+        const qint64 local = g.startMs + TimeBins::localOffsetMs(g.startMs);
+        if (g.count < 1 || g.count > MessageTemplates::kBins || g.startMs > got.tMinMs || g.endMs() <= got.tMaxMs
+            || !TimeBins::niceSteps().contains(g.stepMs) || TimeBins::floorDiv(local, g.stepMs) * g.stepMs != local) {
+            *why = QStringLiteral("сетка %1 + %2 × %3 при метках %4…%5").arg(g.startMs).arg(g.count).arg(g.stepMs)
+                       .arg(got.tMinMs).arg(got.tMaxMs);
+            return false;
+        }
+    } else if (hasTimestampMs(got.tMinMs) && got.tMinMs != got.tMaxMs) {
+        *why = QStringLiteral("метки с разбросом, а сетки нет");
+        return false;
+    }
     qint64 previous = std::numeric_limits<qint64>::max();
     for (const MessageTemplates::Pattern& p : got.patterns) {
         const auto it = want.constFind(p.text);
@@ -239,8 +308,10 @@ bool agrees(const MessageTemplates::Result& got, const QHash<QString, Expected>&
         qint64 inBins = 0;
         for (const quint32 v : p.bins)
             inBins += v;
-        const bool binsOk = p.bins.isEmpty() ? (it->timed == 0 || got.tMinMs == got.tMaxMs)
-                                             : (p.bins.size() == MessageTemplates::kBins && inBins == it->timed);
+        bool binsOk = p.bins.isEmpty() ? (it->timed == 0 || got.tMinMs == got.tMaxMs)
+                                       : (got.hasGrid && p.bins.size() == got.grid.count && inBins == it->timed);
+        for (int b = 0; binsOk && b < p.bins.size(); ++b)
+            binsOk = p.bins[b] == inBin(it->times, got.grid, b);
         if (p.count != it->count || p.firstMs != it->firstMs || p.lastMs != it->lastMs || p.level != it->level
             || !binsOk || p.count > previous || MessageTemplates::normalize(p.example) != p.text || !p.firstFile) {
             *why = QStringLiteral("шаблон «%1»: %2 / %3, первая %4 / %5, в корзинах %6 / %7")
@@ -319,6 +390,200 @@ struct Spy {
     bool flag = false;
 };
 
+// F-19: подписи диапазона и подсказки столбиков против итога и перебора.
+void checkPanelTime(PatternsPanel& panel, LogModel& model, const QString& name)
+{
+    const MessageTemplates::Result& r = panel.result();
+    check(r.hasGrid, name + QStringLiteral(": у шаблонов есть сетка корзин"));
+    if (!r.hasGrid)
+        return;
+    // Подписи — начало и конец сетки, по правилу: время, дата — у сетки длиннее суток.
+    const QStringList labels = panel.rangeLabels();
+    const bool longGrid = r.grid.endMs() - r.grid.startMs > 86400000LL;
+    const QString fmt = longGrid ? QStringLiteral("dd.MM HH:mm")
+                                 : r.grid.stepMs < 60000 ? QStringLiteral("HH:mm:ss") : QStringLiteral("HH:mm");
+    const QStringList want = {QDateTime::fromMSecsSinceEpoch(r.grid.startMs).toString(fmt),
+                              QDateTime::fromMSecsSinceEpoch(r.grid.endMs()).toString(fmt)};
+    check(labels == want, name + QStringLiteral(": подписи диапазона «%1» = сетке «%2»")
+                                     .arg(labels.join(QStringLiteral(" … ")), want.join(QStringLiteral(" … "))));
+    // Подписи помещаются под заголовком колонки рядом друг с другом.
+    auto* view = panel.findChild<QTreeView*>(QStringLiteral("patternsView"));
+    QHeaderView* header = view ? view->header() : nullptr;
+    if (header) {
+        QFont small = header->font();
+        if (small.pointSizeF() > 0)
+            small.setPointSizeF(small.pointSizeF() * 0.9);
+        const QFontMetrics fm(small);
+        const int need = fm.horizontalAdvance(labels.value(0)) + fm.horizontalAdvance(labels.value(1));
+        const int width = header->sectionSize(1);
+        check(need + 8 <= width && header->height() >= 2 * fm.height(),
+              name + QStringLiteral(": подписи помещаются (нужно %1, колонка %2 px; заголовок %3 px)")
+                         .arg(need).arg(width).arg(header->height()));
+    }
+
+    // Подсказка корзины: интервал и число записей шаблона — против перебора строк модели.
+    int checkedBins = 0, wrong = 0;
+    for (int row = 0; row < qMin(panel.rowCount(), 6); ++row) {
+        const MessageTemplates::Pattern* p = panel.patternAt(row);
+        for (int b = 0; b < p->bins.size(); ++b) {
+            const QRect rect = panel.binRect(row, b);
+            if (rect.isEmpty()) {
+                ++wrong;
+                continue;
+            }
+            const QString tip = panel.toolTipAt(rect.center());
+            // Перебор: первые строки записей этого шаблона с моментом в корзине.
+            qint64 n = 0;
+            int prevId = 0;
+            const LogFile* prevFile = nullptr;
+            const qint64 from = r.grid.binStartMs(b), to = from + r.grid.stepMs;
+            for (int i = 0; i < model.rowCount(); ++i) {
+                const auto e = model.entryAt(i);
+                const bool head = e->isPlainText() || i == 0 || e->logicalEntryId() != prevId
+                                  || e->sourceFile().get() != prevFile;
+                prevId = e->logicalEntryId();
+                prevFile = e->sourceFile().get();
+                if (!head || !e->timestamp().isValid() || MessageTemplates::normalize(e->message()) != p->text)
+                    continue;
+                const qint64 ms = e->timestamp().toMSecsSinceEpoch();
+                if (ms >= from && ms < to)
+                    ++n;
+            }
+            const QString entries = n == 1 ? QStringLiteral("1 entry") : QStringLiteral("%1 entries").arg(QLocale().toString(n));
+            const QString expected = TimeBins::intervalText(r.grid, b, r.grid.startMs, r.grid.endMs())
+                                     + QStringLiteral(" · ") + entries;
+            ++checkedBins;
+            if (tip != expected && ++wrong <= 3)
+                std::fprintf(stderr, "  корзина %d строки %d: «%s», ждали «%s»\n", b, row, qPrintable(tip),
+                             qPrintable(expected));
+        }
+    }
+    check(checkedBins > 10 && wrong == 0,
+          name + QStringLiteral(": подсказки столбиков = перебор (%1 корзин, расхождений %2)").arg(checkedBins).arg(wrong));
+    // Интервал корзины — тем же форматом, что плашка таймлайна: «чч:мм – чч:мм».
+    const QString tip0 = panel.toolTipAt(panel.binRect(0, 0).center());
+    check(tip0.contains(QStringLiteral(" – ")) && tip0.contains(QStringLiteral(" · ")),
+          name + QStringLiteral(": подсказка — «интервал · N entries»: «%1»").arg(tip0));
+
+    // Настоящая подсказка и подсветка столбика под курсором.
+    if (view) {
+        const int row = 0;
+        const MessageTemplates::Pattern* p = panel.patternAt(row);
+        const int b = int(p->bins.size()) / 2;
+        const QPoint at = panel.binRect(row, b).center();
+        QHelpEvent help(QEvent::ToolTip, at, view->viewport()->mapToGlobal(at));
+        QCoreApplication::sendEvent(view->viewport(), &help);
+        check(QToolTip::isVisible() && QToolTip::text() == panel.toolTipAt(at),
+              name + QStringLiteral(": наведение показывает подсказку корзины «%1»").arg(QToolTip::text()));
+        QToolTip::hideText();
+        QMouseEvent move(QEvent::MouseMove, QPointF(at), view->viewport()->mapToGlobal(QPointF(at)), Qt::NoButton,
+                         Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(view->viewport(), &move);
+        check(panel.hoveredBar() == qMakePair(row, b), name + QStringLiteral(": столбик под курсором подсвечен"));
+        const QPoint outside = view->visualRect(view->model()->index(row, 2)).center();
+        QMouseEvent away(QEvent::MouseMove, QPointF(outside), view->viewport()->mapToGlobal(QPointF(outside)),
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(view->viewport(), &away);
+        check(panel.hoveredBar() == qMakePair(-1, -1), name + QStringLiteral(": курсор ушёл со столбиков — подсветки нет"));
+    }
+}
+
+// Порядок строк панели против независимой сортировки.
+bool orderedBy(PatternsPanel& panel, PatternsPanel::Sort sort)
+{
+    QVector<const MessageTemplates::Pattern*> rows;
+    for (int r = 0; r < panel.rowCount(); ++r)
+        rows << panel.patternAt(r);
+    QVector<const MessageTemplates::Pattern*> want;
+    for (const auto& p : panel.result().patterns)
+        want << &p;
+    const auto earlier = [](const MessageTemplates::Pattern* a, const MessageTemplates::Pattern* b) {
+        const bool ta = hasTimestampMs(a->firstMs), tb = hasTimestampMs(b->firstMs);
+        if (ta != tb)
+            return ta;
+        if (ta && a->firstMs != b->firstMs)
+            return a->firstMs < b->firstMs;
+        return a->firstRow < b->firstRow;
+    };
+    const auto shown = [](const MessageTemplates::Pattern* p) { return p->text.mid(MessageTemplates::displayStart(p->text)); };
+    std::stable_sort(want.begin(), want.end(), [&](const MessageTemplates::Pattern* a, const MessageTemplates::Pattern* b) {
+        switch (sort) {
+        case PatternsPanel::Sort::MostFrequent:
+            return a->count != b->count ? a->count > b->count : earlier(a, b);
+        case PatternsPanel::Sort::Rarest:
+            return a->count != b->count ? a->count < b->count : earlier(a, b);
+        case PatternsPanel::Sort::FirstSeen:
+            return earlier(a, b);
+        case PatternsPanel::Sort::Alphabetical: {
+            const int c = shown(a).compare(shown(b), Qt::CaseInsensitive);
+            return c != 0 ? c < 0 : earlier(a, b);
+        }
+        }
+        return false;
+    });
+    return rows == want;
+}
+
+// F-19: щелчок по заголовку и выпадающий список — одно состояние.
+void checkPanelSortHeader(PatternsPanel& panel, const QString& name)
+{
+    auto* view = panel.findChild<QTreeView*>(QStringLiteral("patternsView"));
+    auto* combo = panel.findChild<QComboBox*>(QStringLiteral("patternsSort"));
+    if (!view || !combo) {
+        check(false, name + QStringLiteral(": таблица и список сортировки"));
+        return;
+    }
+    QHeaderView* header = view->header();
+    const auto click = [&](int section) {
+        const QPoint at(header->sectionViewportPosition(section) + header->sectionSize(section) / 2, header->height() / 2);
+        QTest::mouseClick(header->viewport(), Qt::LeftButton, Qt::NoModifier, at);
+    };
+    const auto state = [&](PatternsPanel::Sort sort, int section, Qt::SortOrder order) {
+        return panel.sort() == sort && combo->currentIndex() == int(sort) && header->sortIndicatorSection() == section
+               && header->sortIndicatorOrder() == order && header->isSortIndicatorShown() && orderedBy(panel, sort);
+    };
+    check(state(PatternsPanel::Sort::MostFrequent, 0, Qt::DescendingOrder),
+          name + QStringLiteral(": по умолчанию — частые первыми, индикатор на Count"));
+    const struct {
+        int section;
+        PatternsPanel::Sort sort;
+        int indicator;
+        Qt::SortOrder order;
+        const char* what;
+    } clicks[] = {
+        {0, PatternsPanel::Sort::Rarest, 0, Qt::AscendingOrder, "Count ещё раз — редкие первыми"},
+        {0, PatternsPanel::Sort::MostFrequent, 0, Qt::DescendingOrder, "Count снова — частые первыми"},
+        {2, PatternsPanel::Sort::Alphabetical, 2, Qt::AscendingOrder, "Pattern — по алфавиту"},
+        {2, PatternsPanel::Sort::Alphabetical, 2, Qt::AscendingOrder, "Pattern ещё раз — по алфавиту"},
+        {1, PatternsPanel::Sort::FirstSeen, 1, Qt::AscendingOrder, "Over time — по первой встрече"},
+        {0, PatternsPanel::Sort::MostFrequent, 0, Qt::DescendingOrder, "Count после другой колонки — частые первыми"},
+    };
+    for (const auto& c : clicks) {
+        click(c.section);
+        check(state(c.sort, c.indicator, c.order),
+              name + QStringLiteral(": щелчок по заголовку: %1 (список %2, индикатор %3/%4)")
+                         .arg(QLatin1String(c.what)).arg(combo->currentIndex()).arg(header->sortIndicatorSection())
+                         .arg(int(header->sortIndicatorOrder())));
+    }
+    // Список — индикатор в заголовке.
+    const struct {
+        PatternsPanel::Sort sort;
+        int section;
+        Qt::SortOrder order;
+    } picks[] = {
+        {PatternsPanel::Sort::Rarest, 0, Qt::AscendingOrder},
+        {PatternsPanel::Sort::FirstSeen, 1, Qt::AscendingOrder},
+        {PatternsPanel::Sort::Alphabetical, 2, Qt::AscendingOrder},
+        {PatternsPanel::Sort::MostFrequent, 0, Qt::DescendingOrder},
+    };
+    for (const auto& pk : picks) {
+        combo->setCurrentIndex(int(pk.sort));
+        check(state(pk.sort, pk.section, pk.order),
+              name + QStringLiteral(": список «%1» — индикатор %2/%3").arg(combo->currentText())
+                         .arg(header->sortIndicatorSection()).arg(int(header->sortIndicatorOrder())));
+    }
+}
+
 void testPanel(const QDir& tmp)
 {
     const QByteArray bytes = testdocs::makeLogBytes(3000, 77, "\n", testdocs::fixtureBaseTime(), false, true, true);
@@ -377,6 +642,8 @@ void testPanel(const QDir& tmp)
                      || panel.patternAt(r - 1)->firstMs <= panel.patternAt(r)->firstMs;
         check(byTime, name + QStringLiteral(": по первой встрече"));
         panel.setSort(PatternsPanel::Sort::MostFrequent);
+        checkPanelTime(panel, model, name);
+        checkPanelSortHeader(panel, name);
         // Поиск по тексту шаблонов.
         const QString word = QStringLiteral("timeout");
         int withWord = 0;

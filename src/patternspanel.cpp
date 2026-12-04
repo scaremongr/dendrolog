@@ -11,6 +11,9 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QHelpEvent>
+#include <QMouseEvent>
+#include <QToolTip>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -42,11 +45,63 @@ QString timeText(qint64 ms)
                               : QString();
 }
 
+constexpr int kRangeRole = Qt::UserRole + 2;
+constexpr int kSparkMargin = 3;   ///< поля столбиков в ячейке (и подписей под заголовком)
+
+// Геометрия столбиков — одна на отрисовку, подсказку и подсветку.
+QRect sparkArea(const QRect& cell)
+{
+    return cell.adjusted(kSparkMargin, kSparkMargin, -kSparkMargin, -kSparkMargin);
+}
+
+bool sparkDrawable(const QRect& area, int bins)
+{
+    return bins > 0 && area.width() >= bins && area.height() >= 3;
+}
+
+// Место корзины i (по всей высоте области) — столбик и зазор справа.
+QRect barSlot(const QRect& area, int bins, int i)
+{
+    const double step = double(area.width()) / bins;
+    const int x0 = area.left() + int(i * step);
+    const int x1 = area.left() + int((i + 1) * step);
+    return QRect(x0, area.top(), qMax(1, x1 - x0), area.height());
+}
+
+int binAtX(const QRect& area, int bins, int x)
+{
+    if (!sparkDrawable(area, bins) || x < area.left() || x > area.right())
+        return -1;
+    for (int i = 0; i < bins; ++i) {
+        if (x < barSlot(area, bins, i).right() + 1)
+            return i;
+    }
+    return bins - 1;
+}
+
+// Подписи краёв сетки — шрифтом чуть меньше заголовка.
+QFont edgeFont(const QFont& base)
+{
+    QFont f = base;
+    if (f.pointSizeF() > 0)
+        f.setPointSizeF(f.pointSizeF() * 0.9);
+    return f;
+}
+
+} // namespace
+
 // «Over time»: записей шаблона по корзинам времени вкладки — столбиками.
-// Цвет — из палитры при отрисовке.
+// Цвет — из палитры при отрисовке. Столбик под курсором подсвечен (F-19).
 class SparklineDelegate : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
+
+    QPair<int, int> hovered() const { return {m_hoverRow, m_hoverBin}; }
+    void setHovered(int row, int bin)
+    {
+        m_hoverRow = row;
+        m_hoverBin = bin;
+    }
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
@@ -63,8 +118,9 @@ public:
             top = qMax(top, v);
         if (top == 0)
             return;
-        const QRect area = option.rect.adjusted(3, 3, -3, -3);
-        if (area.width() < bins.size() || area.height() < 3)
+        const QRect area = sparkArea(option.rect);
+        const int n = int(bins.size());
+        if (!sparkDrawable(area, n))
             return;
         const bool selected = option.state & QStyle::State_Selected;
         const QColor bar = selected ? option.palette.color(QPalette::HighlightedText)
@@ -73,17 +129,24 @@ public:
         const QColor base = CardFrame::mixedColor(bar, selected ? option.palette.color(QPalette::Highlight)
                                                                 : option.palette.color(QPalette::Base),
                                                   0.75);
-        const double step = double(area.width()) / bins.size();
+        const int hoverBin = index.row() == m_hoverRow ? m_hoverBin : -1;
         painter->save();
         painter->setPen(Qt::NoPen);
-        for (int i = 0; i < bins.size(); ++i) {
-            const int x0 = area.left() + int(i * step);
-            const int x1 = area.left() + int((i + 1) * step);
-            const int width = qMax(1, x1 - x0 - 1);
+        for (int i = 0; i < n; ++i) {
+            const QRect slot = barSlot(area, n, i);
+            const int width = qMax(1, slot.width() - 1);
+            const bool hover = i == hoverBin;
+            if (hover) {
+                // Под курсором: место корзины на всю высоту — бледно, столбик — акцентом.
+                painter->setBrush(CardFrame::mixedColor(option.palette.color(QPalette::Highlight),
+                                                        option.palette.color(QPalette::Base), selected ? 0.4 : 0.8));
+                painter->drawRect(slot.left(), area.top(), width, area.height());
+            }
             // Пустая корзина — тонкая черта: шкала времени видна целиком.
             const int height = bins[i] == 0 ? 1 : qMax(2, int(double(bins[i]) / top * area.height()));
-            painter->setBrush(bins[i] == 0 ? base : bar);
-            painter->drawRect(x0, area.bottom() - height + 1, width, height);
+            const QColor ink = hover && !selected ? option.palette.color(QPalette::Highlight) : bar;
+            painter->setBrush(bins[i] == 0 && !hover ? base : ink);
+            painter->drawRect(slot.left(), area.bottom() - height + 1, width, height);
         }
         painter->restore();
     }
@@ -91,12 +154,38 @@ public:
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
         QSize s = QStyledItemDelegate::sizeHint(option, index);
-        s.setWidth(MessageTemplates::kBins * 4 + 8);
+        s.setWidth(MessageTemplates::kBins * 4 + 2 * kSparkMargin + 2);
         return s;
     }
+
+    bool helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option,
+                   const QModelIndex& index) override;
+
+private:
+    int m_hoverRow = -1;
+    int m_hoverBin = -1;
 };
 
-} // namespace
+// Заголовок в две строки (F-19): названия колонок, а под «Over time» —
+// начало и конец сетки корзин, по краям столбиков. Высота — всегда две
+// строки (подписи нет — место пустое): вид не скачет при пересборе.
+class PatternsHeader : public QHeaderView {
+public:
+    explicit PatternsHeader(QWidget* parent)
+        : QHeaderView(Qt::Horizontal, parent)
+    {
+    }
+
+protected:
+    QSize sectionSizeFromContents(int logicalIndex) const override
+    {
+        QSize s = QHeaderView::sectionSizeFromContents(logicalIndex);
+        s.setHeight(s.height() + QFontMetrics(edgeFont(font())).height());
+        return s;
+    }
+
+    void paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const override;
+};
 
 // ---------------------------------------------------------------------------
 // Таблица на готовом результате
@@ -109,17 +198,39 @@ public:
     // Шаблоны — своей копией (общие данные с итогом панели, без копирования):
     // view обращается к модели и при разрушении панели, когда её итог уже
     // разрушен, — указатель на него был бы висячим (ASan, theme_mode).
-    void setRows(const QVector<MessageTemplates::Pattern>& patterns, const QVector<int>& order)
+    void setRows(const QVector<MessageTemplates::Pattern>& patterns, const QVector<int>& order,
+                 const TimeBins::Grid& grid = TimeBins::Grid(), bool hasGrid = false)
     {
         beginResetModel();
         m_patterns = patterns;
         m_order = order;
+        m_grid = grid;
+        m_hasGrid = hasGrid;
+        m_edges = hasGrid ? QStringList{PatternsPanel::rangeEdgeText(grid.startMs, grid),
+                                        PatternsPanel::rangeEdgeText(grid.endMs(), grid)}
+                          : QStringList();
         endResetModel();
+        emit headerDataChanged(Qt::Horizontal, TimeColumn, TimeColumn);
     }
 
     const MessageTemplates::Pattern* patternAt(int row) const
     {
         return row >= 0 && row < m_order.size() ? &m_patterns.at(m_order[row]) : nullptr;
+    }
+
+    QStringList edges() const { return m_edges; }
+
+    // «09:08:00 – 09:08:30 · 12 entries» — интервал тем же форматом, что
+    // плашка таймлайна (U-52).
+    QString binToolTip(int row, int bin) const
+    {
+        const MessageTemplates::Pattern* p = patternAt(row);
+        if (!p || !m_hasGrid || bin < 0 || bin >= p->bins.size())
+            return QString();
+        const quint32 n = p->bins.at(bin);
+        const QString entries = n == 1 ? PatternsPanel::tr("1 entry")
+                                       : PatternsPanel::tr("%1 entries").arg(QLocale().toString(qulonglong(n)));
+        return TimeBins::intervalText(m_grid, bin, m_grid.startMs, m_grid.endMs()) + QStringLiteral(" · ") + entries;
     }
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override
@@ -142,12 +253,21 @@ public:
             case PatternColumn: return PatternsPanel::tr("Pattern");
             }
         }
+        if (role == kRangeRole && section == TimeColumn)
+            return m_edges;
         if (role == Qt::ToolTipRole) {
             switch (section) {
-            case CountColumn: return PatternsPanel::tr("Records with this pattern among the shown lines");
-            case TimeColumn: return PatternsPanel::tr("When the pattern occurs: its records over the time span of the tab");
+            case CountColumn: return PatternsPanel::tr("Records with this pattern among the shown lines.\n"
+                                                       "Click to sort: the most frequent first, click again — the rarest first");
+            case TimeColumn: {
+                QString tip = PatternsPanel::tr("When the pattern occurs: its records over the time span of the tab");
+                if (m_hasGrid)
+                    tip += QStringLiteral(": ") + timeText(m_grid.startMs) + QStringLiteral(" – ")
+                         + timeText(m_grid.endMs());
+                return tip + QLatin1Char('\n') + PatternsPanel::tr("Click to sort by the time a pattern is first seen");
+            }
             case PatternColumn: return PatternsPanel::tr("The message with its changing parts — numbers, ids, addresses — "
-                                                         "replaced by #");
+                                                         "replaced by #.\nClick to sort alphabetically");
             }
         }
         return QVariant();
@@ -194,7 +314,66 @@ public:
 private:
     QVector<MessageTemplates::Pattern> m_patterns;
     QVector<int> m_order;
+    TimeBins::Grid m_grid;
+    bool m_hasGrid = false;
+    QStringList m_edges;
 };
+
+bool SparklineDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option,
+                                  const QModelIndex& index)
+{
+    if (event && event->type() == QEvent::ToolTip && index.isValid()) {
+        if (const auto* model = dynamic_cast<const PatternsTableModel*>(index.model())) {
+            const MessageTemplates::Pattern* p = model->patternAt(index.row());
+            const int bin = p ? binAtX(sparkArea(option.rect), int(p->bins.size()), event->pos().x()) : -1;
+            const QString text = model->binToolTip(index.row(), bin);
+            if (!text.isEmpty()) {
+                QToolTip::showText(event->globalPos(), text, view, option.rect);
+                return true;
+            }
+        }
+    }
+    return QStyledItemDelegate::helpEvent(event, view, option, index);
+}
+
+void PatternsHeader::paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const
+{
+    if (logicalIndex != TimeColumn || !model()) {
+        QHeaderView::paintSection(painter, rect, logicalIndex);
+        return;
+    }
+    const QFont small = edgeFont(font());
+    const int edgeHeight = QFontMetrics(small).height();
+    painter->save();
+    QStyleOptionHeader opt;
+    initStyleOption(&opt);
+    initStyleOptionForIndex(&opt, logicalIndex);
+    opt.rect = rect;
+    style()->drawControl(QStyle::CE_HeaderSection, &opt, painter, this);
+    // Название и индикатор сортировки — в верхней строке.
+    QStyleOptionHeader top = opt;
+    top.rect = QRect(rect.left(), rect.top(), rect.width(), qMax(1, rect.height() - edgeHeight));
+    QStyleOptionHeader label = top;
+    label.rect = style()->subElementRect(QStyle::SE_HeaderLabel, &top, this);
+    style()->drawControl(QStyle::CE_HeaderLabel, &label, painter, this);
+    if (top.sortIndicator != QStyleOptionHeader::None) {
+        QStyleOptionHeader arrow = top;
+        arrow.rect = style()->subElementRect(QStyle::SE_HeaderArrow, &top, this);
+        style()->drawPrimitive(QStyle::PE_IndicatorHeaderArrow, &arrow, painter, this);
+    }
+    // Начало и конец сетки — по краям столбиков, приглушённо (палитра — при отрисовке).
+    const QStringList edges = model()->headerData(TimeColumn, Qt::Horizontal, kRangeRole).toStringList();
+    if (edges.size() == 2) {
+        const QRect line(rect.left() + kSparkMargin, rect.bottom() + 1 - edgeHeight - 1,
+                         rect.width() - 2 * kSparkMargin, edgeHeight);
+        painter->setFont(small);
+        painter->setPen(CardFrame::mixedColor(palette().color(QPalette::ButtonText),
+                                              palette().color(QPalette::Button), 0.35));
+        painter->drawText(line, Qt::AlignLeft | Qt::AlignVCenter, edges.at(0));
+        painter->drawText(line, Qt::AlignRight | Qt::AlignVCenter, edges.at(1));
+    }
+    painter->restore();
+}
 
 // ---------------------------------------------------------------------------
 // PatternsPanel
@@ -218,8 +397,10 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     m_sortCombo->addItem(tr("Most frequent"));
     m_sortCombo->addItem(tr("Rarest"));
     m_sortCombo->addItem(tr("First seen"));
+    m_sortCombo->addItem(tr("Alphabetical"));
     m_sortCombo->setToolTip(tr("Order of the patterns: the most frequent first, the rarest first — what happened "
-                               "once is often the event — or by the time they first occur"));
+                               "once is often the event — by the time they first occur or alphabetically. "
+                               "A click on a column header sorts too"));
     top->addWidget(m_sortCombo);
     m_refreshButton = new QToolButton(this);
     m_refreshButton->setObjectName(QStringLiteral("patternsRefresh"));
@@ -242,6 +423,9 @@ PatternsPanel::PatternsPanel(QWidget* parent)
 
     m_view = new QTreeView(this);
     m_view->setObjectName(QStringLiteral("patternsView"));
+    m_header = new PatternsHeader(m_view);
+    m_header->setObjectName(QStringLiteral("patternsHeader"));
+    m_view->setHeader(m_header);
     m_view->setModel(m_table);
     m_view->setRootIsDecorated(false);
     m_view->setUniformRowHeights(true);
@@ -250,11 +434,18 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     m_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_view->setContextMenuPolicy(Qt::CustomContextMenu);
     m_view->setTextElideMode(Qt::ElideRight);
-    m_view->setItemDelegateForColumn(TimeColumn, new SparklineDelegate(m_view));
-    m_view->header()->setStretchLastSection(true);
-    m_view->header()->setSectionResizeMode(CountColumn, QHeaderView::ResizeToContents);
-    m_view->header()->setSectionResizeMode(TimeColumn, QHeaderView::Fixed);
-    m_view->header()->resizeSection(TimeColumn, MessageTemplates::kBins * 4 + 8);
+    m_sparkline = new SparklineDelegate(m_view);
+    m_view->setItemDelegateForColumn(TimeColumn, m_sparkline);
+    m_view->viewport()->setMouseTracking(true);
+    m_view->viewport()->installEventFilter(this);
+    m_header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_header->setStretchLastSection(true);
+    m_header->setSectionsClickable(true);
+    m_header->setSortIndicatorShown(true);
+    m_header->setSectionResizeMode(CountColumn, QHeaderView::ResizeToContents);
+    m_header->setSectionResizeMode(TimeColumn, QHeaderView::Fixed);
+    updateTimeColumnWidth();
+    updateSortIndicator();
     m_view->setToolTip(tr("Double-click a pattern to go to its next line in the log; right-click for more"));
     root->addWidget(m_view, 1);
 
@@ -265,6 +456,7 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     connect(m_refreshButton, &QToolButton::clicked, this, [this]() { startCollection(/*manual=*/true); });
     connect(m_searchEdit, &QLineEdit::textChanged, this, &PatternsPanel::setSearchText);
     connect(m_sortCombo, &QComboBox::currentIndexChanged, this, [this](int index) { setSort(Sort(index)); });
+    connect(m_header, &QHeaderView::sectionClicked, this, &PatternsPanel::onHeaderClicked);
     connect(m_view, &QTreeView::activated, this, [this](const QModelIndex& index) {
         requestAction(index.row(), Action::GoToNext);
     });
@@ -298,6 +490,9 @@ PatternsPanel::~PatternsPanel()
 {
     cancelCollection();
     m_watcher.waitForFinished();
+    // Вьюпорт и заголовок — дети, живут дольше членов панели.
+    m_view->viewport()->removeEventFilter(this);
+    disconnect(m_header, nullptr, this, nullptr);
     // View разрушается позже членов панели и по пути спрашивает модель.
     m_table->setRows({}, {});
 }
@@ -382,6 +577,133 @@ void PatternsPanel::showEvent(QShowEvent* event)
     QWidget::showEvent(event);
     if (m_dirty)
         startCollection();
+}
+
+void PatternsPanel::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::FontChange)
+        updateTimeColumnWidth();
+}
+
+bool PatternsPanel::eventFilter(QObject* watched, QEvent* event)
+{
+    if (m_view && watched == m_view->viewport()) {
+        if (event->type() == QEvent::MouseMove) {
+            const QPoint pos = static_cast<QMouseEvent*>(event)->position().toPoint();
+            const QModelIndex index = m_view->indexAt(pos);
+            int row = -1, bin = -1;
+            if (index.isValid() && index.column() == TimeColumn) {
+                const MessageTemplates::Pattern* p = m_table->patternAt(index.row());
+                bin = p ? binAtX(sparkArea(m_view->visualRect(index)), int(p->bins.size()), pos.x()) : -1;
+                row = bin >= 0 ? index.row() : -1;
+            }
+            setHoveredBar(row, bin);
+        } else if (event->type() == QEvent::Leave) {
+            setHoveredBar(-1, -1);
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void PatternsPanel::setHoveredBar(int row, int bin)
+{
+    const QPair<int, int> old = m_sparkline->hovered();
+    if (old == qMakePair(row, bin))
+        return;
+    m_sparkline->setHovered(row, bin);
+    if (old.first >= 0)
+        m_view->viewport()->update(m_view->visualRect(m_table->index(old.first, TimeColumn)));
+    if (row >= 0)
+        m_view->viewport()->update(m_view->visualRect(m_table->index(row, TimeColumn)));
+}
+
+QPair<int, int> PatternsPanel::hoveredBar() const
+{
+    return m_sparkline->hovered();
+}
+
+QRect PatternsPanel::binRect(int row, int bin) const
+{
+    const MessageTemplates::Pattern* p = m_table->patternAt(row);
+    if (!p || bin < 0 || bin >= p->bins.size())
+        return QRect();
+    const QRect area = sparkArea(m_view->visualRect(m_table->index(row, TimeColumn)));
+    if (!sparkDrawable(area, int(p->bins.size())))
+        return QRect();
+    return barSlot(area, int(p->bins.size()), bin);
+}
+
+QString PatternsPanel::toolTipAt(const QPoint& viewportPos) const
+{
+    const QModelIndex index = m_view->indexAt(viewportPos);
+    if (!index.isValid())
+        return QString();
+    if (index.column() == TimeColumn) {
+        const MessageTemplates::Pattern* p = m_table->patternAt(index.row());
+        const int bin = p ? binAtX(sparkArea(m_view->visualRect(index)), int(p->bins.size()), viewportPos.x()) : -1;
+        const QString text = m_table->binToolTip(index.row(), bin);
+        if (!text.isEmpty())
+            return text;
+    }
+    return index.data(Qt::ToolTipRole).toString();
+}
+
+QStringList PatternsPanel::rangeLabels() const
+{
+    return m_table->edges();
+}
+
+QString PatternsPanel::rangeEdgeText(qint64 ms, const TimeBins::Grid& grid)
+{
+    constexpr qint64 kDay = 86400000LL;
+    const QDateTime t = QDateTime::fromMSecsSinceEpoch(ms);
+    if (grid.stepMs >= kDay)
+        return t.toString(QStringLiteral("dd.MM.yyyy"));
+    if (grid.endMs() - grid.startMs > kDay)
+        return t.toString(QStringLiteral("dd.MM HH:mm"));
+    if (grid.stepMs < 1000)
+        return t.toString(QStringLiteral("mm:ss.zzz"));
+    return t.toString(grid.stepMs < 60000 ? QStringLiteral("HH:mm:ss") : QStringLiteral("HH:mm"));
+}
+
+void PatternsPanel::updateTimeColumnWidth()
+{
+    // Под самую широкую подпись любого вида — от шрифта, а не от данных:
+    // ширина колонки не меняется от пересбора и смены вкладки.
+    const QFontMetrics edge(edgeFont(m_header->font()));
+    int widest = 0;
+    for (const QString& sample : {QStringLiteral("88.88 88:88"), QStringLiteral("88.88.8888"),
+                                  QStringLiteral("88:88:88"), QStringLiteral("88:88.888")})
+        widest = qMax(widest, edge.horizontalAdvance(sample));
+    const QFontMetrics title(m_header->font());
+    const int titleWidth = title.horizontalAdvance(tr("Over time")) + title.height() * 2;
+    const int width = std::max({MessageTemplates::kBins * 4 + 2 * kSparkMargin + 2,
+                            2 * widest + edge.height() + 2 * kSparkMargin, titleWidth});
+    m_header->resizeSection(TimeColumn, width);
+}
+
+void PatternsPanel::updateSortIndicator()
+{
+    switch (m_sort) {
+    case Sort::MostFrequent: m_header->setSortIndicator(CountColumn, Qt::DescendingOrder); break;
+    case Sort::Rarest: m_header->setSortIndicator(CountColumn, Qt::AscendingOrder); break;
+    case Sort::FirstSeen: m_header->setSortIndicator(TimeColumn, Qt::AscendingOrder); break;
+    case Sort::Alphabetical: m_header->setSortIndicator(PatternColumn, Qt::AscendingOrder); break;
+    }
+}
+
+void PatternsPanel::onHeaderClicked(int section)
+{
+    switch (section) {
+    case CountColumn:
+        setSort(m_sort == Sort::MostFrequent ? Sort::Rarest : Sort::MostFrequent);
+        break;
+    case TimeColumn: setSort(Sort::FirstSeen); break;
+    case PatternColumn: setSort(Sort::Alphabetical); break;
+    }
+    // Заголовок сам переворачивает индикатор при щелчке — ставим по состоянию.
+    updateSortIndicator();
 }
 
 void PatternsPanel::cancelCollection()
@@ -480,8 +802,20 @@ void PatternsPanel::rebuildRows()
         });
     } else if (m_sort == Sort::FirstSeen) {
         std::stable_sort(order.begin(), order.end(), earlier);
+    } else if (m_sort == Sort::Alphabetical) {
+        // По тексту на виду (без отрезанной метки), без регистра.
+        QVector<QString> shown(patterns.size());
+        for (const int i : std::as_const(order))
+            shown[i] = patterns[i].text.mid(MessageTemplates::displayStart(patterns[i].text));
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+            const int c = shown[a].compare(shown[b], Qt::CaseInsensitive);
+            if (c != 0)
+                return c < 0;
+            return earlier(a, b);
+        });
     }
-    m_table->setRows(m_result.patterns, order);
+    setHoveredBar(-1, -1);
+    m_table->setRows(m_result.patterns, order, m_result.grid, m_result.hasGrid);
     if (patterns.isEmpty())
         showPlaceholder(m_model && m_model->rowCount() == 0 ? tr("No lines are shown — there is nothing to collect.")
                                                             : tr("No patterns."));
@@ -529,6 +863,7 @@ void PatternsPanel::setSort(Sort sort)
         const QSignalBlocker block(m_sortCombo);
         m_sortCombo->setCurrentIndex(int(sort));
     }
+    updateSortIndicator();
     rebuildRows();
 }
 
