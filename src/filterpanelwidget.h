@@ -55,6 +55,9 @@ private:
     // Почему правило не работает или работает не так, как показано:
     // неверный регекс, колонки нет в схеме, Log Fields выключены.
     void updateRegexValidity();
+    // «Whole entry» (F-25): у правила по полю — включён и недоступен (оно и
+    // так на записи), выбор пользователя для «(entire row)» помнится.
+    void updateWholeEntry();
 
     QComboBox*   m_connectorCombo;
     QCheckBox*   m_enabledCheckBox;
@@ -70,6 +73,8 @@ private:
     QWidget*     m_advancedRow;
     QCheckBox*   m_caseSensitiveCheckBox;
     QCheckBox*   m_regexCheckBox;
+    QCheckBox*   m_wholeEntryCheckBox;
+    bool         m_wholeEntryChoice = false; // выбор для правила по всей строке
     QLabel*      m_regexErrorLabel;   // пояснение под текстом (обычно скрыто)
     QStringList  m_schemaFields;      // колонки текущей схемы (setFieldNames)
     bool         m_schemaKnown = false;
@@ -142,9 +147,11 @@ public:
     // стартовая карточка заменяется). Применяет его окно — как по Apply.
     // fieldName — правило по полю (значение поля содержит text); пусто — вся строка.
     // regex — text это регулярное выражение; такое правило — с учётом регистра.
+    // wholeEntry — правило на запись целиком (F-25: шаблон сообщения).
     FilterRule quickRule(const QString& text, bool exclude, const QString& fieldName = QString(),
-                         bool regex = false) const;
-    void addQuickRule(const QString& text, bool exclude, const QString& fieldName = QString(), bool regex = false);
+                         bool regex = false, bool wholeEntry = false) const;
+    void addQuickRule(const QString& text, bool exclude, const QString& fieldName = QString(), bool regex = false,
+                      bool wholeEntry = false);
 
 signals:
     // Пользователь нажал Apply (или Enter в поле правила).

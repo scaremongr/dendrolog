@@ -22,6 +22,10 @@ QJsonObject FilterRule::toJson() const
     json[QStringLiteral("color")]         = highlightColor.isValid() ? highlightColor.name(QColor::HexArgb)
                                                                      : QString();
     json[QStringLiteral("highlight")]     = highlightEnabled;
+    // Только у правила на запись (F-25): прежние файлы и эталоны форматов
+    // без ключа — построчные, байт в байт прежние.
+    if (wholeEntry)
+        json[QStringLiteral("entry")] = true;
     return json;
 }
 
@@ -41,6 +45,7 @@ FilterRule FilterRule::fromJson(const QJsonObject& json)
     if (!colorName.isEmpty())
         rule.highlightColor = QColor(colorName);
     rule.highlightEnabled = json[QStringLiteral("highlight")].toBool(true);
+    rule.wholeEntry    = json[QStringLiteral("entry")].toBool(false);
     return rule;
 }
 
@@ -118,6 +123,14 @@ bool FilterRuleSet::needsFields() const
     return false;
 }
 
+bool FilterRuleSet::needsRecord() const
+{
+    for (int i = 0; i < rules.size(); ++i)
+        if ((!rules[i].fieldName.isEmpty() || rules[i].wholeEntry) && ruleUsable(i))
+            return true;
+    return false;
+}
+
 bool FilterRuleSet::textContains(int ruleIndex, QStringView scope) const
 {
     const FilterRule& rule = rules[ruleIndex];
@@ -136,8 +149,18 @@ bool FilterRuleSet::ruleContains(int ruleIndex, QStringView message,
     const FilterRule& rule = rules[ruleIndex];
     const int fieldIndex = (ruleIndex < m_boundFieldIndexes.size())
         ? m_boundFieldIndexes[ruleIndex] : -1;
-    if (rule.fieldName.isEmpty() || fieldIndex < 0)
-        return textContains(ruleIndex, message);
+    if (rule.fieldName.isEmpty() || fieldIndex < 0) {
+        // Правило на запись целиком (F-25): текст первой строки записи, ответ
+        // — один раз на запись. Строка свободного текста — сама себе запись.
+        if (!rule.wholeEntry || !record || record->lineIsOwnRecord())
+            return textContains(ruleIndex, message);
+        const int known = record->ruleState(ruleIndex);
+        if (known >= 0)
+            return known == 1;
+        const bool contains = textContains(ruleIndex, record->headText());
+        record->setRuleState(ruleIndex, contains);
+        return contains;
+    }
 
     // Правило по полю — на записи: ответ по первой строке записи, один раз.
     if (!record)
@@ -185,7 +208,7 @@ bool FilterRuleSet::matches(const LogEntry& entry, FieldRecordCursor* record) co
     if (record) {
         const LogEntry* head = entry.recordHead() ? entry.recordHead().get() : &entry;
         record->setLine(quint64(quintptr(head)), entry.sourceFile().get(),
-                        head->originalLineNumber(), &head->message());
+                        head->originalLineNumber(), &head->message(), entry.isPlainText());
     }
     return matchesLine(QStringView(entry.message()), record);
 }
@@ -284,7 +307,7 @@ bool FilterRuleSet::operator==(const FilterRuleSet& other) const
             || a.text != b.text || a.fieldName != b.fieldName
             || a.caseSensitive != b.caseSensitive || a.isRegex != b.isRegex
             || a.highlightColor != b.highlightColor
-            || a.highlightEnabled != b.highlightEnabled)
+            || a.highlightEnabled != b.highlightEnabled || a.wholeEntry != b.wholeEntry)
             return false;
     }
     return true;

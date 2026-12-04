@@ -17,6 +17,18 @@ All notable changes to DendroLog are documented here. The format follows
   Double-click a value to show only its records (a rule on the field that
   matches exactly this value); the menu also hides, highlights and copies it.
 
+- **A filter rule on the whole entry** (F-25). A Text Filters rule on the
+  entire row has a new switch in its advanced settings (⚙): **Whole entry** —
+  decide by the first line of a multi-line entry and apply to all its lines.
+  "Not contains `Retrying`" then hides the whole retry entry with its stack
+  trace, not just its first line; "Contains" keeps the stack traces of the
+  entries it finds. Continuation lines written to a growing log later follow
+  their entry; a line of free text (no timestamp, no level) is an entry of its
+  own. The same switch works in the Search panel. A rule on a field always
+  decides on the whole entry, so the switch is on and greyed for it. Saved
+  filter profiles, file memory and sessions keep it; older ones read as
+  before.
+
 - **When a pattern happened** (F-19). The small *Over time* chart of the
   Patterns panel now says what span it covers: the start and the end of the
   span are written under the column header (time; the date too when the span
@@ -82,6 +94,13 @@ All notable changes to DendroLog are documented here. The format follows
   format and adding a file to the tab do not. The auto-reload icon stays.
 
 ### Changed
+
+- **Hiding a message pattern hides its stack traces too** (F-25). **Hide This
+  Pattern** and **Show Only This Pattern** of the Patterns panel and **Lines
+  Like This ▸ → Show Only / Hide** of the row menu add a *whole-entry* rule:
+  hiding a noisy exception no longer leaves its stack trace hanging without a
+  header, and showing only a pattern keeps the continuation lines of its
+  entries.
 
 - **The file legend of a tab with dozens of files stays small** (U-58).
   With 50 files the legend above the log used to grow to a dozen rows and

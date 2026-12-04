@@ -264,6 +264,33 @@ static void checkFormat()
               && !emptyBack->view.hasCurrent(),
           QStringLiteral("пустой снимок: ") + error);
 
+    // Область правила (F-25): ключ «entry» пишется только у правила на запись
+    // целиком; правило без ключа читается построчным.
+    {
+        TabState withEntry = golden;
+        withEntry.view.textRules.rules[0].wholeEntry = true;
+        const QJsonObject entryJson = withEntry.toJson();
+        const QJsonArray rules = entryJson.value("view").toObject().value("textRules")
+                                     .toObject().value("rules").toArray();
+        CHECK(rules.size() == 2 && rules[0].toObject().value("entry").toBool()
+                  && !rules[1].toObject().contains("entry"),
+              QStringLiteral("область «запись» — ключ entry только у такого правила"));
+        const auto entryBack = TabState::fromJson(bytesToObject(objectToBytes(entryJson)), &error);
+        CHECK(entryBack && entryBack->view.textRules.rules.size() == 2
+                  && entryBack->view.textRules.rules[0].wholeEntry
+                  && !entryBack->view.textRules.rules[1].wholeEntry
+                  && entryBack->view.textRules == withEntry.view.textRules
+                  && entryBack->toJson() == entryJson,
+              QStringLiteral("область «запись» — круговой проход"));
+        CHECK(!(withEntry.view.textRules == golden.view.textRules),
+              QStringLiteral("область «запись» различает наборы правил"));
+        const QJsonArray goldenRules = json.value("view").toObject().value("textRules")
+                                           .toObject().value("rules").toArray();
+        CHECK(!goldenRules[0].toObject().contains("entry") && back
+                  && !back->view.textRules.rules[0].wholeEntry,
+              QStringLiteral("правило без ключа entry — построчное"));
+    }
+
     // Эталон версии 1.
     g_context = QStringLiteral("эталон версии 1");
     QFile file(QStringLiteral(DOCUMENT_STATE_TEST_DIR "/tab-state-v1.json"));

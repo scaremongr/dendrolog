@@ -3,9 +3,9 @@
 
 // ============================================================================
 // filterconfigs.h — набор конфигураций фильтров для табличных тестов
-// хранилища: 21 именованная (уровни, время, текст, колонки, маркеры,
-// комбинации, фильтр по файлу) и случайные по фиксированному seed. Вместе —
-// «36 конфигураций»
+// хранилища: 26 именованных (уровни, время, текст, колонки, маркеры,
+// комбинации, фильтр по файлу, правила на запись целиком — F-25) и
+// случайные по фиксированному seed. Вместе — «38 конфигураций»
 // logstore_equivalence; их же прогоняет tests/bookmarks (закладки переживают
 // каждую).
 // ============================================================================
@@ -172,6 +172,27 @@ inline QVector<FilterConfig> namedConfigs(const QDateTime& from, const QDateTime
         c.name             = QStringLiteral("текст: правило привязано к колонке Thread");
         c.fieldScopeActive = true;
         c.rules.rules << rule(FilterRule::Action::Include, QStringLiteral("worker-2"),
+                              FilterRule::Connector::And, QStringLiteral("Thread"));
+        cfgs << c;
+    }
+    // Правило по всей строке на запись целиком (F-25): решается по первой
+    // строке записи — стек-трейс следует за ней.
+    {
+        FilterConfig c;
+        c.name = QStringLiteral("текст: запись целиком, регекс «Timeout|Disk»");
+        FilterRule r = rule(FilterRule::Action::Include, QStringLiteral("Timeout|Disk"),
+                            FilterRule::Connector::And, QString(), true);
+        r.wholeEntry = true;
+        c.rules.rules << r;
+        cfgs << c;
+    }
+    {
+        FilterConfig c;
+        c.name = QStringLiteral("текст: запись целиком Exclude «Retrying» AND колонка Thread");
+        FilterRule r = rule(FilterRule::Action::Exclude, QStringLiteral("Retrying"));
+        r.wholeEntry = true;
+        c.rules.rules << r
+                      << rule(FilterRule::Action::Include, QStringLiteral("worker"),
                               FilterRule::Connector::And, QStringLiteral("Thread"));
         cfgs << c;
     }

@@ -408,9 +408,10 @@ private:
     // «Показать только / скрыть строки с текстом» одним правилом: общий путь
     // контекстного меню лога (вся строка) и списка полей (поле fieldName).
     // regex — text это регулярное выражение (шаблон сообщения дока Patterns):
-    // правило с учётом регистра.
+    // правило с учётом регистра. wholeEntry — правило на запись целиком
+    // (F-25: шаблон решает по первой строке записи, стек-трейс — с ней).
     void addQuickFilter(const QString& text, bool exclude, const QString& fieldName = QString(),
-                        bool regex = false);
+                        bool regex = false, bool wholeEntry = false);
     // «Show in the log: Whole line / Selected fields» (F-17, шаг 8).
     QRadioButton* m_showWholeLineRadio = nullptr;
     QRadioButton* m_showSelectedFieldsRadio = nullptr;
