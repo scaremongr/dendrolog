@@ -27,6 +27,13 @@ class QVBoxLayout;
 //
 // Виджеты карточки — единственный источник правды о её состоянии;
 // rule() собирает FilterRule из текущих значений контролов.
+//
+// Правило с подписью (FilterRule::label, U-68 — правила шаблонов дока
+// Patterns и «Lines Like This ▸») показано подписью: вместо поля текста —
+// строка только для чтения «Pattern: [main] ERROR Failed to … #» (с «…»;
+// целиком и регекс — в подсказке) и кнопка «Edit as Regex»: подпись
+// снимается, возвращается поле с регексом, фокус в нём. Подпись держится,
+// пока текст правила тот же (инвариант FilterRule::label).
 // ============================================================================
 
 class FilterRuleCard : public CardFrame {
@@ -42,6 +49,10 @@ public:
     void focusText();
     // Подсказка в пустом поле текста (без регекса): у фильтра и поиска своя.
     void setTextPlaceholder(const QString& text);
+    // Подпись правила на виду (U-68); пусто — поле текста.
+    QString label() const { return m_label; }
+    // «Edit as Regex»: подпись снимается, поле текста с регексом — в фокусе.
+    void editAsRegex();
 
 signals:
     void removeRequested();
@@ -58,12 +69,20 @@ private:
     // «Whole entry» (F-25): у правила по полю — включён и недоступен (оно и
     // так на записи), выбор пользователя для «(entire row)» помнится.
     void updateWholeEntry();
+    // Подпись или поле текста — по m_label.
+    void updateLabelRow();
 
     QComboBox*   m_connectorCombo;
     QCheckBox*   m_enabledCheckBox;
     QComboBox*   m_actionCombo;
     QComboBox*   m_fieldCombo;
     QLineEdit*   m_textEdit;
+    QString      m_label;             // подпись правила (U-68); пусто — нет
+    QString      m_labelFor;          // текст правила, к которому она поставлена
+    bool         m_labelRegexFor = false;
+    QWidget*     m_labelRow = nullptr;
+    QLabel*      m_labelText = nullptr;
+    QToolButton* m_editAsRegexButton = nullptr;
     QToolButton* m_gearButton;
     // Единая кнопка-образец цвета: левый клик = выбрать цвет, правый клик =
     // вкл/выкл подсветку правила. Залита цветом (вкл) или полый контур (выкл).
@@ -148,10 +167,11 @@ public:
     // fieldName — правило по полю (значение поля содержит text); пусто — вся строка.
     // regex — text это регулярное выражение; такое правило — с учётом регистра.
     // wholeEntry — правило на запись целиком (F-25: шаблон сообщения).
+    // label — подпись правила (U-68: шаблон на виду вместо регекса).
     FilterRule quickRule(const QString& text, bool exclude, const QString& fieldName = QString(),
-                         bool regex = false, bool wholeEntry = false) const;
+                         bool regex = false, bool wholeEntry = false, const QString& label = QString()) const;
     void addQuickRule(const QString& text, bool exclude, const QString& fieldName = QString(), bool regex = false,
-                      bool wholeEntry = false);
+                      bool wholeEntry = false, const QString& label = QString());
 
 signals:
     // Пользователь нажал Apply (или Enter в поле правила).

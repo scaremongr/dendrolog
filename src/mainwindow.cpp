@@ -2877,10 +2877,12 @@ void MainWindow::setupPatternsDock()
 
     // «Только этот шаблон» / «скрыть шаблон» — правило Text Filters с
     // регексом шаблона; тот же путь, что у контекстного меню лога.
-    connect(m_patternsPanel, &PatternsPanel::filterRequested, this, [this](const QString& regex, bool exclude) {
-        onViewTextAction(exclude ? LogListView::TextAction::PatternHide
-                                 : LogListView::TextAction::PatternShowOnly, regex);
-    });
+    connect(m_patternsPanel, &PatternsPanel::filterRequested, this,
+            [this](const QString& regex, bool exclude, const QString& label) {
+                onViewTextAction(exclude ? LogListView::TextAction::PatternHide
+                                         : LogListView::TextAction::PatternShowOnly,
+                                 regex, label);
+            });
     connect(m_patternsPanel, &PatternsPanel::highlightRequested, this, [this](const QString& regex) {
         onViewTextAction(LogListView::TextAction::PatternHighlight, regex);
     });
@@ -5076,7 +5078,7 @@ void MainWindow::updateSearchResultsStatus()
     m_searchResultsStatusLabel->setText(text);
 }
 
-void MainWindow::onViewTextAction(LogListView::TextAction action, const QString& text)
+void MainWindow::onViewTextAction(LogListView::TextAction action, const QString& text, const QString& label)
 {
     if (text.isEmpty())
         return;
@@ -5115,11 +5117,12 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
     }
     // Шаблон строки (U-24, док Patterns — F-15): text — регекс шаблона,
     // правило Text Filters вкладки на запись целиком (F-25): шаблон — у
-    // первой строки записи, её продолжения (стек-трейс) идут с ней.
+    // первой строки записи, её продолжения (стек-трейс) идут с ней. label —
+    // шаблон на виду: им правило и показано (U-68).
     case LogListView::TextAction::PatternShowOnly:
     case LogListView::TextAction::PatternHide:
         addQuickFilter(text, action == LogListView::TextAction::PatternHide, QString(), /*regex=*/true,
-                       /*wholeEntry=*/true);
+                       /*wholeEntry=*/true, label);
         break;
     case LogListView::TextAction::PatternGoToNext: {
         if (!m_activeLogView)
@@ -5133,7 +5136,7 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
 }
 
 void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString& fieldName, bool regex,
-                                bool wholeEntry)
+                                bool wholeEntry, const QString& label)
 {
     LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
     if (!m_filterPanel || !model || text.isEmpty())
@@ -5149,13 +5152,13 @@ void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString
     const bool panelDescribesTab = panelRules == applied
         || (!panelRules.isActive() && !applied.isActive());
     if (panelDescribesTab) {
-        m_filterPanel->addQuickRule(text, exclude, fieldName, regex, wholeEntry);
+        m_filterPanel->addQuickRule(text, exclude, fieldName, regex, wholeEntry, label);
         applyTextFiltersToActiveView();
         ui->textFilterDockWidget->show();
         ui->textFilterDockWidget->raise();
     } else {
         FilterRuleSet rules = applied;
-        rules.rules.append(m_filterPanel->quickRule(text, exclude, fieldName, regex, wholeEntry));
+        rules.rules.append(m_filterPanel->quickRule(text, exclude, fieldName, regex, wholeEntry, label));
         FieldSchemaController::bindRules(m_activeLogView, rules);
         model->setFilterRules(rules);
         refreshMainViewHighlights(m_activeLogView);

@@ -4479,12 +4479,13 @@ QMenu* LogListView::createContextMenu(const QPoint& vpPos, bool keyboard)
         title->setToolTip(pattern);
         title->setData(pattern);
         similar->addSeparator();
+        const QString label = MessageTemplates::ruleLabel(pattern);
         const auto add = [&](const QString& text, const char* name, TextAction action) {
             QAction* a = similar->addAction(text);
             a->setObjectName(QString::fromLatin1(name));
             a->setData(regex);
             connect(a, &QAction::triggered, this,
-                    [this, action, regex]() { emit textActionRequested(action, regex); });
+                    [this, action, regex, label]() { emit textActionRequested(action, regex, label); });
         };
         add(tr("Show Only Lines Like This"), "similarShowOnly", TextAction::PatternShowOnly);
         add(tr("Hide Lines Like This"), "similarHide", TextAction::PatternHide);

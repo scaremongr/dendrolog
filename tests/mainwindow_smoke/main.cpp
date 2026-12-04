@@ -4572,6 +4572,12 @@ void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
             : QList<QCheckBox*>();
         return !boxes.isEmpty() && boxes.constLast()->isChecked() && boxes.constLast()->isEnabled();
     };
+    // Карточка последнего правила показана подписью «Pattern: …» (U-68).
+    const auto lastCardLabel = [&]() {
+        const QList<QLabel*> labels = filters ? filters->findChildren<QLabel*>(QStringLiteral("filterRuleLabel"))
+                                              : QList<QLabel*>();
+        return !labels.isEmpty() && labels.constLast()->isVisible() ? labels.constLast()->text() : QString();
+    };
     // Самый частый шаблон первых строк записей с продолжениями (правило
     // шаблона их не теряет, F-25) и строка-продолжение.
     QHash<QString, int> counts;
@@ -4662,6 +4668,11 @@ void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
               QStringLiteral("Hide Lines Like This adds an exclude whole-entry regex rule to Text Filters"));
         if (!applied.rules.isEmpty())
             menuRule = applied.rules.constLast();
+        const QString shownPattern = MessageTemplates::ruleLabel(pattern);
+        check(!applied.rules.isEmpty() && applied.rules.constLast().label() == shownPattern
+                  && lastCardLabel() == QStringLiteral("Pattern: ") + shownPattern,
+              QStringLiteral("Hide Lines Like This: the card shows «%1», the rule label «%2»")
+                  .arg(lastCardLabel(), applied.rules.isEmpty() ? QString() : applied.rules.constLast().label()));
         bool none = true;
         for (int r = 0; r < model->rowCount() && none; ++r)
             none = patternOfRow(r) != pattern;
@@ -4709,8 +4720,11 @@ void scenarioSimilarLines(MainWindow& win, const Fixtures& fx)
             panel->requestAction(dockRow, PatternsPanel::Action::Hide);
             check(testdocs::settle(*model), QStringLiteral("Hide This Pattern settles"));
             const FilterRuleSet applied = model->filterRules();
-            check(!applied.rules.isEmpty() && sameRule(applied.rules.constLast(), menuRule),
-                  QStringLiteral("the dock and the row menu give the same rule"));
+            check(!applied.rules.isEmpty() && sameRule(applied.rules.constLast(), menuRule)
+                      && applied.rules.constLast().label() == menuRule.label()
+                      && lastCardLabel() == QStringLiteral("Pattern: ") + menuRule.label(),
+                  QStringLiteral("the dock and the row menu give the same rule, shown as the pattern («%1»)")
+                      .arg(lastCardLabel()));
             pressCommand(win, QStringLiteral("resetFilters"));
             check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after the dock"));
             if (filters)
@@ -5175,6 +5189,19 @@ void scenarioPanels(MainWindow& win, const Fixtures& fx)
                       && model->rowCount() > 0,
                   QStringLiteral("Hide This Pattern removes its records whole (%1 of %2 lines left, %3 hidden)")
                       .arg(model->rowCount()).arg(allRows).arg(topLines));
+            {
+                // Правило показано шаблоном (U-68): карточка «Pattern: …», регекс — в подсказке.
+                const QList<QLabel*> labels = filters ? filters->findChildren<QLabel*>(QStringLiteral("filterRuleLabel"))
+                                                      : QList<QLabel*>();
+                const QString shown = MessageTemplates::ruleLabel(top.text);
+                const FilterRuleSet hidden = model->filterRules();
+                check(!labels.isEmpty() && labels.constLast()->isVisible()
+                          && labels.constLast()->text() == QStringLiteral("Pattern: ") + shown
+                          && labels.constLast()->toolTip().contains(MessageTemplates::regexFor(top.example))
+                          && !hidden.rules.isEmpty() && hidden.rules.constLast().label() == shown,
+                      QStringLiteral("Hide This Pattern: the card shows «%1»")
+                          .arg(labels.isEmpty() ? QString() : labels.constLast()->text()));
+            }
             pressCommand(win, QStringLiteral("resetFilters"));
             check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("Reset Filters after Hide This Pattern"));
             if (filters)

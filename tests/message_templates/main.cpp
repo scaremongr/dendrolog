@@ -51,6 +51,7 @@
 #include <QHash>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -929,6 +930,136 @@ bool comparisonAgrees(const MessageTemplates::Comparison& got, const QHash<QStri
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// U-67: ширины колонок в узком доке
+// ---------------------------------------------------------------------------
+
+struct ColumnWidths {
+    int viewport = 0;
+    QVector<int> sections;   // ширины колонок; скрытая — -1
+    bool hbar = false;
+    int mode = -1;           // PatternsPanel::TimeWidth (у таблицы изменений — -1)
+    QString text() const
+    {
+        QStringList parts;
+        for (int w : sections)
+            parts << QString::number(w);
+        return QStringLiteral("вьюпорт %1, колонки [%2], режим %3%4")
+            .arg(viewport).arg(parts.join(QLatin1Char(' '))).arg(mode)
+            .arg(hbar ? QStringLiteral(", полоса вбок") : QString());
+    }
+    bool operator==(const ColumnWidths& o) const
+    {
+        return viewport == o.viewport && sections == o.sections && hbar == o.hbar && mode == o.mode;
+    }
+};
+
+ColumnWidths columnWidths(QTreeView* view, int mode)
+{
+    ColumnWidths w;
+    w.viewport = view->viewport()->width();
+    for (int c = 0; c < view->header()->count(); ++c)
+        w.sections << (view->header()->isSectionHidden(c) ? -1 : view->header()->sectionSize(c));
+    w.hbar = view->horizontalScrollBar()->isVisible();
+    w.mode = mode;
+    return w;
+}
+
+// Ширина панели — и ждать, пока заголовок ляжет ровно по вьюпорту (у
+// растянутой последней колонки так всегда, если остальным хватает места).
+ColumnWidths resizePanel(PatternsPanel& panel, QTreeView* view, int width, bool compare)
+{
+    panel.resize(width, 400);
+    const auto mode = [&]() { return compare ? -1 : int(panel.timeWidth()); };
+    testdocs::waitFor([&]() { return view->header()->length() == view->viewport()->width(); }, 5000);
+    // Ширина Count — по содержимому, отложенно: ещё круг событий.
+    testdocs::pump(0);
+    testdocs::waitFor([&]() { return view->header()->length() == view->viewport()->width(); }, 5000);
+    return columnWidths(view, mode());
+}
+
+// Пороги и инварианты на одной ширине: полосы вбок нет, колонки не шире
+// вьюпорта, у шаблона — не меньше kPatternMinChars знаков либо всё, что
+// осталось; режим «Over time» — по правилу от нынешней ширины.
+void checkWidthRules(PatternsPanel& panel, const ColumnWidths& w, const QString& name)
+{
+    int sum = 0;
+    for (int s : w.sections)
+        sum += qMax(0, s);
+    check(!w.hbar && sum <= w.viewport, name + QStringLiteral(": без полосы вбок, колонки в вьюпорте — ") + w.text());
+    const int count = w.sections.value(0), time = w.sections.value(1), pattern = w.sections.value(2);
+    const int rest = w.viewport - count - qMax(0, time);
+    check(pattern >= panel.charsWidth(PatternsPanel::kPatternMinChars) || pattern == rest,
+          name + QStringLiteral(": шаблону не меньше %1 знаков (%2 px) либо всё оставшееся — ")
+                     .arg(PatternsPanel::kPatternMinChars).arg(panel.charsWidth(PatternsPanel::kPatternMinChars))
+                 + w.text());
+    if (w.mode == int(PatternsPanel::TimeWidth::Full))
+        check(pattern >= panel.charsWidth(PatternsPanel::kPatternFullChars),
+              name + QStringLiteral(": при полной «Over time» шаблону ≥ %1 px — ")
+                         .arg(panel.charsWidth(PatternsPanel::kPatternFullChars)) + w.text());
+    if (w.mode == int(PatternsPanel::TimeWidth::Half))
+        check(pattern >= panel.charsWidth(PatternsPanel::kPatternMinChars) && time > 0,
+              name + QStringLiteral(": при половинной «Over time» шаблону ≥ %1 px — ")
+                         .arg(panel.charsWidth(PatternsPanel::kPatternMinChars)) + w.text());
+    if (w.mode == int(PatternsPanel::TimeWidth::Hidden))
+        check(time == -1 && pattern == w.viewport - count,
+              name + QStringLiteral(": «Over time» скрыта, шаблону — всё, кроме Count — ") + w.text());
+}
+
+void testPanelWidths(const QDir& tmp)
+{
+    QByteArray bytes;
+    const char* messages[] = {
+        "[worker-3] ERROR Failed to reserve stock for order 1042 because the warehouse service did not answer",
+        "[main] INFO Heartbeat OK, lag=12ms, peers=4, all replicas are in sync with the primary node",
+        "[worker-7] WARN Retrying the payment gateway call for invoice 77 after a timeout of 3000 ms",
+    };
+    for (int i = 0; i < 300; ++i)
+        bytes += QStringLiteral("2026-03-05 09:%1:%2.000 %3\n")
+                     .arg(i / 60 * 7 % 60, 2, 10, QLatin1Char('0')).arg(i % 60, 2, 10, QLatin1Char('0'))
+                     .arg(QLatin1String(messages[i % 3]))
+                     .toUtf8();
+    const QString path = testdocs::writeFile(tmp, QStringLiteral("panel-widths.log"), bytes);
+    testdocs::Document doc = testdocs::buildResident({path}, QString());
+    const auto open = [&doc](PatternsPanel& panel) {
+        panel.setAttribute(Qt::WA_ShowWithoutActivating);
+        panel.resize(900, 400);
+        panel.show();
+        panel.setModel(doc.model.get());
+        return testdocs::waitFor([&panel]() { return panel.hasResult() && !panel.isComputing(); }, 30000);
+    };
+    PatternsPanel panel;
+    check(open(panel), QStringLiteral("ширины: шаблоны посчитаны"));
+    auto* view = panel.findChild<QTreeView*>(QStringLiteral("patternsView"));
+    if (!view) {
+        check(false, QStringLiteral("ширины: таблица patternsView"));
+        return;
+    }
+    // Полный текст шаблона — в подсказке ячейки (в узком доке он обрезан).
+    const QString shown = view->model()->index(0, 2).data().toString();
+    check(!shown.isEmpty() && view->model()->index(0, 2).data(Qt::ToolTipRole).toString().startsWith(shown),
+          QStringLiteral("ширины: подсказка ячейки шаблона начинается шаблоном целиком «%1»").arg(shown));
+    QHash<int, ColumnWidths> byWidth;
+    for (int width : {900, 600, 450, 400, 320, 260}) {
+        const ColumnWidths w = resizePanel(panel, view, width, false);
+        byWidth.insert(width, w);
+        checkWidthRules(panel, w, QStringLiteral("ширины, %1 px").arg(width));
+    }
+    check(byWidth.value(900).mode == int(PatternsPanel::TimeWidth::Full),
+          QStringLiteral("ширины: на 900 px «Over time» полная — ") + byWidth.value(900).text());
+    check(byWidth.value(260).mode != int(PatternsPanel::TimeWidth::Full),
+          QStringLiteral("ширины: на 260 px «Over time» не полная — ") + byWidth.value(260).text());
+    // Вернулась при расширении; 260 → 900 → 450 — как свежая панель на 450.
+    check(resizePanel(panel, view, 900, false) == byWidth.value(900),
+          QStringLiteral("ширины: снова 900 px — как раньше"));
+    const ColumnWidths again = resizePanel(panel, view, 450, false);
+    PatternsPanel fresh;
+    check(open(fresh), QStringLiteral("ширины: свежая панель посчитала"));
+    auto* freshView = fresh.findChild<QTreeView*>(QStringLiteral("patternsView"));
+    const ColumnWidths first = freshView ? resizePanel(fresh, freshView, 450, false) : ColumnWidths();
+    check(again == first, QStringLiteral("ширины: 260 → 900 → 450 (%1) = свежая на 450 (%2)").arg(again.text(), first.text()));
+}
+
 void testClassify()
 {
     using C = MessageTemplates::Change;
@@ -1173,6 +1304,16 @@ void testComparePanel(const QDir& tmp)
               name + QStringLiteral(": колонки и подписи изменений («%1», «%2»)")
                          .arg(compareView->model()->index(3, 0).data().toString(),
                               compareView->model()->index(5, 0).data().toString()));
+        // U-67: шаблон — всё оставшееся место, полосы вбок нет; узкие колонки — по содержимому.
+        for (int width : {260, 450, 900}) {
+            const ColumnWidths w = resizePanel(panel, compareView, width, true);
+            int sum = 0;
+            for (int c : w.sections)
+                sum += qMax(0, c);
+            check(!w.hbar && sum == w.viewport,
+                  name + QStringLiteral(", %1 px: без полосы вбок, шаблон — остаток — ").arg(width) + w.text());
+        }
+        panel.resize(560, 420);
         panel.setShowUnchanged(true);
         check(panel.changeRowCount() == direct.rows.size(), name + QStringLiteral(": Show unchanged — все шаблоны"));
         panel.setShowUnchanged(false);
@@ -1367,6 +1508,7 @@ int main(int argc, char** argv)
     testRegex();
     testCollect(QDir(tmpDir.path()));
     testPanel(QDir(tmpDir.path()));
+    testPanelWidths(QDir(tmpDir.path()));
     testClassify();
     testCompare(QDir(tmpDir.path()));
     testComparePanel(QDir(tmpDir.path()));
