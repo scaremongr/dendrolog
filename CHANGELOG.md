@@ -17,6 +17,17 @@ All notable changes to DendroLog are documented here. The format follows
   Double-click a value to show only its records (a rule on the field that
   matches exactly this value); the menu also hides, highlights and copies it.
 
+- **When a pattern happened** (F-19). The small *Over time* chart of the
+  Patterns panel now says what span it covers: the start and the end of the
+  span are written under the column header (time; the date too when the span
+  is longer than a day), and the bars are round intervals, like those of the
+  timeline. Hover a bar for its interval and the number of records of the
+  pattern in it — *09:08:00 – 09:08:30 · 12 entries*; the bar under the mouse
+  is highlighted. A click on a column header sorts the table: **Count** — the
+  most frequent first, click again for the rarest first; **Over time** — by
+  the time a pattern is first seen; **Pattern** — alphabetically (new in the
+  order list too). The header and the order list always agree.
+
 - **Bookmarks on the timeline** (U-55). Each bookmark of the active tab is a
   small flag above the timeline bar of its line's time, in the colour of the
   bookmark marks on the scroll bar: the story of your investigation on the
@@ -93,6 +104,17 @@ All notable changes to DendroLog are documented here. The format follows
   Levels toolbar is now exactly as wide as its dot and label, with the same
   small margin on both sides; the gap between one label and the next dot
   shrank from about 24 to about 10 pixels, and the toolbar is shorter.
+
+### Fixed
+
+- **A message pattern keeps its opening bracket** (U-63). The line
+  *2026-12-03 09:00:08.269 [main] DEBUG GET /orders 200* was shown as the
+  pattern *main] DEBUG GET /orders #* — the timestamp was cut off together
+  with the bracket before the first word. Now it reads *[main] DEBUG GET
+  /orders #*; brackets, parentheses and quotes right before the first word
+  stay, a timestamp in brackets is still cut off whole, and a pattern without
+  a timestamp is shown from its start. In the Patterns panel, the top messages
+  of Statistics and **Lines Like This ▸**.
 
 ## [0.7.1] — 2026-12-03
 

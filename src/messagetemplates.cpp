@@ -73,9 +73,27 @@ QString normalize(QStringView line)
 
 int displayStart(const QString& pattern)
 {
+    // Первое слово — первые две буквы подряд.
+    int word = -1;
     for (int i = 0; i + 1 < pattern.size(); ++i) {
-        if (pattern.at(i).isLetter() && pattern.at(i + 1).isLetter())
-            return i;
+        if (pattern.at(i).isLetter() && pattern.at(i + 1).isLetter()) {
+            word = i;
+            break;
+        }
+    }
+    if (word <= 0)
+        return 0;
+    // Открывающие знаки вплотную перед словом — часть сообщения
+    // («[main] DEBUG», «(worker)», «"GET»), U-63.
+    static const QString kOpening = QStringLiteral("[({<\"'\u00AB");
+    int start = word;
+    while (start > 0 && kOpening.contains(pattern.at(start - 1)))
+        --start;
+    // Отрезается только нормализованная метка: впереди есть «#». Шаблон без
+    // метки («/api/# called», «-- separator --») — с начала.
+    for (int i = 0; i < start; ++i) {
+        if (pattern.at(i) == QLatin1Char('#'))
+            return start;
     }
     return 0;
 }
@@ -109,8 +127,15 @@ Result collect(const LogScanSnapshot& snapshot, const std::atomic_bool* cancel)
         result.cancelled = true;
         return result;
     }
-    const qint64 span = hasTime ? qMax<qint64>(0, result.tMaxMs - result.tMinMs) : 0;
-    const double binMs = span > 0 ? double(span) / kBins : 0.0;
+    // Корзины «круглые», как у таймлайна (F-19): подсказка столбика —
+    // интервал с круглыми границами.
+    if (hasTime && result.tMaxMs > result.tMinMs) {
+        result.grid = TimeBins::chooseGrid(result.tMinMs, result.tMaxMs, kBins,
+                                           TimeBins::localOffsetMs(result.tMinMs));
+        result.hasGrid = true;
+    }
+    const TimeBins::Grid grid = result.grid;
+    const bool binned = result.hasGrid;
 
     QHash<QString, Aggregate> patterns;
     patterns.reserve(4096);
@@ -160,11 +185,10 @@ Result collect(const LogScanSnapshot& snapshot, const std::atomic_bool* cancel)
             it->example = text.left(kInputCap + 1).toString();
         }
         it->lastMs = hasTimestampMs(it->lastMs) ? qMax(it->lastMs, ms) : ms;
-        if (binMs > 0) {
+        if (binned) {
             if (it->bins.isEmpty())
-                it->bins.fill(0, kBins);
-            const int bin = int(qBound(0.0, double(ms - result.tMinMs) / binMs, double(kBins - 1)));
-            ++it->bins[bin];
+                it->bins.fill(0, grid.count);
+            ++it->bins[grid.binOf(ms)];
         }
         return true;
     });

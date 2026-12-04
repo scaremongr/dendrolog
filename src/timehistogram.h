@@ -3,6 +3,7 @@
 
 #include "logscan.h"
 
+#include <QString>
 #include <QVector>
 #include <atomic>
 
@@ -96,6 +97,13 @@ struct Grid {
 // две: выровненной одной корзиной не накрыть диапазон через её границу). minMs == maxMs — одна корзина наименьшей длительности. Границы —
 // в пределах clampMs; сетка может выходить за них на корзину.
 Grid chooseGrid(qint64 minMs, qint64 maxMs, int maxBins, qint64 utcOffsetMs);
+
+// Интервал корзины b для плашки и подсказки: «09:08:00 – 09:08:30»
+// (точность — по длительности корзины: мс, с, мин; сутки и больше — дни
+// включительно); дата — только если шкала [scaleMinMs, scaleMaxMs) тянется
+// на несколько дней, у конца — если день другой. Одна подпись у таймлайна
+// (U-52) и мини-гистограмм дока Patterns (F-19).
+QString intervalText(const Grid& grid, int b, qint64 scaleMinMs, qint64 scaleMaxMs);
 } // namespace TimeBins
 
 struct TimeHistogram {

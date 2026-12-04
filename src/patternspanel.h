@@ -11,6 +11,7 @@
 
 class LogModel;
 class QComboBox;
+class QEvent;
 class QLabel;
 class QLineEdit;
 class QShowEvent;
@@ -18,6 +19,8 @@ class QTimer;
 class QToolButton;
 class QTreeView;
 class PatternsTableModel;
+class PatternsHeader;
+class SparklineDelegate;
 
 // ============================================================================
 // PatternsPanel — содержимое дока «Patterns» (F-15): шаблоны сообщений
@@ -29,8 +32,18 @@ class PatternsTableModel;
 //        1  ▁▁▁▁▁▁▇▁      Failed to reserve stock: item # is gone
 //
 //   • сортировка — частые первыми, редкие первыми (то, что случилось один
-//     раз, обычно и есть событие), по первой встрече; строка поиска по
-//     тексту шаблонов;
+//     раз, обычно и есть событие), по первой встрече, по алфавиту — и
+//     выпадающим списком, и щелчком по заголовку колонки (Count — частые ↔
+//     редкие, Over time — по первой встрече, Pattern — по алфавиту); список и
+//     индикатор сортировки в заголовке — одно состояние (F-19). Сортировка —
+//     на готовом итоге, без пересбора; строка поиска по тексту шаблонов;
+//   • «Over time» (F-19): корзины «круглые» и одни на все строки
+//     (MessageTemplates::Result::grid); под заголовком колонки — начало и
+//     конец сетки (время; дата — у сетки длиннее суток), ширина колонки —
+//     под самую широкую подпись шрифта, а не под данные: вид не скачет при
+//     пересборе. Наведение на столбик — подсказка «интервал корзины · N
+//     entries» (формат таймлайна, TimeBins::intervalText) и подсветка
+//     столбика;
 //   • двойной щелчок или Enter — к следующей строке шаблона в логе
 //     (goToNextRequested: окно ищет регексом шаблона, как F3);
 //   • контекстное меню — «только этот шаблон», «скрыть шаблон» (правило
@@ -46,7 +59,7 @@ class PatternsTableModel;
 class PatternsPanel : public QWidget {
     Q_OBJECT
 public:
-    enum class Sort { MostFrequent, Rarest, FirstSeen };
+    enum class Sort { MostFrequent, Rarest, FirstSeen, Alphabetical };
     enum class Action { GoToNext, ShowOnly, Hide, Highlight, CopyPattern, CopyExample };
     Q_ENUM(Action)
 
@@ -74,6 +87,18 @@ public:
     void setSearchText(const QString& text);
     /// Действие над шаблоном строки row (то же, что пункт меню).
     void requestAction(int row, Action action);
+    /// Подписи диапазона под заголовком «Over time»: {начало, конец}; пусто —
+    /// сетки нет (нет меток или у всех одна).
+    QStringList rangeLabels() const;
+    /// Подпись края сетки: время, дата — у сетки длиннее суток (F-19).
+    static QString rangeEdgeText(qint64 ms, const TimeBins::Grid& grid);
+    /// Прямоугольник корзины bin строки row в координатах вьюпорта таблицы
+    /// (пусто — нет такой строки, корзины или места).
+    QRect binRect(int row, int bin) const;
+    /// Подсказка в точке вьюпорта таблицы — то, что покажет наведение.
+    QString toolTipAt(const QPoint& viewportPos) const;
+    /// Столбик под курсором: {строка, корзина}; {-1, -1} — нет.
+    QPair<int, int> hoveredBar() const;
 
 signals:
     /// Правило Text Filters: регекс шаблона, с учётом регистра.
@@ -86,6 +111,8 @@ signals:
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void startCollection(bool manual = false);
@@ -94,6 +121,10 @@ private:
     void rebuildRows();
     void updateStatus();
     void showPlaceholder(const QString& text);
+    void updateSortIndicator();
+    void updateTimeColumnWidth();
+    void onHeaderClicked(int section);
+    void setHoveredBar(int row, int bin);
 
     struct Outcome {
         int generation = 0;
@@ -122,6 +153,8 @@ private:
     QLabel* m_status = nullptr;
     QLabel* m_placeholder = nullptr;
     QTreeView* m_view = nullptr;
+    PatternsHeader* m_header = nullptr;
+    SparklineDelegate* m_sparkline = nullptr;
     PatternsTableModel* m_table = nullptr;
 };
 
