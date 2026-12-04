@@ -1,10 +1,13 @@
 #ifndef MESSAGETEMPLATES_H
 #define MESSAGETEMPLATES_H
 
+#include "fieldsource.h"
+#include "filterruleset.h"
 #include "logentry.h"
 #include "logfile.h"
 #include "timehistogram.h"
 
+#include <QSet>
 #include <QString>
 #include <QStringView>
 #include <QVector>
@@ -86,6 +89,80 @@ struct Result {
 
 /// Шаблоны записей снапшота. cancel может быть nullptr.
 Result collect(const LogScanSnapshot& snapshot, const std::atomic_bool* cancel = nullptr);
+
+// ---- Что изменилось между двумя интервалами (F-24) ----------------------------
+//
+// compare — шаблоны записей двух интервалов времени: «было» и «стало». Один
+// проход по снапшоту; запись — её первая строка (свободный текст — каждая
+// строка, как у collect), считается один раз по своей метке; записи без
+// метки не участвуют. Интервалы полуоткрытые [from, to): запись ровно на
+// границе «было | стало» — в «стало».
+//
+// Снапшот — ВСЕ строки вкладки (фильтр времени скрыл бы «было»); прочие
+// фильтры вкладки передаются RecordFilter и решаются по первой строке
+// записи: уровни, скрытые файлы, правила Text Filters (правила по полю и «на
+// запись целиком» и так решаются по ней; построчное правило — тоже по ней,
+// у многострочной записи это расходится с видом, где продолжение может
+// пройти без первой строки).
+//
+// Вид изменения: New — «было» 0, Gone — «стало» 0; Up / Down — в
+// kChangeRatio раз и больше И на kMinChangeRecords записей и больше; иначе
+// Same. Порядок строк: New (по убыванию «стало»), Up (по убыванию
+// отношения), Down (по убыванию обратного отношения), Gone (по убыванию
+// «было»), Same (по убыванию «стало»); равные — по тексту шаблона.
+
+constexpr double kChangeRatio = 2.0;      ///< «в разы» — не меньше чем вдвое
+constexpr qint64 kMinChangeRecords = 5;   ///< …и не меньше чем на 5 записей
+
+enum class Change { New, Up, Down, Gone, Same };
+
+/// Вид изменения по числам записей «было» → «стало» (оба 0 — Same).
+Change classify(qint64 before, qint64 after);
+
+/// Интервал [fromMs, toMs).
+struct Interval {
+    qint64 fromMs = 0;
+    qint64 toMs = 0;
+    bool contains(qint64 ms) const { return ms >= fromMs && ms < toMs; }
+    qint64 lengthMs() const { return toMs - fromMs; }
+};
+
+/// Интервал той же длины прямо перед after.
+Interval previousInterval(const Interval& after);
+
+/// Прочие фильтры вкладки (кроме времени) — копией, для воркера.
+struct RecordFilter {
+    QSet<LogLevel> levels;            ///< пусто — все уровни
+    QSet<QString> hiddenFiles;        ///< LogFile::filePath скрытых файлов
+    FilterRuleSet rules;              ///< привязанные (bindFields)
+    FieldScanner scanner;             ///< поля для правил по полю
+};
+
+struct ChangeRow {
+    QString text;                     ///< шаблон
+    QString example;                  ///< самая ранняя запись «стало», у Gone — «было» (по ней regexFor)
+    LogLevel level = LogLevel::Unknown;   ///< уровень примера
+    qint64 before = 0;
+    qint64 after = 0;
+    Change change = Change::Same;
+    qint64 lastBeforeMs = kNoTimestampMs; ///< самая поздняя запись «было»
+};
+
+struct Comparison {
+    Interval before;
+    Interval after;
+    QVector<ChangeRow> rows;          ///< все шаблоны обоих интервалов, порядок — выше
+    qint64 beforeRecords = 0;
+    qint64 afterRecords = 0;
+    bool hasTimestamps = false;       ///< у прошедших фильтры записей есть метки
+    bool capped = false;              ///< словарь упёрся в kMaxPatterns
+    bool cancelled = false;
+    int count(Change change) const;
+};
+
+/// Сравнение шаблонов двух интервалов. filter и cancel могут быть nullptr.
+Comparison compare(const LogScanSnapshot& snapshot, const Interval& before, const Interval& after,
+                   const RecordFilter* filter = nullptr, const std::atomic_bool* cancel = nullptr);
 
 } // namespace MessageTemplates
 

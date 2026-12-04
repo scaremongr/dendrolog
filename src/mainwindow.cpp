@@ -2668,6 +2668,22 @@ void MainWindow::setupTimelineDock()
     // что и кнопка Reset в доке Time Filter.
     connect(m_timelinePanel, &TimelineHistogramWidget::resetRequested,
             this, &MainWindow::onResetTimeFilterClicked);
+    // «Compare with Previous Interval» (F-24): фильтр времени вкладки этим
+    // интервалом (как есть — даже на весь файл), док Patterns — в режиме
+    // сравнения.
+    connect(m_timelinePanel, &TimelineHistogramWidget::compareRequested, this,
+            [this](const QDateTime& from, const QDateTime& to) {
+                if (!from.isValid() || !to.isValid() || from > to || !m_activeLogView
+                    || !m_activeLogView->model() || !m_patternsPanel)
+                    return;
+                LogModel* model = m_activeLogView->model();
+                if (model->startTimeFilter() != from || model->endTimeFilter() != to)
+                    model->setTimeRangeFilter(from, to);
+                seedTimeFilterEditors();
+                m_patternsDockWidget->show();
+                m_patternsDockWidget->raise();
+                m_patternsPanel->setCompareMode(true);
+            });
     // Флажок закладки на шкале (U-55) — переход, как из панели Bookmarks.
     connect(m_timelinePanel, &TimelineHistogramWidget::bookmarkActivated, this, [this](int id) {
         if (!m_activeLogView || m_activeLogView->goToBookmarkId(id))
