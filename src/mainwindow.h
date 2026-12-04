@@ -181,7 +181,7 @@ private slots:
     void editBookmarkNote(int bookmarkId, bool created);
     // Пункт контекстного меню лога над выделенным текстом: найти его,
     // добавить правило фильтра или маркер и применить к активной вкладке.
-    void onViewTextAction(LogListView::TextAction action, const QString& text);
+    void onViewTextAction(LogListView::TextAction action, const QString& text, const QString& label = QString());
     // Панель Search: Search/Enter — запустить поиск по активной вкладке,
     // Clear — очистить выдачу (правила остаются).
     void onSearchRequested();
@@ -415,8 +415,9 @@ private:
     // regex — text это регулярное выражение (шаблон сообщения дока Patterns):
     // правило с учётом регистра. wholeEntry — правило на запись целиком
     // (F-25: шаблон решает по первой строке записи, стек-трейс — с ней).
+    // label — подпись правила (U-68: шаблон на виду у правил шаблонов).
     void addQuickFilter(const QString& text, bool exclude, const QString& fieldName = QString(),
-                        bool regex = false, bool wholeEntry = false);
+                        bool regex = false, bool wholeEntry = false, const QString& label = QString());
     // «Show in the log: Whole line / Selected fields» (F-17, шаг 8).
     QRadioButton* m_showWholeLineRadio = nullptr;
     QRadioButton* m_showSelectedFieldsRadio = nullptr;

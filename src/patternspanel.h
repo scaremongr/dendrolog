@@ -161,8 +161,9 @@ public:
     QPair<int, int> hoveredBar() const;
 
 signals:
-    /// Правило Text Filters: регекс шаблона, с учётом регистра.
-    void filterRequested(const QString& regex, bool exclude);
+    /// Правило Text Filters: регекс шаблона, с учётом регистра; label —
+    /// подпись правила, шаблон на виду (U-68, MessageTemplates::ruleLabel).
+    void filterRequested(const QString& regex, bool exclude, const QString& label);
     void highlightRequested(const QString& regex);
     void goToNextRequested(const QString& regex);
     void statusMessage(const QString& text);

@@ -1245,10 +1245,10 @@ void PatternsPanel::requestAction(int row, Action action)
         break;
     }
     case Action::ShowOnly:
-        emit filterRequested(regex, false);
+        emit filterRequested(regex, false, MessageTemplates::ruleLabel(text));
         break;
     case Action::Hide:
-        emit filterRequested(regex, true);
+        emit filterRequested(regex, true, MessageTemplates::ruleLabel(text));
         break;
     case Action::Highlight:
         emit highlightRequested(regex);

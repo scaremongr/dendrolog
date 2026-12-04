@@ -17,6 +17,7 @@
 #include "appsettings.h"
 #include "filteremptynotice.h"
 #include "filterchipstrip.h"
+#include "filterpanelwidget.h"
 #include "filtersummary.h"
 #include "logviewwidget.h"
 #include "LogListView.h"
@@ -25,6 +26,11 @@
 #include "viewidle.h"
 
 #include <QApplication>
+#include <QComboBox>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QToolButton>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QTemporaryDir>
@@ -447,6 +453,126 @@ static void checkFlash()
     CHECK(testdocs::waitFor([&] { return !PanelFlash::isFlashing(&panel); }, 5000), "flash: off again");
 }
 
+// Правило с подписью (U-68): ядро, карточка Text Filters, чип Text.
+static void checkRuleLabel()
+{
+    const QString regex = QStringLiteral(R"(^\[main\]\ ERROR\ Failed\ to\ reserve\ stock\ for\ order\ \w*\d\w*$)");
+    const QString label = QStringLiteral("[main] ERROR Failed to reserve stock for order #");
+    // Ядро: подпись держится, пока текст и вид те же.
+    FilterRule rule;
+    rule.text = regex;
+    rule.isRegex = true;
+    rule.caseSensitive = true;
+    rule.wholeEntry = true;
+    rule.setLabel(label);
+    CHECK(rule.label() == label && rule.hasLabel(), "label: set on the rule");
+    FilterRule edited = rule;
+    edited.text += QStringLiteral("x");
+    CHECK(edited.label().isEmpty() && !edited.hasLabel(), "label: another text has no label");
+    FilterRule literal = rule;
+    literal.isRegex = false;
+    CHECK(literal.label().isEmpty(), "label: the regex turned off drops the label");
+    FilterRule toggled = rule;
+    toggled.action = FilterRule::Action::Exclude;
+    toggled.enabled = false;
+    toggled.wholeEntry = false;
+    toggled.caseSensitive = false;
+    CHECK(toggled.label() == label, "label: Include / Exclude, enabled, whole entry keep it");
+    const QJsonObject json = rule.toJson();
+    CHECK(json.value(QStringLiteral("label")).toString() == label && FilterRule::fromJson(json).label() == label,
+          "label: JSON round trip");
+    FilterRule plain;
+    plain.text = QStringLiteral("Timeout");
+    CHECK(!plain.toJson().contains(QStringLiteral("label")) && FilterRule::fromJson(plain.toJson()).label().isEmpty(),
+          "label: no key without a label");
+    FilterRuleSet a, b;
+    a.rules = {rule};
+    FilterRule unlabelled = rule;
+    unlabelled.setLabel(QString());
+    b.rules = {unlabelled};
+    CHECK(!(a == b), "label: a rule set with a label differs from one without");
+
+    // Карточка: подпись вместо поля, регекс — в подсказке.
+    FilterPanelWidget panel(FilterPanelWidget::Mode::Filter);
+    panel.resize(320, 400);
+    panel.addQuickRule(regex, /*exclude=*/true, QString(), /*regex=*/true, /*wholeEntry=*/true, label);
+    // Карточка — последняя созданная: стартовая пустая удаляется отложенно.
+    const auto lastCard = [](const FilterPanelWidget& p) {
+        const QList<FilterRuleCard*> cards = p.findChildren<FilterRuleCard*>();
+        return cards.isEmpty() ? nullptr : cards.last();
+    };
+    CHECK(panel.ruleSet().rules.size() == 1, QStringLiteral("label: one rule (%1)").arg(panel.ruleSet().rules.size()));
+    FilterRuleCard* card = lastCard(panel);
+    if (!card)
+        return;
+    auto* row = card->findChild<QWidget*>(QStringLiteral("filterRuleLabelRow"));
+    auto* text = card->findChild<QLabel*>(QStringLiteral("filterRuleLabel"));
+    auto* edit = card->findChild<QLineEdit*>(QStringLiteral("filterRuleText"));
+    auto* editAsRegex = card->findChild<QToolButton*>(QStringLiteral("filterRuleEditAsRegex"));
+    CHECK(row && text && edit && editAsRegex, "label: card controls");
+    if (!row || !text || !edit || !editAsRegex)
+        return;
+    panel.show();
+    QApplication::setActiveWindow(&panel);
+    CHECK(row->isVisible() && !edit->isVisible() && text->text() == QStringLiteral("Pattern: ") + label
+              && text->toolTip().contains(label) && text->toolTip().contains(regex),
+          QStringLiteral("label: the card shows «%1», the regex in the tooltip").arg(text->text()));
+    CHECK(panel.ruleSet().rules.value(0).label() == label && panel.ruleSet().rules.value(0).text == regex,
+          "label: the panel's rule keeps the label and the regex");
+    // Профиль: сохранить и загрузить — подпись цела.
+    FilterPanelWidget other(FilterPanelWidget::Mode::Filter);
+    other.profilesFromJson(panel.profilesToJson());
+    CHECK(other.ruleSet().rules.value(0).label() == label && lastCard(other) && lastCard(other)->label() == label,
+          "label: a saved and loaded profile keeps it");
+    // Переключатели подпись не снимают.
+    for (QComboBox* combo : card->findChildren<QComboBox*>())
+        if (combo->findText(QStringLiteral("Contains")) >= 0)
+            combo->setCurrentIndex(combo->findText(QStringLiteral("Contains")));
+    CHECK(card->label() == label && panel.ruleSet().rules.value(0).action == FilterRule::Action::Include
+              && panel.ruleSet().rules.value(0).label() == label,
+          "label: Contains / Not contains keeps it");
+    // Edit as Regex: поле с регексом, фокус, подписи нет.
+    QTest::mouseClick(editAsRegex, Qt::LeftButton);
+    CHECK(!row->isVisible() && edit->isVisible() && edit->text() == regex && edit->hasFocus()
+              && card->label().isEmpty() && panel.ruleSet().rules.value(0).label().isEmpty()
+              && panel.ruleSet().rules.value(0).text == regex,
+          "label: Edit as Regex — the field with the regex, in focus, no label");
+    // Правка текста (и программная) подпись снимает.
+    FilterPanelWidget third(FilterPanelWidget::Mode::Filter);
+    third.addQuickRule(regex, false, QString(), true, true, label);
+    FilterRuleCard* card3 = lastCard(third);
+    auto* edit3 = card3 ? card3->findChild<QLineEdit*>(QStringLiteral("filterRuleText")) : nullptr;
+    if (edit3)
+        edit3->setText(regex + QStringLiteral("|Timeout"));
+    CHECK(card3 && edit3 && card3->label().isEmpty() && third.ruleSet().rules.value(0).label().isEmpty()
+              && !edit3->isHidden(),
+          "label: an edit of the text drops it");
+    FilterRuleSet changed;
+    FilterRule changedRule = rule;
+    changedRule.text = QStringLiteral("Timeout");
+    changed.rules = {changedRule};
+    third.setRuleSet(changed);
+    CHECK(lastCard(third) && lastCard(third)->label().isEmpty() && third.ruleSet().rules.value(0).label().isEmpty(),
+          "label: a rule whose text changed in code comes without it");
+
+    // Чип Text: подписью, а не регексом.
+    FilterSummary::Paused paused;
+    paused.rules.rules = {rule};
+    FilterSummary s = FilterSummary::of(nullptr, &paused);
+    const FilterSummary::Chip& chip = s.chip(FilterSummary::Kind::Text);
+    CHECK(chip.active && chip.value.startsWith(QStringLiteral("Pattern: [main] ERROR"))
+              && chip.toolTip.contains(QStringLiteral("Pattern: ") + label) && !chip.toolTip.contains(regex)
+              && !chip.value.contains(QLatin1Char('\\')),
+          QStringLiteral("label: Text chip «%1», tooltip «%2»").arg(chip.value, chip.toolTip));
+    paused.rules.rules = {rule, plain};
+    s = FilterSummary::of(nullptr, &paused);
+    CHECK(s.chip(FilterSummary::Kind::Text).value == QStringLiteral("2")
+              && s.chip(FilterSummary::Kind::Text).toolTip.contains(QStringLiteral("Pattern: ") + label)
+              && s.chip(FilterSummary::Kind::Text).toolTip.contains(QStringLiteral("“Timeout”")),
+          QStringLiteral("label: two rules — the number, each in the tooltip «%1»")
+              .arg(s.chip(FilterSummary::Kind::Text).toolTip));
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -459,6 +585,7 @@ int main(int argc, char** argv)
     checkStrip();
     checkToolbar();
     checkFlash();
+    checkRuleLabel();
     checkTab(dir, false);
     checkTab(dir, true);
     checkSeries(dir);

@@ -684,7 +684,15 @@ static void checkOpenPanels(const QDir& dir)
             FilterRule broken = shown;
             broken.text = QStringLiteral("(unclosed");
             broken.isRegex = true;
-            set.rules = {shown, hollow, broken};
+            // Правило шаблона (U-68): подпись «Pattern: …» и «Edit as Regex».
+            FilterRule pattern = shown;
+            pattern.text = QStringLiteral("^\\[main\\]\\ ERROR\\ Failed\\ to\\ reserve\\ stock\\ \\w*\\d\\w*$");
+            pattern.isRegex = true;
+            pattern.caseSensitive = true;
+            pattern.wholeEntry = true;
+            pattern.action = FilterRule::Action::Exclude;
+            pattern.setLabel(QStringLiteral("[main] ERROR Failed to reserve stock #"));
+            set.rules = {shown, hollow, broken, pattern};
             panel->setRuleSet(set);
             return panel;
         };

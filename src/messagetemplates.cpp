@@ -72,6 +72,12 @@ QString normalize(QStringView line)
     return out;
 }
 
+QString ruleLabel(const QString& pattern)
+{
+    const QString shown = pattern.mid(displayStart(pattern)).trimmed();
+    return shown.size() > kLabelCap ? shown.left(kLabelCap - 1) + QChar(0x2026) : shown;
+}
+
 int displayStart(const QString& pattern)
 {
     // Первое слово — первые две буквы подряд.

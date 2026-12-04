@@ -58,6 +58,10 @@ QString normalize(QStringView line);
 /// (в том числе в скобках). Впереди нет «#» — шаблон показывается с начала.
 /// Только отображение: док Patterns, топ сообщений Statistics, «Lines Like This».
 int displayStart(const QString& pattern);
+constexpr int kLabelCap = 200;       ///< подпись правила шаблона — не длиннее
+/// Подпись правила фильтра шаблона (U-68, FilterRule::label): шаблон на виду
+/// (с displayStart), не длиннее kLabelCap знаков («…» в конце).
+QString ruleLabel(const QString& pattern);
 /// Регекс, находящий ровно строки с шаблоном normalize(line).
 QString regexFor(QStringView line);
 

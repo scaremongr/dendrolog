@@ -115,6 +115,18 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Changed
 
+- **A rule made from a pattern reads as the pattern** (U-68). **Hide / Show
+  Only This Pattern** and **Lines Like This ▸** used to leave a Text Filters
+  card with the tail of a regular expression
+  (`\ ERROR\ Failed\ to\ reserve\ stock\ …\w*\d\w*$`). The card now reads
+  **Pattern: [main] ERROR Failed to reserve stock for order #**, the
+  expression is in its tooltip, and **Edit as Regex** turns it back into an
+  ordinary text field. Editing the text of the rule drops the pattern line, so
+  it never names something the rule does not search for. The Text chip of the
+  Filters toolbar and the "all lines are hidden" notice name a single such
+  rule the same way; the chip tooltip lists the rules. Saved profiles, file
+  memory and sessions keep the pattern line; older ones are read as before.
+
 - **The Patterns panel reads in a narrow dock** (U-67). The pattern column
   takes all the room left and is cut with "…" (the whole pattern is in its
   tooltip); the table no longer scrolls sideways. When the pattern would get
