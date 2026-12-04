@@ -242,11 +242,22 @@ Change classify(qint64 before, qint64 after)
     return Change::Same;
 }
 
+Interval intervalOfTimeFilter(qint64 fromMs, qint64 toInclusiveMs)
+{
+    Interval after;
+    after.fromMs = fromMs;
+    after.toMs = toInclusiveMs + 1;
+    // Смещения зон — целые секунды: «…:59.999» местного времени = остаток 999 от эпохи.
+    const qint64 msec = ((toInclusiveMs % 1000) + 1000) % 1000;
+    after.shownToMs = msec == 999 ? toInclusiveMs + 1 : toInclusiveMs;
+    return after;
+}
+
 Interval previousInterval(const Interval& after)
 {
     Interval before;
     before.toMs = after.fromMs;
-    before.fromMs = after.fromMs - after.lengthMs();
+    before.fromMs = after.fromMs - (after.shownEndMs() - after.fromMs);
     return before;
 }
 
