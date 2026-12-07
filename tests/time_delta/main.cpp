@@ -866,6 +866,168 @@ static void checkThreshold(const QDir& dir)
     settings.setIndexedThresholdMB(512);
 }
 
+static qint64 bruteForceFindTimeGap(const LogModel& model, qint64 startRow, qint64 thresholdMs,
+                                    bool forward, bool wrapAround)
+{
+    const int n = model.rowCount();
+    if (n <= 1 || thresholdMs < 0)
+        return -1;
+    QSet<int> gapRows;
+    for (const TimeDelta::TimeGap& g : TimeDelta::rowGaps(model, 0, n - 1)) {
+        if (g.ms > thresholdMs)
+            gapRows.insert(g.row);
+    }
+    return scanRowsFrom(n, startRow, forward, wrapAround, [&](qint64 row) {
+        return gapRows.contains(int(row)) ? RowScanStep::Found : RowScanStep::Continue;
+    });
+}
+
+static void checkTimeGapJump(const QDir& dir, bool indexed)
+{
+    const QString label = indexed ? QStringLiteral("gap jump, indexed") : QStringLiteral("gap jump, resident");
+    AppSettings& settings = AppSettings::instance();
+    settings.setIndexedThresholdMB(indexed ? 0 : 512);
+    settings.setTimeGaps(true);
+    settings.setTimeGapSeconds(0);
+    const QString path = testdocs::writeFile(dir, QStringLiteral("gapjump-%1.log").arg(indexed), gapFile());
+    LogViewWidget tab;
+    tab.setParserPattern(testdocs::buildSchema());
+    tab.resize(900, 700);
+    tab.show();
+    tab.addLogFile(path);
+    CHECK(settled(tab), label + ": loads");
+    LogModel& model = *tab.model();
+    LogListView& view = *tab.view();
+    CHECK(model.isIndexedBackend() == indexed, label + ": backend");
+
+    // 1. Точное согласие TimeDelta::findTimeGap со сканом перебора (оба направления,
+    // с заворачиванием и без, из каждой строки и за границами [0, rowCount)).
+    const LogScanSnapshot snap = model.scanSnapshot(/*filteredOnly=*/true);
+    for (const qint64 thresholdMs : { qint64(60000), qint64(600000) }) {
+        for (int start = -1; start <= model.rowCount(); ++start) {
+            for (const bool forward : { true, false }) {
+                for (const bool wrap : { true, false }) {
+                    const qint64 got = TimeDelta::findTimeGap(snap, start, thresholdMs, forward, wrap);
+                    const qint64 want = bruteForceFindTimeGap(model, start, thresholdMs, forward, wrap);
+                    CHECK(got == want, QStringLiteral("%1: findTimeGap(t=%2, s=%3, fwd=%4, wrap=%5) = %6 (want %7)")
+                                           .arg(label).arg(thresholdMs).arg(start)
+                                           .arg(forward).arg(wrap).arg(got).arg(want));
+                }
+            }
+        }
+    }
+
+    // 2. Переходы вперед/назад, заворачивание, OnlyCurrent и NotFound в обоих режимах (sync и async).
+    QVector<LogViewWidget::LevelJumpOutcome> outcomes;
+    QObject::connect(&tab, &LogViewWidget::timeGapJumpFinished,
+                     [&](bool, qint64, LogViewWidget::LevelJumpOutcome outcome) {
+        outcomes.append(outcome);
+    });
+
+    for (const int syncRows : { 1000000, 0 }) {
+        const QString mode = syncRows == 0 ? label + QStringLiteral(", async") : label + QStringLiteral(", sync");
+        tab.setTimeGapJumpSyncRows(syncRows);
+        outcomes.clear();
+        model.navHistory().clear();
+        view.goToRow(0, NavKind::Other);
+        CHECK(testdocs::settleViews(model), mode + ": start at row 0");
+
+        const int rG3 = gapRow(model, QStringLiteral("g3"));
+        const int rSecond = indexed ? gapRow(model, QStringLiteral("g6")) : gapRow(model, QStringLiteral("g9"));
+        const int rThird = indexed ? gapRow(model, QStringLiteral("g10")) : gapRow(model, QStringLiteral("g6"));
+
+        tab.goToTimeGap(true);
+        CHECK(testdocs::waitFor([&]() { return outcomes.size() == 1 && !tab.isTimeGapJumpRunning(); }, 5000),
+              mode + ": first next settles");
+        CHECK(outcomes.last() == LogViewWidget::LevelJumpOutcome::Moved && view.userSelectedRow() == rG3,
+              mode + ": jumps to first gap g3");
+
+        // Высота и место черты над g3 видны в окне.
+        CHECK(testdocs::settleViews(model), mode + ": viewport settled");
+        const QRect lblRect = view.timeGapLabelRect(rG3, 418000);
+        CHECK(lblRect.top() >= 0 && view.visualRect(model.index(rG3, 0)).top() >= lblRect.height() / 2,
+              mode + ": gap line and label visible above target row");
+
+        tab.goToTimeGap(true);
+        CHECK(testdocs::waitFor([&]() { return outcomes.size() == 2 && !tab.isTimeGapJumpRunning(); }, 5000),
+              mode + ": second next settles");
+        CHECK(outcomes.last() == LogViewWidget::LevelJumpOutcome::Moved && view.userSelectedRow() == rSecond,
+              mode + ": jumps to second gap");
+
+        tab.goToTimeGap(true);
+        CHECK(testdocs::waitFor([&]() { return outcomes.size() == 3 && !tab.isTimeGapJumpRunning(); }, 5000),
+              mode + ": third next settles");
+        CHECK(outcomes.last() == LogViewWidget::LevelJumpOutcome::Moved && view.userSelectedRow() == rThird,
+              mode + ": jumps to third gap");
+
+        // Четвёртый шаг заворачивает через край к первому разрыву g3.
+        tab.goToTimeGap(true);
+        CHECK(testdocs::waitFor([&]() { return outcomes.size() == 4 && !tab.isTimeGapJumpRunning(); }, 5000),
+              mode + ": wrapped next settles");
+        CHECK(outcomes.last() == LogViewWidget::LevelJumpOutcome::Wrapped && view.userSelectedRow() == rG3,
+              mode + ": wraps around forward to g3");
+
+        // Назад с g3 заворачивает к последнему разрыву.
+        tab.goToTimeGap(false);
+        CHECK(testdocs::waitFor([&]() { return outcomes.size() == 5 && !tab.isTimeGapJumpRunning(); }, 5000),
+              mode + ": wrapped prev settles");
+        CHECK(outcomes.last() == LogViewWidget::LevelJumpOutcome::Wrapped && view.userSelectedRow() == rThird,
+              mode + ": wraps around backward to last gap");
+
+        // История переходов: NavKind::TimeGap записан, и Alt+← (navigateBack) возвращает.
+        CHECK(!model.navHistory().entries().isEmpty()
+                  && model.navHistory().entries().last().kind == NavKind::TimeGap,
+              mode + ": NavKind::TimeGap recorded");
+        CHECK(tab.navigateHistory(false), mode + ": navigateBack works after time gap jumps");
+
+        // Порог 1 час / 1ч15м: остаётся единственный разрыв g6 (в резидентном g6=4022с, в индексном g6=7200с, g10=4025с).
+        settings.setTimeGapSeconds(3600);
+        tab.goToTimeGap(true);
+        CHECK(testdocs::waitFor([&]() { return outcomes.size() == 6 && !tab.isTimeGapJumpRunning(); }, 5000)
+                  && view.userSelectedRow() == gapRow(model, QStringLiteral("g6")),
+              mode + ": 1h threshold stops at g6");
+        settings.setTimeGapSeconds(indexed ? 4500 : 3900);
+        tab.goToTimeGap(true);
+        CHECK(testdocs::waitFor([&]() { return outcomes.size() == 7 && !tab.isTimeGapJumpRunning(); }, 5000)
+                  && outcomes.last() == LogViewWidget::LevelJumpOutcome::OnlyCurrent
+                  && view.userSelectedRow() == gapRow(model, QStringLiteral("g6")),
+              mode + ": OnlyCurrent when standing on the sole gap above threshold");
+
+        settings.setTimeGapSeconds(86400);
+        tab.goToTimeGap(true);
+        CHECK(testdocs::waitFor([&]() { return outcomes.size() == 8 && !tab.isTimeGapJumpRunning(); }, 5000)
+                  && outcomes.last() == LogViewWidget::LevelJumpOutcome::NotFound,
+              mode + ": NotFound when no gaps exceed threshold");
+        settings.setTimeGapSeconds(0);
+    }
+
+    // 3. Высокая перенесённая строка за разрывом в резидентном виде: черта над ней видна!
+    if (!indexed) {
+        const QByteArray longBody(3000, 'x');
+        const QByteArray tallLog =
+            line("2026-03-05 10:00:00.000", "INFO", "before tall pause")
+            + line("2026-03-05 10:10:00.000", "INFO", longBody);
+        const QString tallPath = testdocs::writeFile(dir, QStringLiteral("tall-gap.log"), tallLog);
+        LogViewWidget tallTab;
+        tallTab.setParserPattern(testdocs::buildSchema());
+        tallTab.resize(400, 140);
+        tallTab.show();
+        tallTab.view()->setWordWrap(true);
+        tallTab.addLogFile(tallPath);
+        CHECK(settled(tallTab), label + ": tall log loads");
+        tallTab.view()->goToRow(0, NavKind::Other);
+        CHECK(testdocs::settleViews(*tallTab.model()), label + ": tall at 0");
+        tallTab.goToTimeGap(true);
+        CHECK(testdocs::settleViews(*tallTab.model()) && tallTab.view()->userSelectedRow() == 1,
+              label + ": tall row selected");
+        const int y1 = tallTab.view()->visualRect(tallTab.model()->index(1, 0)).top();
+        const int labelHalf = QFontMetrics(tallTab.view()->font()).height() / 2;
+        CHECK(y1 >= labelHalf / 2 && y1 < tallTab.view()->viewport()->height(),
+              QStringLiteral("%1: tall row top %2 keeps gap divider visible above").arg(label).arg(y1));
+    }
+    settings.setIndexedThresholdMB(512);
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -882,6 +1044,8 @@ int main(int argc, char** argv)
           "time gaps are on by default, the threshold is auto");
     checkGaps(dir, false);
     checkGaps(dir, true);
+    checkTimeGapJump(dir, false);
+    checkTimeGapJump(dir, true);
     checkTab(dir, false);
     checkTab(dir, true);
     checkColumn(dir, false);

@@ -307,6 +307,8 @@ public:
     // Разрывы строк экрана больше порога (то, что рисуется); *threshold —
     // порог. Шов теста; отрисовка зовёт его же.
     QVector<TimeDelta::TimeGap> timeGapsOnScreen(qint64* threshold = nullptr) const;
+    // Действующий порог разрыва во времени (авто по строкам экрана либо ручной).
+    qint64 currentTimeGapThresholdMs() const;
     // Плашка подписи разрыва над строкой row (координаты вьюпорта).
     QRect timeGapLabelRect(int row, qint64 ms) const;
 

@@ -79,6 +79,7 @@ enum class NavKind : quint8 {
     Bookmark,     // F2 / Shift+F2, панель Bookmarks
     NewLines,     // «↓ N новых строк»
     FullLog,      // возврат из полного лога к строке, с которой ушли (R-3)
+    TimeGap,      // Next / Previous Time Gap (U-72)
 };
 
 // Запись истории — место в логе (LocatedPlace: ключ, идентификатор, путь,

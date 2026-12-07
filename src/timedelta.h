@@ -5,9 +5,11 @@
 #include <QString>
 #include <QVector>
 
+#include <atomic>
 #include <functional>
 
 class LogModel;
+class LogScanSnapshot;
 
 // ============================================================================
 // Дельта времени (F-8, docs/design/F-8.md) без виджетов: колонка Δ в
@@ -142,6 +144,14 @@ QVector<TimeGap> rowGaps(const LogModel& model, int first, int last,
 QVector<TimeGap> timeGaps(const LogModel& model, int first, int last, int settingSeconds,
                           qint64* threshold = nullptr,
                           const std::function<int(int)>& previous = {});
+
+// Поиск ближайшей от startRow первой показанной строки записи, перед которой
+// разрыв больше thresholdMs (вперёд — [startRow+1, n) + [0, startRow+1),
+// назад — [startRow-1, 0] + [n-1, startRow]). Читает только метаданные.
+qint64 findTimeGap(const LogScanSnapshot& snapshot, qint64 startRow, qint64 thresholdMs,
+                   bool forward, bool wrapAround = true,
+                   const std::atomic_bool* cancel = nullptr,
+                   std::atomic<int>* progress = nullptr);
 
 } // namespace TimeDelta
 

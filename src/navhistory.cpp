@@ -118,6 +118,7 @@ bool NavHistory::isStepKind(NavKind kind)
     case NavKind::Bookmark:
     case NavKind::Search:
     case NavKind::NewLines:
+    case NavKind::TimeGap:
         return true;
     case NavKind::History:
     case NavKind::Other:

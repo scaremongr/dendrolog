@@ -17,6 +17,13 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Navigate to time gaps** (U-72). Added **Go → Next Time Gap** and
+  **Go → Previous Time Gap** (registered in `ShortcutManager`) to jump from the
+  selected line to the next or previous entry preceded by a time gap above the
+  current auto or manual threshold (wrapping around, using the `NavKind::TimeGap`
+  navigation history, keeping the gap divider visible above the row, and scanning
+  large tabs asynchronously in the background pool with progress and cancellation).
+
 - **Copy dock tables & rows as TSV** (U-71). Added **Copy Row** / **Copy Selected Rows**
   (and `Ctrl+C` for multi-row selection) plus **Copy Table** (TSV with column
   headers and ungrouped numbers across filtered and sorted rows) to the *Patterns*

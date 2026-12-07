@@ -1,5 +1,6 @@
 #include "quicksearch.h"
 #include "logmodel.h"
+#include "timedelta.h"
 
 #include <QFutureWatcher>
 #include <QTimer>
@@ -54,6 +55,18 @@ void QuickSearch::startFile(LogModel* model, const LogFile* file, bool forward,
                                                  std::atomic<int>* progress) {
                return snapshot.findRowOfFile(file, startRow, forward, wrapAround,
                                              cancel, progress);
+           });
+}
+
+void QuickSearch::startTimeGap(LogModel* model, qint64 thresholdMs, bool forward,
+                               int startRow, bool wrapAround)
+{
+    launch(model, startRow,
+           [thresholdMs, forward, startRow, wrapAround](const LogScanSnapshot& snapshot,
+                                                        const std::atomic_bool* cancel,
+                                                        std::atomic<int>* progress) {
+               return TimeDelta::findTimeGap(snapshot, startRow, thresholdMs, forward,
+                                             wrapAround, cancel, progress);
            });
 }
 

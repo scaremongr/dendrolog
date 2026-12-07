@@ -3085,7 +3085,8 @@ void scenarioMenuStructure(MainWindow& win)
     };
     for (const char* id : {"goTo", "navigateBack", "navigateForward", "nextError", "prevError",
                            "nextWarning", "prevWarning", "toggleBookmark", "nextBookmark",
-                           "prevBookmark", "timeZero", "goToNewLines"})
+                           "prevBookmark", "timeZero", "nextTimeGap", "prevTimeGap",
+                           "goToNewLines"})
         expectIn(QString::fromLatin1(id), QStringLiteral("Go"));
     expectIn(QStringLiteral("fullLog"), QStringLiteral("Filters"));
     expectIn(QStringLiteral("settings"), QStringLiteral("Tools"));
@@ -3118,6 +3119,7 @@ void checkTabCommands(MainWindow& win, const QString& stage)
                            "searchNext", "searchPrev", "findAll", "goTo", "goToNewLines",
                            "nextError", "prevError", "nextWarning", "prevWarning",
                            "toggleBookmark", "nextBookmark", "prevBookmark", "timeZero",
+                           "nextTimeGap", "prevTimeGap",
                            "fullLog", "levelFatal", "levelError", "levelWarn", "levelInfo",
                            "levelDebug", "levelTrace", "levelAll", "resetFilters"})
         expect(command(win, QString::fromLatin1(id)), QString::fromLatin1(id), haveTab);
@@ -3267,6 +3269,7 @@ void checkHelpShortcutTable()
         {QStringLiteral("Extend selection by token"), {}},
         {QStringLiteral("Extend selection by lines"), {}},
         {QStringLiteral("Show / hide time gaps between lines"), {QStringLiteral("timeGaps")}},
+        {QStringLiteral("Next / previous time gap"), {QStringLiteral("nextTimeGap"), QStringLiteral("prevTimeGap")}},
     };
 
     const QStringList en = helpTableRows(QStringLiteral(":/help/help_en.md"), QStringLiteral("## Keyboard shortcuts"));
@@ -7168,6 +7171,74 @@ void scenarioQuickTimeIntervals(MainWindow& win, const QDir& dir, bool indexed)
     QApplication::processEvents();
 }
 
+void scenarioTimeGapJump(MainWindow& win, const QDir& dir, bool indexed)
+{
+    section(QStringLiteral("U-72: next / previous time gap"));
+    QWidget* prevCurrent = tabs(win)->currentWidget();
+    const int tabsBefore = tabs(win)->count();
+
+    QByteArray logBytes;
+    logBytes += "2026-03-05 09:00:00.000 [main] INFO - start 0\n";
+    logBytes += "2026-03-05 09:00:01.000 [main] INFO - start 1\n";
+    logBytes += "2026-03-05 09:00:02.000 [main] INFO - start 2\n";
+    logBytes += "2026-03-05 09:05:02.000 [main] WARN - first gap\n";
+    logBytes += "2026-03-05 09:05:03.000 [main] INFO - after first gap\n";
+    logBytes += "2026-03-05 09:17:03.000 [main] ERROR - second gap\n";
+    logBytes += "2026-03-05 09:17:04.000 [main] INFO - end line\n";
+    const QString gapPath = testdocs::writeFile(
+        dir, QStringLiteral("smoke-gap-%1.log").arg(indexed), logBytes);
+
+    AppSettings::instance().setTimeGaps(true);
+    AppSettings::instance().setTimeGapSeconds(0);
+    win.openCommandLine(OpenRouting::parseCommandLine({gapPath}));
+    const int tabIdx = tabIndexForFile(win, gapPath);
+    check(tabIdx >= 0 && waitAllLoaded(win), QStringLiteral("U-72: temp log opens"));
+    if (tabIdx >= 0) {
+        tabs(win)->setCurrentIndex(tabIdx);
+        LogViewWidget* tab = currentTab(win);
+        LogListView* view = tab ? tab->view() : nullptr;
+        LogModel* model = tab ? tab->model() : nullptr;
+        QAction* nextAct = command(win, QStringLiteral("nextTimeGap"));
+        QAction* prevAct = command(win, QStringLiteral("prevTimeGap"));
+        check(tab && view && model && nextAct && prevAct && nextAct->isEnabled() && prevAct->isEnabled(),
+              QStringLiteral("U-72: nextTimeGap and prevTimeGap enabled with tab open"));
+        if (view && model && nextAct && prevAct) {
+            view->goToRow(0, NavKind::Other);
+            check(testdocs::settle(*model), QStringLiteral("U-72: settled at row 0"));
+            nextAct->trigger();
+            check(waitFor([&]() { return view->userSelectedRow() == 3; }, 3000),
+                  QStringLiteral("U-72: Next Time Gap lands on first gap row 3 (got %1)").arg(view->userSelectedRow()));
+            nextAct->trigger();
+            check(waitFor([&]() { return view->userSelectedRow() == 5; }, 3000),
+                  QStringLiteral("U-72: Next Time Gap lands on second gap row 5 (got %1)").arg(view->userSelectedRow()));
+            nextAct->trigger();
+            check(waitFor([&]() { return view->userSelectedRow() == 3; }, 3000)
+                      && statusText(win).contains(QStringLiteral("continued from the other end")),
+                  QStringLiteral("U-72: wraps forward with status message (%1)").arg(statusText(win)));
+            prevAct->trigger();
+            check(waitFor([&]() { return view->userSelectedRow() == 5; }, 3000)
+                      && statusText(win).contains(QStringLiteral("continued from the other end")),
+                  QStringLiteral("U-72: wraps backward with status message (%1)").arg(statusText(win)));
+            pressCommand(win, QStringLiteral("navigateBack"));
+            check(waitFor([&]() { return view->userSelectedRow() == 0; }, 3000),
+                  QStringLiteral("U-72: Alt+Left navigates back to origin row 0 (got %1)").arg(view->userSelectedRow()));
+
+            AppSettings::instance().setTimeGapSeconds(86400);
+            nextAct->trigger();
+            check(waitFor([&]() { return statusText(win).contains(QStringLiteral("No time gaps larger than")); }, 3000),
+                  QStringLiteral("U-72: reports when no gaps exceed threshold (%1)").arg(statusText(win)));
+            AppSettings::instance().setTimeGapSeconds(0);
+        }
+        tabs(win)->setCurrentIndex(tabIdx);
+        command(win, QStringLiteral("closeTab"))->trigger();
+    }
+    check(waitFor([&]() { return tabs(win)->count() == tabsBefore; }, 5000),
+          QStringLiteral("U-72: temp tab closes"));
+    if (prevCurrent && tabs(win)->indexOf(prevCurrent) >= 0)
+        tabs(win)->setCurrentWidget(prevCurrent);
+    QApplication::processEvents();
+}
+
 void scenarioClipboardTab(MainWindow& win)
 {
     section(QStringLiteral("F-23: new tab from clipboard"));
@@ -7332,6 +7403,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         scenarioLineFormat(win, fx);
         scenarioFileSchemas(win, fx);
         scenarioQuickTimeIntervals(win, dir, indexed);
+        scenarioTimeGapJump(win, dir, indexed);
         scenarioClipboardTab(win);
         section(QStringLiteral("shortcuts: every one fires"));
         checkEveryShortcutFires(win, QStringLiteral("toolbars shown"));

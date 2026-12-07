@@ -2241,6 +2241,18 @@ void LogListView::goToRow(int row, NavKind kind)
         setFollowTail(false);
     selectAsUserChoice(row);
     scrollTo(index, QAbstractItemView::PositionAtCenter);
+    if (kind == NavKind::TimeGap && row > 0) {
+        // Черта разрыва и верхняя половина плашки «+N» лежат по границе НАД строкой
+        // row (paintTimeGaps): при высокой многострочной строке PositionAtCenter может
+        // поставить верх строки за край вьюпорта — сдвинем ровно настолько, чтобы черта
+        // с подписью целиком вошли в экран.
+        const int labelHalf = QFontMetrics(timeGapFont()).height() / 2 + 2;
+        const qint64 topY = rowYOffset(row);
+        if (topY > 0 && topY - scrollContentY() < labelHalf) {
+            const int margin = qMax(labelHalf, singleRowHeight());
+            verticalScrollBar()->setValue(contentYToScrollValue(qMax<qint64>(0, topY - margin)));
+        }
+    }
     // Строку из последних полэкрана отцентрировать нельзя — вид встаёт у
     // самого низа, и «прилипание» к хвосту увело бы его на первой же
     // дозаписи. Переход к самой последней строке — это переход к хвосту.
@@ -3195,6 +3207,15 @@ QVector<TimeDelta::TimeGap> LogListView::timeGapsOnScreen(qint64* threshold) con
     const int last = qMin(rows - 1, rowAtY(scrollY + viewport()->height() - 1));
     return TimeDelta::timeGaps(*logModel, first, last, m_timeGapSeconds, threshold,
                                [this](int row) { return deltaPreviousRow(row); });
+}
+
+qint64 LogListView::currentTimeGapThresholdMs() const
+{
+    qint64 threshold = 0;
+    timeGapsOnScreen(&threshold);
+    if (threshold > 0)
+        return threshold;
+    return TimeDelta::gapThreshold({}, m_timeGapSeconds);
 }
 
 QFont LogListView::timeGapFont() const

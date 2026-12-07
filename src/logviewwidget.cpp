@@ -170,6 +170,17 @@ LogViewWidget::LogViewWidget(QWidget *parent)
         emit levelJumpFinished(m_levelJumpLevels, LevelJumpOutcome::Interrupted);
     });
 
+    m_timeGapJump = new QuickSearch(this);
+    connect(m_timeGapJump, &QuickSearch::finished, this,
+            [this](int row) { finishTimeGapJump(row, m_timeGapJump->startRowNow()); });
+    connect(m_timeGapJump, &QuickSearch::progress, this, [this](int percent) {
+        emit timeGapJumpProgress(m_timeGapJumpForward, percent);
+    });
+    connect(m_timeGapJump, &QuickSearch::invalidated, this, [this]() {
+        emit timeGapJumpFinished(m_timeGapJumpForward, m_timeGapJumpThresholdMs,
+                                 LevelJumpOutcome::Interrupted);
+    });
+
     // Соединяем сигналы парсера со слотами (начальная загрузка)
     connect(m_logParser, &LogParser::entriesParsed,   this, &LogViewWidget::handleEntriesParsed);
     connect(m_logParser, &LogParser::parsingStarted,  this, [this](const LogFilePtr& f){ emit fileParsingStarted(f); });
@@ -2785,6 +2796,50 @@ void LogViewWidget::finishLevelJump(int row, int startRow)
         m_view->goToRow(row, NavKind::LevelJump);
     }
     emit levelJumpFinished(m_levelJumpLevels, outcome);
+}
+
+void LogViewWidget::goToTimeGap(bool forward)
+{
+    if (!m_model || !m_view)
+        return;
+    const qint64 thresholdMs = m_view->currentTimeGapThresholdMs();
+    m_timeGapJumpForward = forward;
+    m_timeGapJumpThresholdMs = thresholdMs;
+    const int startRow = m_view->userSelectedRow();
+    m_timeGapJump->cancel();
+    if (m_model->rowCount() <= m_timeGapJumpSyncRows) {
+        const qint64 row = TimeDelta::findTimeGap(m_model->scanSnapshot(/*filteredOnly=*/true),
+                                                  startRow, thresholdMs, forward, true);
+        finishTimeGapJump(int(row), startRow);
+        return;
+    }
+    m_timeGapJump->startTimeGap(m_model, thresholdMs, forward, startRow, true);
+}
+
+void LogViewWidget::cancelTimeGapJump()
+{
+    if (m_timeGapJump)
+        m_timeGapJump->cancel();
+}
+
+bool LogViewWidget::isTimeGapJumpRunning() const
+{
+    return m_timeGapJump && m_timeGapJump->isRunning();
+}
+
+void LogViewWidget::finishTimeGapJump(int row, int startRow)
+{
+    LevelJumpOutcome outcome = LevelJumpOutcome::NotFound;
+    if (row >= 0 && row < m_model->rowCount()) {
+        if (row == startRow)
+            outcome = LevelJumpOutcome::OnlyCurrent;
+        else if (startRow >= 0 && (m_timeGapJumpForward ? row < startRow : row > startRow))
+            outcome = LevelJumpOutcome::Wrapped;
+        else
+            outcome = LevelJumpOutcome::Moved;
+        m_view->goToRow(row, NavKind::TimeGap);
+    }
+    emit timeGapJumpFinished(m_timeGapJumpForward, m_timeGapJumpThresholdMs, outcome);
 }
 
 void LogViewWidget::bookmarksFileLoaded(const LogFilePtr& logFile, bool fullLoad)

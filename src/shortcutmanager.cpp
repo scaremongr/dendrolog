@@ -43,6 +43,9 @@ ShortcutManager::ShortcutManager()
         { QStringLiteral("toggleBookmark"), tr("Add / remove bookmark"),  QKeySequence(Qt::CTRL | Qt::Key_F2) },
         { QStringLiteral("nextBookmark"),   tr("Next bookmark"),          QKeySequence(Qt::Key_F2) },
         { QStringLiteral("prevBookmark"),   tr("Previous bookmark"),      QKeySequence(Qt::SHIFT | Qt::Key_F2) },
+        // Разрывы во времени (U-72): переход к следующему / предыдущему разрыву.
+        { QStringLiteral("nextTimeGap"),    tr("Next time gap"),          QKeySequence() },
+        { QStringLiteral("prevTimeGap"),    tr("Previous time gap"),      QKeySequence() },
         // Дельта времени (F-8): «нулевая» на выбранной строке, повтор снимает.
         { QStringLiteral("timeZero"),    tr("Set / clear time zero (time delta)"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D) },
         { QStringLiteral("goToNewLines"), tr("Go to new lines (below the screen)"), QKeySequence(Qt::ALT | Qt::Key_End) },

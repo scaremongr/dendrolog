@@ -62,6 +62,9 @@ public:
     // LogScanSnapshot::findRowOfFile; S-14). file не разыменовывается.
     void startFile(LogModel* model, const LogFile* file, bool forward, int startRow,
                    bool wrapAround = true);
+    // То же к разрыву во времени больше thresholdMs (U-72).
+    void startTimeGap(LogModel* model, qint64 thresholdMs, bool forward, int startRow,
+                      bool wrapAround = true);
     // Строка, от которой стартует поиск (startRow для start/scan), по выбору
     // пользователя: selectedRow — выбранная строка view (LogListView::
     // userSelectedRow) или -1; anchorEntryId/anchorFile — запись, выбранная

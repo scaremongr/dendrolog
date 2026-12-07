@@ -927,6 +927,21 @@ MainWindow::MainWindow(QWidget *parent)
         ui->menuGo->addAction(zero);
         m_shortcutActions.insert(QStringLiteral("timeZero"), zero);
     }
+    ui->menuGo->addSeparator();
+    // Следующий / предыдущий разрыв во времени (U-72) среди показанных строк.
+    {
+        const auto addGapJump = [this](const QString& text, const QString& shortcutId, bool forward) {
+            QAction* action = new QAction(text, this);
+            connect(action, &QAction::triggered, this, [this, forward]() {
+                if (m_activeLogView)
+                    m_activeLogView->goToTimeGap(forward);
+            });
+            ui->menuGo->addAction(action);
+            m_shortcutActions.insert(shortcutId, action);
+        };
+        addGapJump(tr("Next Time Gap"), QStringLiteral("nextTimeGap"), true);
+        addGapJump(tr("Previous Time Gap"), QStringLiteral("prevTimeGap"), false);
+    }
 
     // Переход к строкам, дописанным ниже экрана («↓ N new lines» — та же
     // команда, что щелчок по плашке вкладки).
@@ -1172,6 +1187,7 @@ void MainWindow::registerTabCommands()
                            "searchNext", "searchPrev", "findAll", "goTo", "goToNewLines",
                            "nextError", "prevError", "nextWarning", "prevWarning",
                            "toggleBookmark", "nextBookmark", "prevBookmark", "timeZero",
+                           "nextTimeGap", "prevTimeGap",
                            "fullLog", "levelFatal", "levelError", "levelWarn", "levelInfo",
                            "levelDebug", "levelTrace", "levelAll", "resetFilters"})
         add(m_shortcutActions.value(QString::fromLatin1(id)));
@@ -3263,6 +3279,8 @@ void MainWindow::connectToLogView(LogViewWidget *logView)
     connect(logView, &LogViewWidget::quickSearchFinished, this, &MainWindow::onQuickSearchFinished);
     connect(logView, &LogViewWidget::levelJumpProgress, this, &MainWindow::onLevelJumpProgress);
     connect(logView, &LogViewWidget::levelJumpFinished, this, &MainWindow::onLevelJumpFinished);
+    connect(logView, &LogViewWidget::timeGapJumpProgress, this, &MainWindow::onTimeGapJumpProgress);
+    connect(logView, &LogViewWidget::timeGapJumpFinished, this, &MainWindow::onTimeGapJumpFinished);
     connect(logView, &LogViewWidget::bookmarkJumpFinished, this, &MainWindow::onBookmarkJumpFinished);
     connect(logView, &LogViewWidget::bookmarkNoteEditRequested, this, &MainWindow::editBookmarkNote);
     connect(logView, &LogViewWidget::timeRangeFilterRequested, this, &MainWindow::applyQuickTimeFilter);
@@ -3374,6 +3392,8 @@ void MainWindow::disconnectFromLogView(LogViewWidget *logView)
     disconnect(logView, &LogViewWidget::quickSearchFinished, this, &MainWindow::onQuickSearchFinished);
     disconnect(logView, &LogViewWidget::levelJumpProgress, this, &MainWindow::onLevelJumpProgress);
     disconnect(logView, &LogViewWidget::levelJumpFinished, this, &MainWindow::onLevelJumpFinished);
+    disconnect(logView, &LogViewWidget::timeGapJumpProgress, this, &MainWindow::onTimeGapJumpProgress);
+    disconnect(logView, &LogViewWidget::timeGapJumpFinished, this, &MainWindow::onTimeGapJumpFinished);
     disconnect(logView, &LogViewWidget::bookmarkJumpFinished, this, &MainWindow::onBookmarkJumpFinished);
     disconnect(logView, &LogViewWidget::bookmarkNoteEditRequested, this, &MainWindow::editBookmarkNote);
     disconnect(logView, &LogViewWidget::timeRangeFilterRequested, this, &MainWindow::applyQuickTimeFilter);
@@ -3381,6 +3401,7 @@ void MainWindow::disconnectFromLogView(LogViewWidget *logView)
     // Поиск ушедшей вкладки больше некому показывать.
     logView->cancelQuickSearch();
     logView->cancelLevelJump();
+    logView->cancelTimeGapJump();
     const bool ownLevelJumpStatus = m_levelJumpStatusShown
         && m_statusLabel->text() == m_levelJumpStatusText;
     m_levelJumpStatusShown = false;
@@ -5256,6 +5277,41 @@ void MainWindow::onLevelJumpFinished(LogLevelMask levels, LogViewWidget::LevelJu
     case LogViewWidget::LevelJumpOutcome::NotFound:
         text = warnings ? tr("No warnings among the shown lines")
                         : tr("No errors among the shown lines");
+        break;
+    case LogViewWidget::LevelJumpOutcome::Interrupted:
+        text = tr("The shown lines changed during the search - press the key again");
+        break;
+    }
+    showJumpStatus(text);
+}
+
+void MainWindow::onTimeGapJumpProgress(bool forward, int percent)
+{
+    m_levelJumpStatusShown = true;
+    m_statusLabel->setText(
+        (forward ? tr("Looking for the next time gap... %1%")
+                 : tr("Looking for the previous time gap... %1%"))
+            .arg(percent));
+    m_levelJumpStatusText = m_statusLabel->text();
+}
+
+void MainWindow::onTimeGapJumpFinished(bool forward, qint64 thresholdMs,
+                                       LogViewWidget::LevelJumpOutcome outcome)
+{
+    Q_UNUSED(forward);
+    QString text;
+    switch (outcome) {
+    case LogViewWidget::LevelJumpOutcome::Moved:
+        break;
+    case LogViewWidget::LevelJumpOutcome::Wrapped:
+        text = tr("No more time gaps this way - continued from the other end");
+        break;
+    case LogViewWidget::LevelJumpOutcome::OnlyCurrent:
+        text = tr("This is the only time gap among the shown lines");
+        break;
+    case LogViewWidget::LevelJumpOutcome::NotFound:
+        text = tr("No time gaps larger than %1 among the shown lines")
+                   .arg(TimeDelta::format(thresholdMs).mid(1));
         break;
     case LogViewWidget::LevelJumpOutcome::Interrupted:
         text = tr("The shown lines changed during the search - press the key again");

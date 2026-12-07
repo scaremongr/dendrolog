@@ -178,6 +178,8 @@ private slots:
     void onQuickSearchFinished(const QString& term, bool found);
     void onLevelJumpProgress(LogLevelMask levels, bool forward, int percent);
     void onLevelJumpFinished(LogLevelMask levels, LogViewWidget::LevelJumpOutcome outcome);
+    void onTimeGapJumpProgress(bool forward, int percent);
+    void onTimeGapJumpFinished(bool forward, qint64 thresholdMs, LogViewWidget::LevelJumpOutcome outcome);
     void onBookmarkJumpFinished(bool forward, LogViewWidget::LevelJumpOutcome outcome);
     // Ctrl+F2 и меню строки выдачи Search (U-19): закладка строки источника.
     void toggleSearchResultBookmark(int resultRow);

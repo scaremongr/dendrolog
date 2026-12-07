@@ -1,6 +1,7 @@
 #include "timedelta.h"
 
 #include "logmodel.h"
+#include "logscan.h"
 
 #include <QDateTime>
 #include <QLocale>
@@ -273,6 +274,173 @@ QVector<TimeGap> timeGaps(const LogModel& model, int first, int last, int settin
         if (g.ms > limit)
             out.push_back(g);
     return out;
+}
+
+qint64 findTimeGap(const LogScanSnapshot& snapshot, qint64 startRow, qint64 thresholdMs,
+                   bool forward, bool wrapAround,
+                   const std::atomic_bool* cancel, std::atomic<int>* progress)
+{
+    const auto finishProgress = [progress]() {
+        if (progress)
+            progress->store(100, std::memory_order_relaxed);
+    };
+    const qint64 n = snapshot.rowCount();
+    if (n <= 1 || thresholdMs < 0) {
+        finishProgress();
+        return -1;
+    }
+
+    qint64 scanned = 0;
+    bool cancelled = false;
+    const auto tick = [&]() -> bool {
+        if ((++scanned & 0xFFFF) != 0)
+            return true;
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+            cancelled = true;
+            return false;
+        }
+        if (progress)
+            progress->store(int(qMin<qint64>(99, scanned * 100 / n)),
+                            std::memory_order_relaxed);
+        return true;
+    };
+
+    const auto previousTimedMsInSnapshot = [&](qint64 row, const LogEntryMeta& self) -> qint64 {
+        const qint64 stop = row > kMaxBackScan ? row - kMaxBackScan : 0;
+        for (qint64 r = row - 1; r >= stop; --r) {
+            if (!tick())
+                return kNoTimestampMs;
+            const LogEntryMeta m = snapshot.metaAt(r);
+            if (hasTimestampMs(m.timestampMs) && !sameRecord(m, self))
+                return m.timestampMs;
+        }
+        return kNoTimestampMs;
+    };
+
+    const auto scanForward = [&](qint64 from, qint64 end) -> qint64 {
+        LogEntryMeta prevRowMeta;
+        qint64 lastTimedRow = -1;
+        LogEntryMeta lastTimedMeta;
+        if (from > 0) {
+            prevRowMeta = snapshot.metaAt(from - 1);
+            const qint64 stop = from > kMaxBackScan ? from - kMaxBackScan : 0;
+            for (qint64 r = from - 1; r >= stop; --r) {
+                if (!tick())
+                    return -1;
+                const LogEntryMeta m = snapshot.metaAt(r);
+                if (hasTimestampMs(m.timestampMs)) {
+                    lastTimedRow = r;
+                    lastTimedMeta = m;
+                    break;
+                }
+            }
+        }
+        for (qint64 r = from; r < end; ++r) {
+            if (!tick())
+                return -1;
+            const LogEntryMeta cur = snapshot.metaAt(r);
+            if (r > 0 && hasTimestampMs(cur.timestampMs) && !sameRecord(prevRowMeta, cur)) {
+                qint64 prevMs = kNoTimestampMs;
+                if (lastTimedRow >= 0 && r - lastTimedRow <= kMaxBackScan) {
+                    if (!sameRecord(lastTimedMeta, cur))
+                        prevMs = lastTimedMeta.timestampMs;
+                    else
+                        prevMs = previousTimedMsInSnapshot(r, cur);
+                }
+                if (cancelled)
+                    return -1;
+                if (hasTimestampMs(prevMs) && cur.timestampMs > prevMs
+                    && cur.timestampMs - prevMs > thresholdMs)
+                    return r;
+            }
+            if (hasTimestampMs(cur.timestampMs)) {
+                lastTimedRow = r;
+                lastTimedMeta = cur;
+            }
+            prevRowMeta = cur;
+        }
+        return -1;
+    };
+
+    const auto scanBackward = [&](qint64 from, qint64 last) -> qint64 {
+        qint64 candRow = -1;
+        LogEntryMeta candMeta;
+        for (qint64 r = from; r >= last; --r) {
+            if (!tick())
+                return -1;
+            const LogEntryMeta cur = snapshot.metaAt(r);
+            if (candRow >= 0) {
+                if (candRow - r > kMaxBackScan) {
+                    candRow = -1;
+                } else if (hasTimestampMs(cur.timestampMs) && !sameRecord(cur, candMeta)) {
+                    if (candMeta.timestampMs > cur.timestampMs
+                        && candMeta.timestampMs - cur.timestampMs > thresholdMs)
+                        return candRow;
+                    candRow = -1;
+                }
+            }
+            if (candRow < 0 && r > 0 && hasTimestampMs(cur.timestampMs)) {
+                const LogEntryMeta above = snapshot.metaAt(r - 1);
+                if (!sameRecord(above, cur)) {
+                    candRow = r;
+                    candMeta = cur;
+                }
+            }
+        }
+        if (candRow >= 0) {
+            const qint64 minReachable = candRow > kMaxBackScan ? candRow - kMaxBackScan : 0;
+            for (qint64 r = last - 1; r >= minReachable; --r) {
+                if (!tick())
+                    return -1;
+                const LogEntryMeta cur = snapshot.metaAt(r);
+                if (hasTimestampMs(cur.timestampMs) && !sameRecord(cur, candMeta)) {
+                    if (candMeta.timestampMs > cur.timestampMs
+                        && candMeta.timestampMs - cur.timestampMs > thresholdMs)
+                        return candRow;
+                    break;
+                }
+            }
+        }
+        return -1;
+    };
+
+    if (forward) {
+        const qint64 first = qBound<qint64>(0, startRow + 1, n);
+        if (first < n) {
+            const qint64 hit = scanForward(first, n);
+            if (cancelled || hit >= 0) {
+                finishProgress();
+                return cancelled ? -1 : hit;
+            }
+        }
+        if (wrapAround && first > 0) {
+            const qint64 hit = scanForward(0, first);
+            if (cancelled || hit >= 0) {
+                finishProgress();
+                return cancelled ? -1 : hit;
+            }
+        }
+    } else {
+        const bool inside = startRow >= 0 && startRow < n;
+        const qint64 from = inside ? startRow - 1 : n - 1;
+        if (from >= 0) {
+            const qint64 hit = scanBackward(from, 0);
+            if (cancelled || hit >= 0) {
+                finishProgress();
+                return cancelled ? -1 : hit;
+            }
+        }
+        if (wrapAround && inside) {
+            const qint64 hit = scanBackward(n - 1, startRow);
+            if (cancelled || hit >= 0) {
+                finishProgress();
+                return cancelled ? -1 : hit;
+            }
+        }
+    }
+
+    finishProgress();
+    return -1;
 }
 
 } // namespace TimeDelta

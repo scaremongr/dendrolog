@@ -391,6 +391,13 @@ public:
     void goToLevel(LogLevelMask levels, bool forward);
     void cancelLevelJump();
 
+    // Переход к следующему / предыдущему разрыву во времени (U-72) больше порога
+    // (текущий порог экрана LogListView::currentTimeGapThresholdMs).
+    void goToTimeGap(bool forward);
+    void cancelTimeGapJump();
+    bool isTimeGapJumpRunning() const;
+    void setTimeGapJumpSyncRows(int rows) { m_timeGapJumpSyncRows = rows; }
+
     // ---- Закладки (R-2) ---------------------------------------------------------
     // Хранилище закладок вкладки — у модели (BookmarkStore).
     BookmarkStore& bookmarks() const { return m_model->bookmarks(); }
@@ -480,6 +487,9 @@ signals: // Сигналы, которые LogViewWidget будет пробра
     // Переход по уровню: прогресс долгого скана и итог.
     void levelJumpProgress(LogLevelMask levels, bool forward, int percent);
     void levelJumpFinished(LogLevelMask levels, LogViewWidget::LevelJumpOutcome outcome);
+    // Переход к разрыву во времени (U-72): прогресс долгого скана и итог.
+    void timeGapJumpProgress(bool forward, int percent);
+    void timeGapJumpFinished(bool forward, qint64 thresholdMs, LogViewWidget::LevelJumpOutcome outcome);
     // Итог F2 / Shift+F2 (Interrupted не бывает: поиск синхронный).
     void bookmarkJumpFinished(bool forward, LogViewWidget::LevelJumpOutcome outcome);
     // История переходов изменилась: состояние пунктов Back / Forward.
@@ -740,6 +750,12 @@ private:
     LogLevelMask m_levelJumpLevels = 0;
     bool m_levelJumpForward = true;
     int m_levelJumpSyncRows = 1000000;
+
+    void finishTimeGapJump(int row, int startRow);
+    QuickSearch* m_timeGapJump = nullptr;
+    bool m_timeGapJumpForward = true;
+    qint64 m_timeGapJumpThresholdMs = 60 * 1000;
+    int m_timeGapJumpSyncRows = 1000000;
 
     LogParser* m_logParser;
 
