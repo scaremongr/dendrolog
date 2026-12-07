@@ -8,6 +8,17 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **One-click schema suggestion for unfamiliar logs** (F-28). When
+  opening a plain-text log leaves a tab without a matching schema from
+  the catalogue, `Log Fields` runs structure inference in the background
+  on the same sampled lines and displays a compact **Fields detected: …**
+  banner with **Use** (applies the inferred schema as a temporary per-tab
+  schema immediately without re-reading or modifying the catalogue) and
+  **Edit…** (opens **Schema Editor** pre-filled with the inferred
+  template so you can refine and save it). Skips tabs suppressed to
+  **(none)** by file name, JSON Lines / logfmt tabs, and disabled
+  auto-pick.
+
 - **Time gaps between lines** (U-25). Where the timestamps of two neighbouring
   shown entries are far apart, a thin line runs along the border between them
   with the gap at the right — `+5 m 12 s`: pauses are visible while scrolling.

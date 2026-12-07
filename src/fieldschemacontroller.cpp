@@ -3,19 +3,23 @@
 #include "appsettings.h"
 #include "documentstate.h"
 #include "lineformat.h"
+#include "linetemplate.h"
 #include "patternheuristics.h"
 #include "filterruleset.h"
 #include "logmodel.h"
 #include "schemaconverter.h"
+#include "schemainference.h"
 #include "logviewwidget.h"
 #include "sessioncontroller.h"
 
 #include <QFutureWatcher>
+#include <QPair>
 #include <QSettings>
 #include <QTimer>
 #include <QtConcurrent>
 
 #include <algorithm>
+#include <atomic>
 #include <numeric>
 #include <memory>
 
@@ -41,6 +45,31 @@ struct FieldSchemaController::PickState {
     // пользователя после неё главнее итога.
     QString requestedSchema;
     FieldSettings::Origin requestedOrigin = FieldSettings::Origin::Default;
+    // Вывод структуры незнакомого лога при открытии (F-28).
+    QString fileName;
+    using InferFuture = QFutureWatcher<QPair<int, SchemaInference::Result>>;
+    std::unique_ptr<InferFuture> inferWatcher;
+    std::shared_ptr<std::atomic_bool> inferCancel;
+    int inferGen = 0;
+    bool inferring = false;
+    DetectedOffer offer;
+
+    void cancelInfer()
+    {
+        if (inferCancel)
+            inferCancel->store(true, std::memory_order_relaxed);
+        ++inferGen;
+        inferring = false;
+    }
+
+    ~PickState()
+    {
+        cancelInfer();
+        if (inferWatcher) {
+            inferWatcher->disconnect();
+            inferWatcher->waitForFinished();
+        }
+    }
 };
 
 static constexpr int kPickRetries = 5;
@@ -60,7 +89,10 @@ FieldSchemaController::FieldSchemaController(QObject* parent)
 {
 }
 
-FieldSchemaController::~FieldSchemaController() = default;
+FieldSchemaController::~FieldSchemaController()
+{
+    m_picks.clear();
+}
 
 QStringList FieldSchemaController::listOrder() const
 {
@@ -778,9 +810,16 @@ void FieldSchemaController::applyToView(LogViewWidget* view, const FieldSettings
     // вкладке (FieldSource модели: поколение, кэш пуст), записи не
     // трогаются, читателей останавливать не нужно. Схема в модели — до
     // перепривязки правил (их перефильтрация берёт её снимок).
+    if (settings.hasSchema() || settings.origin == FieldSettings::Origin::User) {
+        if (const auto it = m_picks.find(view); it != m_picks.end()) {
+            (*it)->cancelInfer();
+            (*it)->offer = {};
+        }
+    }
     view->setFieldSettings(settings, newFiles);
     applyFieldVisibility(view);
     if (view == m_current) {
+        emit detectedOfferChanged();
         emit catalogueChanged();
         emit fieldsChanged();
     }
@@ -883,6 +922,11 @@ void FieldSchemaController::startPick(LogViewWidget* view, bool pick, bool userR
         return;
     }
     PickState& st = pickState(view);
+    st.fileName = plainFile->shortName();
+    if (pick) {
+        st.cancelInfer();
+        st.offer = {};
+    }
     st.pick = st.pick || pick;
     st.userRequested = st.userRequested || userRequested;
     if (userRequested) {
@@ -1014,6 +1058,8 @@ void FieldSchemaController::onPickFinished(LogViewWidget* view)
 
 void FieldSchemaController::applyPick(LogViewWidget* view, PickState& st)
 {
+    st.cancelInfer();
+    st.offer = {};
     SchemaPick::Input in;
     in.results = st.results;
     in.catalogueCount = st.catalogueCount;
@@ -1038,8 +1084,77 @@ void FieldSchemaController::applyPick(LogViewWidget* view, PickState& st)
         settings.origin = FieldSettings::Origin::Default;
     }
     applyToView(view, settings);
-    if (choice.index >= 0)
+    if (choice.index >= 0) {
         emit schemaPicked(view, settings.schemaName);
+        return;
+    }
+    // Незнакомый текстовый формат без «No schema» по имени (F-28): вывести
+    // шаблон по тем же образцам в фоновом пуле — показать плашкой Use / Edit…
+    if (st.nameNone)
+        return;
+    const QVector<SchemaFit::Sample> samples =
+        st.job ? st.job->outcome().samples : QVector<SchemaFit::Sample>{};
+    if (samples.isEmpty())
+        return;
+    if (!st.inferWatcher) {
+        st.inferWatcher = std::make_unique<PickState::InferFuture>();
+        const QPointer<LogViewWidget> guard(view);
+        connect(st.inferWatcher.get(), &PickState::InferFuture::finished, this,
+                [this, guard]() {
+                    if (guard)
+                        onInferFinished(guard);
+                });
+    }
+    const int gen = ++st.inferGen;
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    st.inferCancel = cancel;
+    SchemaInference::Options opts;
+    opts.budget = m_fitBudget;
+    if (opts.budget.maxMs == SchemaFit::kDefaultBudgetMs)
+        opts.budget.maxMs = 5000;
+    opts.budget.cancel = cancel.get();
+    opts.cancel = cancel.get();
+    st.inferring = true;
+    ++m_inferJobs;
+    st.inferWatcher->setFuture(QtConcurrent::run([samples, opts, gen]() {
+        return qMakePair(gen, SchemaInference::infer(samples, opts));
+    }));
+}
+
+void FieldSchemaController::onInferFinished(LogViewWidget* view)
+{
+    const auto it = m_picks.find(view);
+    if (it == m_picks.end())
+        return;
+    PickState& st = **it;
+    if (!st.inferWatcher || st.inferWatcher->future().resultCount() == 0) {
+        st.inferring = false;
+        return;
+    }
+    const auto resPair = st.inferWatcher->result();
+    if (resPair.first != st.inferGen)
+        return;
+    st.inferring = false;
+    st.offer = {};
+    const FieldSettings now = view->fieldSettings();
+    const SchemaInference::Result& inferred = resPair.second;
+    if (now.origin == FieldSettings::Origin::Default && !now.hasSchema() && inferred.ok()) {
+        const SchemaInference::Variant& best = inferred.variants.first();
+        const QStringList cols = LineTemplate(best.templateText).columns();
+        if (SchemaFit::verdict(best.fit) == SchemaFit::Verdict::Fits && cols.size() >= 2) {
+            st.offer.templateText = best.templateText;
+            st.offer.definition = LineTemplateSchema::definition(best.templateText);
+            st.offer.schemaName = st.fileName.isEmpty()
+                ? tr("Detected schema")
+                : tr("Detected for %1").arg(st.fileName);
+            st.offer.fields = cols;
+            st.offer.fit = best.fit;
+        }
+    }
+    if (view == m_current) {
+        emit detectedOfferChanged();
+        emit catalogueChanged();
+    }
 }
 
 void FieldSchemaController::detectForView(LogViewWidget* view)
@@ -1053,7 +1168,35 @@ void FieldSchemaController::detectForView(LogViewWidget* view)
 bool FieldSchemaController::isPicking(const LogViewWidget* view) const
 {
     const auto it = m_picks.constFind(view);
-    return it != m_picks.cend() && (*it)->running;
+    return it != m_picks.cend() && ((*it)->running || (*it)->inferring);
+}
+
+FieldSchemaController::DetectedOffer FieldSchemaController::detectedOffer() const
+{
+    if (!m_current || !shownSchema().isEmpty() || keyedFile() || isMixed())
+        return {};
+    const auto it = m_picks.constFind(m_current.data());
+    if (it == m_picks.cend())
+        return {};
+    return (*it)->offer;
+}
+
+bool FieldSchemaController::acceptDetectedSchema()
+{
+    const DetectedOffer offer = detectedOffer();
+    if (!offer.isValid() || !m_current)
+        return false;
+    FieldSettings settings = m_current->fieldSettings();
+    settings.schema = offer.definition;
+    settings.schemaName = offer.schemaName;
+    settings.origin = FieldSettings::Origin::User;
+    if (const auto it = m_picks.find(m_current.data()); it != m_picks.end()) {
+        (*it)->cancelInfer();
+        (*it)->offer = {};
+    }
+    applyToView(m_current, settings);
+    emit detectedOfferChanged();
+    return true;
 }
 
 void FieldSchemaController::refreshCoverage()

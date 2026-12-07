@@ -206,9 +206,23 @@ public:
     bool isPicking(const LogViewWidget* view) const;
     // Сколько заданий подбора запущено (тест: настройка выключена — 0).
     int pickJobsStarted() const { return m_pickJobs; }
+    // Сколько фоновых заданий вывода структуры запущено при открытии (F-28).
+    int inferJobsStarted() const { return m_inferJobs; }
     SchemaPick::NameTable& nameTable() { return m_nameTable; }
     // Бюджет одной меры (тест под санитайзером — без предела времени).
     void setFitBudget(const SchemaFit::Budget& budget) { m_fitBudget = budget; }
+
+    // ---- Автоопределённая схема незнакомого формата (F-28) -----------------
+    struct DetectedOffer {
+        QString templateText;
+        QString definition;
+        QString schemaName;
+        QStringList fields;
+        SchemaFit::Result fit;
+        bool isValid() const { return !definition.isEmpty() && fields.size() >= 2; }
+    };
+    DetectedOffer detectedOffer() const;
+    bool acceptDetectedSchema();
 
     // ---- Ключи файла JSON / logfmt (F-17, шаг 8) -----------------------------
     // Файл дока с форматом строк JSON / logfmt: цель «Applies to», иначе
@@ -237,6 +251,8 @@ signals:
     void schemaPicked(LogViewWidget* view, const QString& schemaName);
     // Ключи файла дока изменились (дочитаны или выбраны).
     void keysChanged();
+    // Обновилось предложение автоматически разобранных полей (F-28).
+    void detectedOfferChanged();
 
 private:
     QList<LogViewWidget*> views() const;
@@ -265,6 +281,7 @@ private:
     void startPick(LogViewWidget* view, bool pick, bool userRequested);
     void onPickFinished(LogViewWidget* view);
     void applyPick(LogViewWidget* view, PickState& st);
+    void onInferFinished(LogViewWidget* view);
     void refreshCoverage();
     void rememberName(const FieldSettings& chosen);
     QStringList catalogueDefinitions() const;
@@ -275,6 +292,7 @@ private:
     SchemaPick::NameTable m_nameTable;
     SchemaFit::Budget m_fitBudget;
     int m_pickJobs = 0;
+    int m_inferJobs = 0;
     QHash<QString, QStringList> m_sampledKeys;   // filePath → ключи начала файла
     QHash<QString, QStringList> m_addedKeys;     // filePath → добавленные «Add Key…»
     QSet<QString> m_keysPending;

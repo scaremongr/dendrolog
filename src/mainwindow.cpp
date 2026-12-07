@@ -1119,6 +1119,8 @@ void MainWindow::refreshToolIcons()
     // Значок авто-обновления на вкладках — того же цвета, что и глифы.
     for (int i = 0; i < ui->tabWidget->count(); ++i)
         updateTabLabel(qobject_cast<LogViewWidget*>(ui->tabWidget->widget(i)));
+    if (m_detectedSchemaCard)
+        m_detectedSchemaCard->setAccentColor(AppTheme::instance().logInfo);
 }
 
 // ---------------------------------------------------------------------------
@@ -1866,6 +1868,45 @@ void MainWindow::setupFieldVisibilityDock()
     allRow->addWidget(m_allFieldsCheckBox, 1);
     filterControlsLayout->addLayout(allRow);
 
+    m_detectedSchemaCard = new CardFrame(m_fieldFilterControlsWidget);
+    m_detectedSchemaCard->setObjectName(QStringLiteral("detectedSchemaCard"));
+    m_detectedSchemaCard->setAccentColor(AppTheme::instance().logInfo);
+    m_detectedSchemaLabel = new QLabel(m_detectedSchemaCard);
+    m_detectedSchemaLabel->setObjectName(QStringLiteral("detectedSchemaLabel"));
+    m_detectedSchemaLabel->setWordWrap(true);
+    m_detectedSchemaLabel->setToolTip(tr("Fields automatically inferred from the lines of this log"));
+    m_detectedSchemaCard->rowsLayout()->addWidget(m_detectedSchemaLabel);
+    {
+        auto* btnRow = new QHBoxLayout();
+        btnRow->setContentsMargins(0, 0, 0, 0);
+        btnRow->setSpacing(CompactStyle::kSpacing);
+        m_useDetectedSchemaButton = new QPushButton(tr("Use"), m_detectedSchemaCard);
+        m_useDetectedSchemaButton->setObjectName(QStringLiteral("useDetectedSchemaButton"));
+        m_useDetectedSchemaButton->setToolTip(tr("Use the inferred fields for this tab"));
+        m_editDetectedSchemaButton = new QPushButton(tr("Edit\u2026"), m_detectedSchemaCard);
+        m_editDetectedSchemaButton->setObjectName(QStringLiteral("editDetectedSchemaButton"));
+        m_editDetectedSchemaButton->setToolTip(tr("Open this inferred template in the schema editor"));
+        btnRow->addWidget(m_useDetectedSchemaButton);
+        btnRow->addWidget(m_editDetectedSchemaButton);
+        btnRow->addStretch(1);
+        m_detectedSchemaCard->rowsLayout()->addLayout(btnRow);
+    }
+    m_detectedSchemaCard->hide();
+    filterControlsLayout->addWidget(m_detectedSchemaCard);
+    connect(m_useDetectedSchemaButton, &QPushButton::clicked, this, [this]() {
+        m_schemas->acceptDetectedSchema();
+    });
+    connect(m_editDetectedSchemaButton, &QPushButton::clicked, this, [this]() {
+        const FieldSchemaController::DetectedOffer offer = m_schemas->detectedOffer();
+        if (!offer.isValid())
+            return;
+        onManagePatterns();
+        if (m_schemaEditor)
+            m_schemaEditor->newFromTemplate(offer.templateText, offer.schemaName);
+    });
+    connect(m_schemas, &FieldSchemaController::detectedOfferChanged,
+            this, &MainWindow::syncDetectedSchemaOffer);
+
     m_fieldsList = new LogFieldsList(m_fieldFilterControlsWidget);
     m_fieldsList->setObjectName(QStringLiteral("logFieldsList"));
     m_fieldsList->setPlaceholder(tr("No schema. Choose one above, or find one with \u22EF \u2192 Find a Schema..."));
@@ -1990,6 +2031,21 @@ void MainWindow::setupFieldVisibilityDock()
     syncKeyControls();
 }
 
+void MainWindow::syncDetectedSchemaOffer()
+{
+    if (!m_detectedSchemaCard || !m_fieldsList)
+        return;
+    const FieldSchemaController::DetectedOffer offer = m_schemas->detectedOffer();
+    const bool show = offer.isValid();
+    if (show) {
+        m_detectedSchemaLabel->setText(tr("Fields detected: %1").arg(offer.fields.join(QStringLiteral(", "))));
+        m_fieldsList->setPlaceholder(QString());
+    } else {
+        m_fieldsList->setPlaceholder(tr("No schema. Choose one above, or find one with \u22EF \u2192 Find a Schema..."));
+    }
+    m_detectedSchemaCard->setVisible(show);
+}
+
 void MainWindow::syncSchemaCombo()
 {
     if (!m_conversionPatternCombo)
@@ -2041,6 +2097,7 @@ void MainWindow::syncSchemaCombo()
         }
     }
     syncKeyControls();
+    syncDetectedSchemaOffer();
 
     // «Applies to»: все файлы и каждый файл вкладки дока.
     if (m_schemaTargetCombo) {

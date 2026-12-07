@@ -7288,6 +7288,71 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
     tabs(win)->setCurrentIndex(tabIndexForFile(win, plain));
     check(combo && combo->isVisibleTo(fieldsDock) && keysBox && !keysBox->isVisibleTo(fieldsDock),
           QStringLiteral("a plain log shows the schema row again"));
+
+    // Незнакомый текстовый формат (F-28): в доке плашка «Fields detected: …»
+    // с кнопками Use и Edit…, заглушка «No schema…» скрыта, Use ставит схему
+    // вкладке без перечитывания файла.
+    QString unfamiliar;
+    {
+        QByteArray lines;
+        for (int i = 0; i < 40; ++i)
+            lines += QStringLiteral("2026-12-03 09:00:%1,371 [worker-%2] %3 GET /orders/%4\n")
+                         .arg(i % 60, 2, 10, QLatin1Char('0'))
+                         .arg((i % 3) + 1)
+                         .arg(i % 5 == 0 ? QLatin1String("WARN ") : QLatin1String("DEBUG"))
+                         .arg(100 + i)
+                         .toUtf8();
+        unfamiliar = testdocs::writeFile(dir, QStringLiteral("unfamiliar-orders.log"), lines);
+    }
+    win.openCommandLine(OpenRouting::parseCommandLine({unfamiliar}));
+    check(waitFor([&]() { return tabIndexForFile(win, unfamiliar) >= 0; }) && waitAllLoaded(win),
+          QStringLiteral("F-28: unfamiliar log opens"));
+    LogViewWidget* unfamiliarTab = tabAt(win, tabIndexForFile(win, unfamiliar));
+    auto* offerCard = fieldsDock ? fieldsDock->findChild<CardFrame*>(QStringLiteral("detectedSchemaCard")) : nullptr;
+    auto* offerLabel = fieldsDock ? fieldsDock->findChild<QLabel*>(QStringLiteral("detectedSchemaLabel")) : nullptr;
+    auto* useOfferBtn = fieldsDock ? fieldsDock->findChild<QPushButton*>(QStringLiteral("useDetectedSchemaButton")) : nullptr;
+    auto* editOfferBtn = fieldsDock ? fieldsDock->findChild<QPushButton*>(QStringLiteral("editDetectedSchemaButton")) : nullptr;
+    auto* fieldsList = fieldsDock ? fieldsDock->findChild<LogFieldsList*>(QStringLiteral("logFieldsList")) : nullptr;
+    auto* fieldsPlaceholder = fieldsList ? fieldsList->findChild<QLabel*>(QStringLiteral("logFieldsPlaceholder")) : nullptr;
+    check(unfamiliarTab && offerCard && offerLabel && useOfferBtn && editOfferBtn && fieldsList && fieldsPlaceholder,
+          QStringLiteral("F-28: detected schema card widgets exist"));
+    if (unfamiliarTab && offerCard && offerLabel && useOfferBtn && editOfferBtn && fieldsList && fieldsPlaceholder) {
+        check(waitFor([&]() { return offerCard->isVisibleTo(fieldsDock); }, 30000),
+              QStringLiteral("F-28: detected schema card appears in Log Fields dock"));
+        check(unfamiliarTab->parserPattern().isEmpty(),
+              QStringLiteral("F-28: inferred schema is not applied silently before Use"));
+        check(offerLabel->text().startsWith(QLatin1String("Fields detected:"))
+                  && offerLabel->text().contains(QLatin1String("Timestamp"))
+                  && !fieldsPlaceholder->isVisibleTo(fieldsDock),
+              QStringLiteral("F-28: banner lists detected fields and replaces No schema placeholder (%1)")
+                  .arg(offerLabel->text()));
+
+        editOfferBtn->click();
+        auto* editor = win.findChild<SchemaEditorWindow*>();
+        check(editor && waitFor([&]() { return editor->isVisible() && !editor->isComputing(); }, 30000)
+                  && !editor->templateText().isEmpty() && editor->templateText() != QLatin1String("{Message}"),
+              QStringLiteral("F-28: Edit... opens SchemaEditorWindow on inferred template (%1)")
+                  .arg(editor ? editor->templateText() : QString()));
+        if (editor) {
+            editor->close();
+            waitFor([&]() { return !editor->isComputing(); }, 30000);
+        }
+
+        int passes = 0;
+        QObject spy;
+        QObject::connect(unfamiliarTab, &LogViewWidget::fileParsingStarted, &spy, [&passes]() { ++passes; });
+        useOfferBtn->click();
+        check(waitAllLoaded(win) && !offerCard->isVisibleTo(fieldsDock),
+              QStringLiteral("F-28: clicking Use hides the banner"));
+        check(unfamiliarTab->fieldSettings().origin == FieldSettings::Origin::User
+                  && unfamiliarTab->fieldSettings().schemaName == QLatin1String("Detected for unfamiliar-orders.log")
+                  && !fieldsList->fields().isEmpty() && passes == 0,
+              QStringLiteral("F-28: Use sets Detected for schema without re-reading (origin=%1 name=%2 fields=%3 passes=%4)")
+                  .arg(int(unfamiliarTab->fieldSettings().origin))
+                  .arg(unfamiliarTab->fieldSettings().schemaName)
+                  .arg(fieldsList->fields().size()).arg(passes));
+    }
+
     win.close();
     settings.setAutoPickSchema(false);
     settings.save();

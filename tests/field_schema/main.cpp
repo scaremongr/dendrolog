@@ -23,7 +23,10 @@
 #include "appsettings.h"
 #include "blockingextractor.h"
 #include "builtinsamples.h"
+#include "fieldextractor.h"
+#include "schemainference.h"
 #include "schemapick.h"
+#include "inferencecorpus.h"
 #include "documentstate.h"
 #include "fieldschemacontroller.h"
 #include "filterruleset.h"
@@ -1153,6 +1156,210 @@ static void checkPickEmptyWithoutRows(const QDir& dir)
     tab.reset();
 }
 
+static void checkDetectedOffer(const QDir& dir)
+{
+    const QString label = QStringLiteral("detected-offer");
+    // 1. Все 30 форматов корпуса schema_inference: при пустом каталоге
+    //    подбор при открытии оставляет вкладку без схемы, считает вывод
+    //    структуры на том же наборе и предлагает плашку там (и только там),
+    //    где лучший вариант «подходит»; Use ставит «Detected for <файл>»
+    //    без записи в каталог, поля совпадают с extract().
+    {
+        ConfigDir config;
+        AppSettings::instance().setIndexedThresholdMB(512);
+        AppSettings::instance().setAutoPickSchema(true);
+        std::vector<std::unique_ptr<LogViewWidget>> tabs;
+        FieldSchemaController c;
+        c.setWindow({ [&]() {
+            QList<LogViewWidget*> list;
+            for (const auto& t : tabs)
+                list << t.get();
+            return list;
+        } });
+        SchemaFit::Budget unlimited;
+        unlimited.maxMs = 0;
+        c.setFitBudget(unlimited);
+        {
+            QSettings s(config.ini(), QSettings::IniFormat);
+            s.beginGroup(QStringLiteral("View"));
+            c.load(s);
+            s.endGroup();
+        }
+        CHECK(c.replaceCatalogue({}, QString(), -1).isEmpty() && c.schemas().isEmpty(),
+              label + ": empty catalogue for corpus offer sweep");
+
+        const QVector<inferencecorpus::Format> fs = inferencecorpus::corpus();
+        CHECK(fs.size() == 30, QStringLiteral("%1: expected 30 corpus formats, got %2").arg(label).arg(fs.size()));
+
+        int offeredCount = 0;
+        for (int idx = 0; idx < fs.size(); ++idx) {
+            const inferencecorpus::Format& f = fs[idx];
+            const QString fileName = QStringLiteral("f28-%1.log").arg(idx);
+            const QString path = writeFile(dir, fileName, (f.lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8());
+            tabs.push_back(std::make_unique<LogViewWidget>());
+            LogViewWidget* tab = tabs.back().get();
+            c.configureView(tab);
+            c.setCurrentView(tab);
+            tab->addLogFile(path);
+            CHECK(settled(*tab), QStringLiteral("%1[%2 %3]: tab settles").arg(label).arg(idx).arg(f.name));
+            CHECK(waitFor([&] { return !c.isPicking(tab); }, 30000),
+                  QStringLiteral("%1[%2 %3]: pick + infer settles").arg(label).arg(idx).arg(f.name));
+
+            SchemaInference::Options opts;
+            opts.budget = unlimited;
+            const SchemaInference::Result expectedInf = SchemaInference::infer(f.lines, opts);
+            const bool expectOffer = expectedInf.ok()
+                && SchemaFit::verdict(expectedInf.variants.first().fit) == SchemaFit::Verdict::Fits
+                && LineTemplate(expectedInf.variants.first().templateText).columns().size() >= 2;
+
+            // Молча выведенное не ставится.
+            CHECK(c.shownSchema().isEmpty() && tab->fieldSettings().origin == FieldSettings::Origin::Default,
+                  QStringLiteral("%1[%2 %3]: never applied silently").arg(label).arg(idx).arg(f.name));
+
+            const FieldSchemaController::DetectedOffer offer = c.detectedOffer();
+            CHECK(offer.isValid() == expectOffer,
+                  QStringLiteral("%1[%2 %3]: offer=%4 expected=%5")
+                      .arg(label).arg(idx).arg(f.name).arg(offer.isValid()).arg(expectOffer));
+
+            if (offer.isValid()) {
+                ++offeredCount;
+                CHECK(offer.schemaName == QStringLiteral("Detected for %1").arg(fileName),
+                      QStringLiteral("%1[%2]: unexpected schema name '%3'").arg(label).arg(idx).arg(offer.schemaName));
+                CHECK(c.acceptDetectedSchema(), QStringLiteral("%1[%2]: acceptDetectedSchema").arg(label).arg(idx));
+                CHECK(!c.detectedOffer().isValid()
+                          && tab->fieldSettings().origin == FieldSettings::Origin::User
+                          && tab->fieldSettings().schemaName == offer.schemaName
+                          && tab->parserPattern() == offer.definition
+                          && c.schemas().isEmpty(),
+                      QStringLiteral("%1[%2]: Use applies User schema without touching catalogue").arg(label).arg(idx));
+
+                const TemplateExtractor ex(offer.templateText);
+                const int cols = offer.fields.size();
+                LogModel* model = tab->model();
+                const int sampleStep = qMax(1, model->rowCount() / 10);
+                for (int r = 0; r < model->rowCount(); r += sampleStep) {
+                    const auto rowEntry = model->entryAt(r);
+                    if (!rowEntry)
+                        continue;
+                    const auto recLines = model->logicalRecordLines(rowEntry);
+                    const auto head = recLines.isEmpty() ? rowEntry : recLines.constFirst();
+                    CHECK(waitFor([&]() {
+                              return model->fieldLookupOf(*head).state != FieldLookup::State::Pending;
+                          }, 10000),
+                          QStringLiteral("%1[%2]: fieldLookup settled row %3").arg(label).arg(idx).arg(r));
+                    const FieldLookup got = model->fieldLookupOf(*head);
+                    LogEntryFields wantFields;
+                    const auto wantOutcome = ex.extract(head->message(), &wantFields);
+                    const bool accepted = FieldExtractor::accepted(wantOutcome);
+                    CHECK(got.isReady() == accepted,
+                          QStringLiteral("%1[%2]: matched mismatch at row %3").arg(label).arg(idx).arg(r));
+                    if (accepted) {
+                        for (int col = 0; col < cols; ++col) {
+                            CHECK(got.fields.value(col, head->message())
+                                      == wantFields.value(col, head->message()),
+                                  QStringLiteral("%1[%2]: col %3 value mismatch at row %4")
+                                      .arg(label).arg(idx).arg(col).arg(r));
+                        }
+                    }
+                }
+            }
+        }
+        CHECK(offeredCount >= 26, QStringLiteral("%1: offered for %2/30 corpus formats").arg(label).arg(offeredCount));
+        tabs.clear();
+    }
+
+    // 2. Реальный каталог + одно задание на вкладку (дозапись не повторяет)
+    //    + «No schema» по имени + выключенный автоподбор + JSON Lines.
+    {
+        ConfigDir config;
+        AppSettings::instance().setIndexedThresholdMB(512);
+        AppSettings::instance().setAutoPickSchema(true);
+        std::vector<std::unique_ptr<LogViewWidget>> tabs;
+        FieldSchemaController c;
+        c.setWindow({ [&]() {
+            QList<LogViewWidget*> list;
+            for (const auto& t : tabs)
+                list << t.get();
+            return list;
+        } });
+        SchemaFit::Budget unlimited;
+        unlimited.maxMs = 0;
+        c.setFitBudget(unlimited);
+        {
+            QSettings s(config.ini(), QSettings::IniFormat);
+            s.beginGroup(QStringLiteral("View"));
+            c.load(s);
+            s.endGroup();
+        }
+        QByteArray unknownBytes;
+        for (int i = 0; i < 40; ++i)
+            unknownBytes += QStringLiteral("2026-12-03 09:00:%1,371 [worker-%2] DEBUG GET /orders/%3\n")
+                                .arg(i % 60, 2, 10, QLatin1Char('0'))
+                                .arg((i % 2) + 1)
+                                .arg(100 + i)
+                                .toUtf8();
+        const QString pUnknown = writeFile(dir, QStringLiteral("unknown-f28.log"), unknownBytes);
+        tabs.push_back(std::make_unique<LogViewWidget>());
+        LogViewWidget* tab = tabs.back().get();
+        c.configureView(tab);
+        c.setCurrentView(tab);
+        tab->addLogFile(pUnknown);
+        CHECK(settled(*tab) && waitFor([&] { return !c.isPicking(tab); }, 30000),
+              label + ": unknown log pick + infer finishes");
+        CHECK(c.pickJobsStarted() == 1 && c.inferJobsStarted() == 1
+                  && c.detectedOffer().isValid()
+                  && c.detectedOffer().fields.contains(QStringLiteral("Timestamp")),
+              QStringLiteral("%1: built-in miss yields offer (%2)").arg(label, c.detectedOffer().fields.join(',')));
+
+        CHECK(testdocs::appendToFile(pUnknown, unknownBytes), label + ": append more unknown lines");
+        tab->reloadChangedFiles(/*force=*/true);
+        CHECK(settled(*tab), label + ": append settles");
+        testdocs::pump(50);
+        CHECK(c.pickJobsStarted() == 1 && c.inferJobsStarted() == 1,
+              label + ": append does not repeat pick or inference");
+
+        // «No schema» по имени файла — вывода структуры нет.
+        c.nameTable().remember(SchemaPick::nameKey(QStringLiteral("suppressed-f28.log")), QString());
+        tabs.push_back(std::make_unique<LogViewWidget>());
+        LogViewWidget* suppressed = tabs.back().get();
+        c.configureView(suppressed);
+        c.setCurrentView(suppressed);
+        suppressed->addLogFile(writeFile(dir, QStringLiteral("suppressed-f28.log"), unknownBytes));
+        CHECK(settled(*suppressed) && waitFor([&] { return !c.isPicking(suppressed); }, 30000),
+              label + ": suppressed-name tab settles");
+        CHECK(!c.detectedOffer().isValid() && c.inferJobsStarted() == 1,
+              label + ": \"No schema\" by name does not run inference");
+
+        // JSON Lines — расчёта нет.
+        tabs.push_back(std::make_unique<LogViewWidget>());
+        LogViewWidget* js = tabs.back().get();
+        c.configureView(js);
+        c.setCurrentView(js);
+        js->addLogFile(writeFile(dir, QStringLiteral("f28.jsonl"), jsonBytes(40)));
+        CHECK(settled(*js) && waitFor([&] { return !c.isPicking(js); }, 30000),
+              label + ": JSON Lines tab settles");
+        CHECK(!c.detectedOffer().isValid() && c.inferJobsStarted() == 1,
+              label + ": JSON Lines does not run inference");
+
+        // Выключенная настройка автоподбора — расчёта нет.
+        const int picksBeforeOff = c.pickJobsStarted();
+        AppSettings::instance().setAutoPickSchema(false);
+        tabs.push_back(std::make_unique<LogViewWidget>());
+        LogViewWidget* offTab = tabs.back().get();
+        c.configureView(offTab);
+        c.setCurrentView(offTab);
+        offTab->addLogFile(writeFile(dir, QStringLiteral("off-f28.log"), unknownBytes));
+        CHECK(settled(*offTab), label + ": autoPick=false tab settles");
+        testdocs::pump(50);
+        CHECK(picksBeforeOff == 2 && c.pickJobsStarted() == picksBeforeOff
+                  && c.inferJobsStarted() == 1 && !c.detectedOffer().isValid(),
+              QStringLiteral("%1: autoPick=false runs neither pick nor inference (picks %2->%3)")
+                  .arg(label).arg(picksBeforeOff).arg(c.pickJobsStarted()));
+        tabs.clear();
+    }
+    AppSettings::instance().setAutoPickSchema(false);
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1181,6 +1388,7 @@ int main(int argc, char** argv)
     checkAutoPick(dir, true);
     checkPickRowsDuringJob(dir);
     checkPickEmptyWithoutRows(dir);
+    checkDetectedOffer(dir);
 
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

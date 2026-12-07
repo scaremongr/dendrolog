@@ -423,6 +423,11 @@ private:
     QRadioButton* m_showSelectedFieldsRadio = nullptr;
     // Строка схемы и покрытие вкладки; у JSON-файла вместо неё — ключи.
     QWidget* m_schemaRow = nullptr;
+    class CardFrame* m_detectedSchemaCard = nullptr;
+    QLabel* m_detectedSchemaLabel = nullptr;
+    QPushButton* m_useDetectedSchemaButton = nullptr;
+    QPushButton* m_editDetectedSchemaButton = nullptr;
+    void syncDetectedSchemaOffer();
     QLabel* m_schemaCoverageLabel = nullptr;
     QWidget* m_keysBox = nullptr;
     QLabel* m_keysTitle = nullptr;
