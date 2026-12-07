@@ -210,6 +210,11 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Fixed
 
+- **Schema field detection no longer freezes the editor** (S-39). Opening
+  an unparsed log or clicking **Detect Fields** in the schema editor now runs
+  structure inference in the background thread pool with a generous timeout,
+  keeps editing responsive ("Detecting fields…") while it runs, and cleanly
+  distinguishes a timeout from having no detectable structure.
 - **A message pattern keeps its opening bracket** (U-63). The line
   *2026-12-03 09:00:08.269 [main] DEBUG GET /orders 200* was shown as the
   pattern *main] DEBUG GET /orders #* — the timestamp was cut off together

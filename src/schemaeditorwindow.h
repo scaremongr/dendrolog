@@ -4,6 +4,7 @@
 #include "logfile.h"
 #include "schemaedit.h"
 #include "schemafit.h"
+#include "schemainference.h"
 #include "schemastore.h"
 
 #include <QFutureWatcher>
@@ -314,7 +315,11 @@ private:
     void fitTableColumns();
     void updateCard();
     void updateGuide();
-    bool autoDetect(bool keepIfNone = false);
+    void cancelDetect();
+    void startDetect(int kind, const QString& expectedDef = QString(),
+                     const QString& replacedName = QString(),
+                     const QString& replacedPercent = QString());
+    void onDetectFinished();
     void preferCatalogueSchema();
     QString suggestedName() const;
     void selectHiddenPiece(int piece);
@@ -508,6 +513,20 @@ private:
     bool m_selecting = false;      ///< выбор расходится по видам — без петли
     QString m_detectedTemplate;    ///< шаблон последнего Detect Fields
     QString m_detectFailure;       ///< почему Detect Fields не вышел (до правки)
+    enum DetectKind { DetectManual = 0, DetectAutoOpen = 1, DetectAutoReplace = 2 };
+    struct DetectOutcome {
+        int generation = 0;
+        int kind = DetectManual;
+        bool cancelled = false;
+        QString expectedDef;
+        QString replacedName;
+        QString replacedPercent;
+        SchemaInference::Result inferred;
+    };
+    QFutureWatcher<DetectOutcome>* m_detectWatcher = nullptr;
+    std::shared_ptr<std::atomic_bool> m_detectCancel;
+    int m_detectGeneration = 0;
+    bool m_detectPending = false;
     // Разбиение поля и текст между полями.
     int m_splitColumn = -1;        ///< поле, которое разбивается (страница карточки); -1 — нет
     int m_selectedLiteral = -1;    ///< выбранный текст между полями (элемент шаблона)

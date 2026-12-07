@@ -327,6 +327,7 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     , m_splitWatcher(new QFutureWatcher<SplitOutcome>(this))
     , m_splitTextWatcher(new QFutureWatcher<SplitTextOutcome>(this))
     , m_splitTextTimer(new QTimer(this))
+    , m_detectWatcher(new QFutureWatcher<DetectOutcome>(this))
 {
     setObjectName(QStringLiteral("schemaEditorWindow"));
     setWindowTitle(tr("Field Schemas"));
@@ -734,6 +735,7 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     });
     connect(m_opWatcher, &QFutureWatcher<OpOutcome>::finished, this, &SchemaEditorWindow::onOperationFinished);
     connect(m_endsWatcher, &QFutureWatcher<EndsOutcome>::finished, this, &SchemaEditorWindow::onEndsFinished);
+    connect(m_detectWatcher, &QFutureWatcher<DetectOutcome>::finished, this, &SchemaEditorWindow::onDetectFinished);
 
     // ---- Графическая правка (U-28): блоки, строки, карточка -------------------
     connect(m_detectButton, &QPushButton::clicked, this, &SchemaEditorWindow::detectFields);
@@ -857,26 +859,22 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
         const auto& out = m_fileJob->outcome();
         m_fileFit = out.results.value(0);
         m_fileFitReady = true;
+        m_fileSamples = out.samples;
         if (!m_checkTabSchema.isEmpty()) {
             // Схема вкладки, с которой открылся редактор, её лог не читает:
             // показать разбиение строк, а не стену красных строк.
             const bool untouched = m_checkTabSchema == definition() && !isModified();
             m_checkTabSchema.clear();
             if (untouched && m_fileFit.valid && m_fileFit.candidates > 0
-                && SchemaFit::verdict(m_fileFit) == SchemaFit::Verdict::NoFit) {
-                const QString name = schemaName();
-                const QString percent = SchemaFit::percent(m_fileFit.coverage());
-                if (autoDetect(/*keepIfNone=*/true)) {
-                    m_replacedSchema = name;
-                    m_replacedPercent = percent;
-                    m_fileFitReady = false;   // у новой схемы — своя проверка
-                    updateChrome();
-                    preferCatalogueSchema();   // проверка каталога могла уже кончиться
-                    return;
-                }
+                && SchemaFit::verdict(m_fileFit) == SchemaFit::Verdict::NoFit
+                && !(m_schemas && m_schemas->keyedFile()) && !m_samples->lines().isEmpty()) {
+                startDetect(DetectAutoReplace, definition(), schemaName(),
+                            SchemaFit::percent(m_fileFit.coverage()));
+                updateGuide();
+                updateChrome();
+                return;
             }
         }
-        m_fileSamples = out.samples;
         startEndOptions();
         if (m_splitColumn >= 0)
             startSplitOptions();   // образцы оценки — теперь выборка файла
@@ -1066,10 +1064,13 @@ SchemaEditorWindow::~SchemaEditorWindow()
         m_splitCancel->store(true, std::memory_order_relaxed);
     if (m_splitTextCancel)
         m_splitTextCancel->store(true, std::memory_order_relaxed);
+    if (m_detectCancel)
+        m_detectCancel->store(true, std::memory_order_relaxed);
     m_opWatcher->waitForFinished();
     m_endsWatcher->waitForFinished();
     m_splitWatcher->waitForFinished();
     m_splitTextWatcher->waitForFinished();
+    m_detectWatcher->waitForFinished();
 }
 
 // ---------------------------------------------------------------------------
@@ -1114,7 +1115,7 @@ bool SchemaEditorWindow::isComputing() const
     return m_recompute->isActive() || m_samples->isComputing() || m_fileJob->isRunning()
         || m_catalogueJob->isRunning() || m_opPending || m_endsPending || m_splitPending || m_splitTextPending
         || m_splitTextTimer->isActive() || m_wholeJob->isRunning() || m_wholeEndsJob->isRunning()
-        || m_wholeSplitJob->isRunning();
+        || m_wholeSplitJob->isRunning() || m_detectPending;
 }
 
 SchemaEditorWindow::EditState SchemaEditorWindow::stateOf(const SchemaStore::SchemaEntry& entry)
@@ -1126,11 +1127,15 @@ void SchemaEditorWindow::pushEdit(int field, const EditState& next)
 {
     if (m_syncing || next == m_state)
         return;
+    const bool wasDetecting = m_detectPending;
+    cancelDetect();
     const EditState before = m_state;
     m_state = next;
     m_undo->push(new EditCommand(this, field, before, next));
     if (field == TemplateField || field == AllFields)
         onTemplateChanged();
+    else if (wasDetecting)
+        updateGuide();
     updateChrome();
 }
 
@@ -1153,6 +1158,10 @@ void SchemaEditorWindow::setState(const EditState& state)
 
 void SchemaEditorWindow::setTemplateText(const QString& text)
 {
+    if (m_detectPending) {
+        cancelDetect();
+        updateGuide();
+    }
     EditState next = m_state;
     next.templateText = text;
     pushEdit(TemplateField, next);
@@ -1165,6 +1174,10 @@ void SchemaEditorWindow::setTemplateText(const QString& text)
 
 void SchemaEditorWindow::setSchemaName(const QString& name)
 {
+    if (m_detectPending) {
+        cancelDetect();
+        updateGuide();
+    }
     EditState next = m_state;
     next.name = name;
     pushEdit(NameField, next);
@@ -1174,6 +1187,10 @@ void SchemaEditorWindow::setSchemaName(const QString& name)
 
 void SchemaEditorWindow::setDescription(const QString& text)
 {
+    if (m_detectPending) {
+        cancelDetect();
+        updateGuide();
+    }
     EditState next = m_state;
     next.description = text;
     pushEdit(DescriptionField, next);
@@ -1183,6 +1200,7 @@ void SchemaEditorWindow::setDescription(const QString& text)
 
 void SchemaEditorWindow::loadEntry(const SchemaStore::SchemaEntry& entry, bool isNew)
 {
+    cancelDetect();
     m_original = entry;
     m_isNew = isNew;
     m_undo->clear();
@@ -1209,6 +1227,7 @@ void SchemaEditorWindow::loadEntry(const SchemaStore::SchemaEntry& entry, bool i
 
 void SchemaEditorWindow::setView(LogViewWidget* view)
 {
+    cancelDetect();
     m_view = view;
     m_fileJob->setModel(view ? view->model() : nullptr);
     m_catalogueJob->setModel(view ? view->model() : nullptr);
@@ -1249,14 +1268,21 @@ void SchemaEditorWindow::setView(LogViewWidget* view)
             // (обработчик m_fileJob): тогда вместо неё — разбиение строк.
             m_checkTabSchema = definition();
         } else if (!found && view && shown.isEmpty()) {
-            // У вкладки нет схемы: редактор разбивает её строки сам.
-            autoDetect();
+            // У вкладки нет схемы: показываем заготовку сразу, а разбиение
+            // строк считаем в фоновом пуле без задержки GUI-потока.
+            SchemaStore::SchemaEntry e;
+            e.name = suggestedName();
+            e.schema = LineTemplateSchema::definition(QStringLiteral("{Message}"));
+            loadEntry(e, true);
+            if (!(m_schemas && m_schemas->keyedFile()) && !m_samples->lines().isEmpty())
+                startDetect(DetectAutoOpen);
         }
     }
     if (m_find && m_find->isVisible())
         m_find->setView(view);
     startCatalogueFit();
     m_recompute->start();
+    updateGuide();
     updateChrome();
 }
 
@@ -1291,32 +1317,131 @@ QString SchemaEditorWindow::suggestedName() const
     return name;
 }
 
-bool SchemaEditorWindow::autoDetect(bool keepIfNone)
+void SchemaEditorWindow::cancelDetect()
 {
-    QString text = QStringLiteral("{Message}");
-    bool detected = false;
-    const bool keyed = m_schemas && m_schemas->keyedFile();
-    if (!keyed && !m_samples->lines().isEmpty()) {
-        const SchemaInference::Result inferred = SchemaInference::infer(m_samples->lines());
-        if (inferred.ok()) {
-            const QString first = inferred.variants.first().templateText;
-            if (columnsOf(first).size() >= 2) {
-                text = first;
-                detected = true;
-            }
+    if (m_detectCancel)
+        m_detectCancel->store(true, std::memory_order_relaxed);
+    ++m_detectGeneration;
+    m_detectPending = false;
+}
+
+void SchemaEditorWindow::startDetect(int kind, const QString& expectedDef,
+                                     const QString& replacedName,
+                                     const QString& replacedPercent)
+{
+    cancelDetect();
+    const int generation = m_detectGeneration;
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    m_detectCancel = cancel;
+    const QVector<SchemaFit::Sample> lines = m_samples->lines();
+    SchemaInference::Options options;
+    options.budget = m_fitBudget;
+    // На GUI-потоке стоял предел 150 мс: в пуле ставим щедрый бюджет 5 с
+    // (если тест сам не задал свой бюджет), не зависящий от случайного скачка.
+    if (options.budget.maxMs == SchemaFit::kDefaultBudgetMs)
+        options.budget.maxMs = 5000;
+    options.budget.cancel = cancel.get();
+    options.cancel = cancel.get();
+    m_detectPending = true;
+    m_detectWatcher->setFuture(QtConcurrent::run(
+        [lines, options, cancel, generation, kind, expectedDef, replacedName, replacedPercent]() {
+            DetectOutcome out;
+            out.generation = generation;
+            out.kind = kind;
+            out.expectedDef = expectedDef;
+            out.replacedName = replacedName;
+            out.replacedPercent = replacedPercent;
+            out.inferred = SchemaInference::infer(lines, options);
+            out.cancelled = cancel->load(std::memory_order_relaxed)
+                || out.inferred.failure == SchemaInference::Failure::Cancelled;
+            return out;
+        }));
+}
+
+void SchemaEditorWindow::onDetectFinished()
+{
+    const QFuture<DetectOutcome> future = m_detectWatcher->future();
+    if (future.resultCount() == 0) {
+        if (m_detectPending) {
+            m_detectPending = false;
+            updateGuide();
+            updateChrome();
         }
+        return;
     }
-    if (!detected && keepIfNone)
-        return false;
-    SchemaStore::SchemaEntry e;
-    e.name = suggestedName();
-    e.schema = LineTemplateSchema::definition(text);
-    loadEntry(e, true);   // не «работа»: закрытие о ней не спрашивает
-    if (detected)
-        m_detectedTemplate = text;
-    m_detectedOnOpen = detected;
+    const DetectOutcome out = future.result();
+    if (out.generation != m_detectGeneration)
+        return;
+    m_detectPending = false;
+    if (out.cancelled) {
+        updateGuide();
+        updateChrome();
+        return;
+    }
+
+    if (out.kind == DetectAutoOpen || out.kind == DetectAutoReplace) {
+        const bool ok = out.inferred.ok();
+        const QString first = ok ? out.inferred.variants.first().templateText : QString();
+        const bool detected = ok && columnsOf(first).size() >= 2;
+        const bool validTarget = (out.kind == DetectAutoOpen && !isModified())
+            || (out.kind == DetectAutoReplace && !isModified() && definition() == out.expectedDef);
+        if (detected && validTarget) {
+            SchemaStore::SchemaEntry e;
+            e.name = suggestedName();
+            e.schema = LineTemplateSchema::definition(first);
+            loadEntry(e, true);
+            m_detectedTemplate = first;
+            m_detectedOnOpen = true;
+            if (out.kind == DetectAutoReplace) {
+                m_replacedSchema = out.replacedName;
+                m_replacedPercent = out.replacedPercent;
+                m_fileFitReady = false;
+            }
+            updateChrome();
+            preferCatalogueSchema();
+            return;
+        }
+        if (out.kind == DetectAutoReplace && definition() == out.expectedDef) {
+            startEndOptions();
+            if (m_splitColumn >= 0)
+                startSplitOptions();
+            m_samples->setMissLines(m_fileFit.misses);
+            startWholeFit();
+        }
+        updateChrome();
+        return;
+    }
+
+    if (!out.inferred.ok()) {
+        m_detectFailure = out.inferred.failureText.isEmpty()
+            ? SchemaInference::failureText(out.inferred.failure)
+            : out.inferred.failureText;
+        setEditMessage(m_detectFailure);
+        updateGuide();
+        updateChrome();
+        return;
+    }
+    const QString text = out.inferred.variants.first().templateText;
+    const int fields = int(columnsOf(text).size());
+    if (m_isNew) {
+        // Новая схема: шаг отмены — Ctrl+Z вернёт прежнее.
+        if (text != m_state.templateText.trimmed()) {
+            applyOperation(text, tr("Detect Fields"));
+            m_newIsWork = true;
+        }
+    } else {
+        SchemaStore::SchemaEntry e;
+        e.name = suggestedName();
+        e.schema = LineTemplateSchema::definition(text);
+        loadEntry(e, true);
+        m_newIsWork = true;
+    }
+    m_detectedTemplate = text;
+    selectColumn(-1);
+    setEditMessage(fields == 1 ? tr("Detect Fields found no fields in these lines — select text in a line and "
+                                    "press Make Field.")
+                               : tr("Detected %1 fields in the lines of the log.").arg(fields));
     updateChrome();
-    return detected;
 }
 
 void SchemaEditorWindow::preferCatalogueSchema()
@@ -1361,30 +1486,15 @@ bool SchemaEditorWindow::detectFields()
         setEditMessage(tr("Open a log first: Detect Fields works on its lines."));
         return false;
     }
-    const SchemaInference::Result inferred = SchemaInference::infer(m_samples->lines());
-    if (!inferred.ok()) {
-        m_detectFailure = inferred.failureText.isEmpty() ? SchemaInference::failureText(inferred.failure)
-                                                         : inferred.failureText;
-        setEditMessage(m_detectFailure);
+    if (m_schemas && m_schemas->keyedFile()) {
         updateGuide();
         return false;
     }
-    const QString text = inferred.variants.first().templateText;
-    const int fields = int(columnsOf(text).size());
-    if (m_isNew) {
-        // Новая схема: шаг отмены — Ctrl+Z вернёт прежнее.
-        if (text != m_state.templateText.trimmed()) {
-            applyOperation(text, tr("Detect Fields"));
-            m_newIsWork = true;
-        }
-    } else if (!newFromTemplate(text, suggestedName())) {
+    if (!m_isNew && !resolveModified())
         return false;
-    }
-    m_detectedTemplate = text;
-    selectColumn(-1);
-    setEditMessage(fields == 1 ? tr("Detect Fields found no fields in these lines — select text in a line and "
-                                    "press Make Field.")
-                               : tr("Detected %1 fields in the lines of the log.").arg(fields));
+    startDetect(DetectManual);
+    setEditMessage(tr("Detecting fields…"));
+    updateGuide();
     updateChrome();
     return true;
 }
@@ -1737,6 +1847,8 @@ void SchemaEditorWindow::updateGuide()
     } else if (keyed) {
         guide = tr("This log is JSON Lines or logfmt: its fields are the keys of the lines, and a schema is not "
                    "needed. Choose the columns in the Log Fields panel.");
+    } else if (m_detectPending) {
+        guide = tr("Detecting fields…");
     } else if (!valid) {
         guide = tr("The text template has an error — it is shown in Advanced below. Fix it there or press "
                    "Ctrl+Z to undo.");
@@ -1774,7 +1886,7 @@ void SchemaEditorWindow::updateGuide()
     }
     m_guideText = guide;
     m_guide->setText(guide);
-    m_detectButton->setEnabled(m_view && !keyed && !m_samples->lines().isEmpty());
+    m_detectButton->setEnabled(m_view && !keyed && !m_samples->lines().isEmpty() && !m_detectPending);
     QFont f = m_detectButton->font();
     f.setBold(suggestDetect && m_detectButton->isEnabled());
     m_detectButton->setFont(f);

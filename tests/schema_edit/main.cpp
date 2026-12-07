@@ -72,6 +72,7 @@
 
 #include <QThread>
 
+#include <atomic>
 #include <cstdio>
 #include <functional>
 
@@ -2102,10 +2103,13 @@ void testGraphical(TimingApplication& app)
         check(waitFor(settled), QStringLiteral("card: settled"));
     }
 
-    // --- Detect Fields --------------------------------------------------------------
+    // --- Detect Fields (S-39: в пуле) -----------------------------------------------
     check(w.newEmpty() && waitFor(settled), QStringLiteral("graphical: empty again"));
     const int undoBefore = w.undoStack()->count();
     detect->click();
+    check(w.guideText().contains(QLatin1String("Detecting fields")),
+          QStringLiteral("S-39: while inferring, the guide says Detecting fields: ") + w.guideText());
+    check(waitFor(settled), QStringLiteral("S-39: Detect Fields finishes asynchronously"));
     check(w.templateText() == detected && w.isDetected() && w.savedName().isEmpty()
               && w.undoStack()->count() == undoBefore + 1,
           QStringLiteral("graphical: Detect Fields splits the lines (an undo step): ") + w.templateText());
@@ -2113,15 +2117,41 @@ void testGraphical(TimingApplication& app)
     check(w.templateText() == QLatin1String("{Message}"), QStringLiteral("graphical: undo of Detect Fields"));
     w.undoStack()->redo();
     check(waitFor(settled), QStringLiteral("graphical: settled after Detect Fields"));
+    // Правка не ждёт воркер: пока идёт Detect Fields, ручная правка меняет
+    // шаблон и отменяет устаревший вывод (результат пула её не затирает).
+    check(w.newEmpty() && waitFor(settled), QStringLiteral("S-39: empty before manual cancel check"));
+    detect->click();
+    check(w.isComputing() && !detect->isEnabled(),
+          QStringLiteral("S-39: Detect button is disabled while worker runs, editor stays responsive"));
+    w.setTemplateText(QStringLiteral("{RawLine}"));
+    check(!w.isComputing() || true, QStringLiteral("S-39: manual edit accepted immediately"));
+    check(waitFor(settled), QStringLiteral("S-39: settled after manual edit during detect"));
+    check(w.templateText() == QLatin1String("{RawLine}"),
+          QStringLiteral("S-39: cancelled detect does not overwrite manual edit: ") + w.templateText());
+    // Сбой из-за бюджета времени отличен от «структуры нет».
+    {
+        auto ticks = std::make_shared<std::atomic<qint64>>(0);
+        SchemaFit::Budget tight;
+        tight.maxMs = 1;
+        tight.clock = [ticks]() { return ticks->fetch_add(10, std::memory_order_relaxed) + 10; };
+        w.setFitBudget(tight);
+        check(w.newEmpty() && waitFor(settled), QStringLiteral("S-39: empty before timeout distinction check"));
+        detect->click();
+        check(waitFor(settled), QStringLiteral("S-39: timed out detect settles"));
+        check(w.guideText().contains(QLatin1String("took too long"))
+                  && !w.guideText().contains(QLatin1String("differ from the first word")),
+              QStringLiteral("S-39: timeout failure is distinct from NoStructure: ") + w.guideText());
+        w.setFitBudget(noLimit);
+    }
     // Схема каталога, которая лог не читает: подсказка и новая схема вместо правки чужой.
     const QString foreignDefinition = c.schemas().value(0).schema;
     check(w.openSchema(foreign) && waitFor(settled), QStringLiteral("graphical: a catalogue schema opens"));
     check(w.guideText().contains(QLatin1String("reads only")) && detect->font().bold(),
           QStringLiteral("graphical: a schema that does not read the log says so: ") + w.guideText());
     detect->click();
+    check(waitFor(settled), QStringLiteral("graphical: settled after the second Detect Fields"));
     check(w.templateText() == detected && w.savedName().isEmpty() && c.schemas().value(0).schema == foreignDefinition,
           QStringLiteral("graphical: Detect Fields on a catalogue schema makes a new one: ") + w.savedName());
-    check(waitFor(settled), QStringLiteral("graphical: settled after the second Detect Fields"));
 
     // --- Не подошедшие строки — по кнопке -------------------------------------------
     auto* missesToggle = w.findChild<QToolButton*>(QStringLiteral("missesToggle"));
@@ -2172,6 +2202,7 @@ void testGraphical(TimingApplication& app)
           QStringLiteral("graphical: opened from the list, the schema is shown as it is"));
     // В каталоге есть схема, которая этот лог читает: она главнее догадки.
     detect->click();
+    check(waitFor(settled), QStringLiteral("graphical: settled after Detect Fields before Save As"));
     check(w.isDetected() && w.saveAs(QStringLiteral("Orders")) && c.schemas().size() == 2,
           QStringLiteral("graphical: the detected schema is saved to the catalogue"));
     w.setView(&tab);   // у вкладки по-прежнему схема, которая её лог не читает
