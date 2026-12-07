@@ -116,6 +116,8 @@ public:
     // концом — последняя видимая. -1 — ключ не действителен или не видно ни
     // одной строки. Цена — как у rowForKey.
     virtual int nearestRowForKey(const RecordKey& key) const = 0;
+    // Запись по ключу независимо от фильтра (nullptr — строки нет в данных).
+    virtual std::shared_ptr<LogEntry> entryForKey(const RecordKey& key) const = 0;
 
     // Синхронный поиск текста (быстрый поиск: подстрока, слово целиком,
     // регекс) в видимых строках; -1 — не найдено. Одна реализация на оба

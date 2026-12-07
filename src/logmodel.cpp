@@ -656,6 +656,11 @@ int LogModel::nearestRowForKey(const RecordKey& key) const
     return m_store->nearestRowForKey(key);
 }
 
+std::shared_ptr<LogEntry> LogModel::entryForKey(const RecordKey& key) const
+{
+    return m_store->entryForKey(key);
+}
+
 int LogModel::findRowWithLevel(LogLevelMask levels, int startRow, bool forward,
                                bool wrapAround) const
 {
@@ -922,6 +927,11 @@ QString LogModel::formatDisplayMessage(const LogEntry& entry) const
         return entry.message();
     return formatDisplayText(entry.message(), fields, m_fieldFilterEnabled,
                              m_visibleFieldIndexes, m_fileSchemas.forFile(entry.sourceFile().get()));
+}
+
+QString LogModel::displayTextForEntry(const LogEntry& entry) const
+{
+    return formatDisplayMessage(entry);
 }
 
 QString LogModel::shownTextNoRequest(int row) const

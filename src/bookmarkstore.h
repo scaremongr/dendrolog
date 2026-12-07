@@ -106,6 +106,13 @@ public:
     // nullptr — нет такой.
     const Bookmark* find(int id) const;
 
+    enum class ReportFormat {
+        Markdown,
+        PlainText,
+    };
+    QString formatReport(ReportFormat format) const;
+    static bool saveReport(const QString& filePath, const QString& content, QString* error = nullptr);
+
     // ---- По видимой строке ------------------------------------------------------
     // Живая закладка на видимой строке; -1 — нет. O(1).
     int idAtRow(int row) const;

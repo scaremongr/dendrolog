@@ -17,6 +17,13 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Bookmark investigation report (Copy & Save)** (F-21). Added **Copy as Report**
+  (with a menu to choose Markdown or plain text) and **Save Report…** to the
+  *Bookmarks* panel (`BookmarkStore::formatReport` / `BookmarkStore::saveReport`).
+  Reports preserve panel order, include timestamps, file and line numbers
+  (naming each file on merged tabs), currently displayed text (`SelectedFields`),
+  saved previews for unloaded/missing lines, and trimmed notes.
+
 - **Quick time intervals in Time Filter, Timeline, and row menu** (U-66).
   Added one-click **Last 5 min**, **15 min**, **1 h**, and **24 h** buttons
   to the *Time Range Filter* dock and matching actions to the *Timeline*

@@ -49,6 +49,7 @@ public:
     RecordKey keyAt(int visibleRow) const override;
     int rowForKey(const RecordKey& key) const override;
     int nearestRowForKey(const RecordKey& key) const override;
+    std::shared_ptr<LogEntry> entryForKey(const RecordKey& key) const override;
     LogScanSnapshot scanSnapshot(bool filteredOnly) const override;
     void applyFilter() override;
     void cancelPendingFilter(bool wait) override;

@@ -779,6 +779,15 @@ int ResidentLogStore::rowForKey(const RecordKey& key) const
     return exact ? row : -1;
 }
 
+std::shared_ptr<LogEntry> ResidentLogStore::entryForKey(const RecordKey& key) const
+{
+    if (!key.isValid())
+        return {};
+    bool exact = false;
+    const int index = lowerBoundForKey(m_allEntries, key, &exact);
+    return exact ? m_allEntries.at(index) : std::shared_ptr<LogEntry>{};
+}
+
 int ResidentLogStore::nearestRowForKey(const RecordKey& key) const
 {
     if (!key.isValid() || m_filteredEntries.isEmpty())

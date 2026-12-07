@@ -94,6 +94,10 @@ private:
     // Убрать все карточки, сохранив недописанные заметки в хранилище
     // уходящей вкладки (до смены m_logView).
     void dropCards();
+    void initReportControls(class CardFrame* headerCard);
+    void flushCardNotes();
+    void copyReport(bool markdown);
+    void saveReport();
 
     QPointer<LogViewWidget> m_logView;
     QList<QMetaObject::Connection> m_sourceConnections;
@@ -101,8 +105,11 @@ private:
     QVBoxLayout* m_cardsLayout = nullptr;
     QHash<int, BookmarkCard*> m_cards;
     QToolButton* m_clearButton = nullptr;
+    QToolButton* m_copyReportButton = nullptr;
+    QToolButton* m_saveReportButton = nullptr;
     MutedLabel* m_countLabel = nullptr;
     QTimer m_statusTimer;
+    bool m_flushingNotes = false;
 };
 
 #endif // BOOKMARKPANELWIDGET_H

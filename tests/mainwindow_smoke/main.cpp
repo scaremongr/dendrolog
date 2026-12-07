@@ -6215,10 +6215,68 @@ void scenarioBookmarkNote(MainWindow& win, const Fixtures& fx)
 
     auto* bookmarkDock = dock(win, "bookmarksDockWidget");
     showDock(win, bookmarkDock);
-    bool inCard = false;
-    for (QLineEdit* e : bookmarkDock->findChildren<QLineEdit*>(QStringLiteral("bookmarkNote")))
-        inCard = inCard || e->text() == QStringLiteral("edited note");
-    check(inCard, QStringLiteral("the bookmark card shows the note"));
+    QLineEdit* noteEdit = nullptr;
+    for (QLineEdit* e : bookmarkDock->findChildren<QLineEdit*>(QStringLiteral("bookmarkNote"))) {
+        if (e->text() == QStringLiteral("edited note"))
+            noteEdit = e;
+    }
+    check(noteEdit != nullptr, QStringLiteral("the bookmark card shows the note"));
+    if (noteEdit) {
+        noteEdit->setText(QStringLiteral("live draft note"));
+        check(store.find(id) && store.find(id)->note == QStringLiteral("edited note"),
+              QStringLiteral("draft note stays unsubmitted until action"));
+        auto* copyBtn = bookmarkDock->findChild<QToolButton*>(QStringLiteral("bookmarkCopyReportButton"));
+        auto* saveBtn = bookmarkDock->findChild<QToolButton*>(QStringLiteral("bookmarkSaveReportButton"));
+        auto* plainAct = bookmarkDock->findChild<QAction*>(QStringLiteral("bookmarkCopyPlainTextAction"));
+        check(copyBtn && copyBtn->isEnabled() && saveBtn && saveBtn->isEnabled() && plainAct,
+              QStringLiteral("bookmark report controls exist and are enabled"));
+
+        QApplication::clipboard()->clear();
+        if (copyBtn)
+            copyBtn->click();
+        const QString mdClip = QApplication::clipboard()->text();
+        check(mdClip.startsWith(QStringLiteral("# Bookmarks")) && mdClip.contains(QStringLiteral("> live draft note")),
+              QStringLiteral("Copy as Report flushes live note and copies Markdown"));
+        check(store.find(id) && store.find(id)->note == QStringLiteral("live draft note"),
+              QStringLiteral("Copy as Report flushed note into BookmarkStore"));
+
+        QApplication::clipboard()->clear();
+        if (plainAct)
+            plainAct->trigger();
+        const QString txtClip = QApplication::clipboard()->text();
+        check(txtClip.startsWith(QStringLiteral("Bookmarks")) && !txtClip.startsWith(QStringLiteral("#"))
+                  && txtClip.contains(QStringLiteral("Note: live draft note")),
+              QStringLiteral("Copy as Plain Text copies plain text report"));
+
+        QTemporaryDir reportDir;
+        const QString reportPath = reportDir.filePath(QStringLiteral("smoke-report.md"));
+        bool sawSaveDlg = false;
+        g_driver->expect([&](QWidget* w) {
+            auto* dlg = qobject_cast<QFileDialog*>(w);
+            sawSaveDlg = dlg != nullptr;
+            if (!dlg) {
+                DialogDriver::close(w);
+                return;
+            }
+            typeFileName(dlg, reportPath);
+        });
+        if (saveBtn)
+            saveBtn->click();
+        g_driver->dropExpectations();
+        QFile savedReport(reportPath);
+        check(sawSaveDlg && savedReport.open(QIODevice::ReadOnly)
+                  && QString::fromUtf8(savedReport.readAll()).contains(QStringLiteral("> live draft note")),
+              QStringLiteral("Save Report writes report file atomically"));
+
+        store.setNote(id, QStringLiteral("edited note"));
+        check(waitFor([&]() {
+            for (QLineEdit* e : bookmarkDock->findChildren<QLineEdit*>(QStringLiteral("bookmarkNote")))
+                if (e->text() == QStringLiteral("edited note"))
+                    return true;
+            return false;
+        }, 5000), QStringLiteral("bookmark card shows restored note"));
+    }
+    QApplication::clipboard()->clear();
     showDock(win, bookmarkDock, false);
 }
 

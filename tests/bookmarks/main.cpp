@@ -34,6 +34,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
@@ -1011,6 +1012,125 @@ static void checkMergeTabs(const QDir& dir, const QString& name, const QString& 
     checkRoles(*dst.model(), lines, QStringLiteral("отметки после объединения"));
 }
 
+static void checkReport(const QDir& dir, const QString& name, const QString& schema)
+{
+    g_context = name + QStringLiteral(" / отчёт по закладкам");
+    QByteArray aBytes;
+    aBytes += record(0, "INFO", "alpha start");
+    aBytes += record(5, "ERROR", "code ```triple``` inside");
+    aBytes += record(10, "WARN", "hidden warn line");
+    const QString aPath = writeFile(dir, name + "-report-a.log", aBytes);
+    const QString bPath = writeFile(dir, name + "-report-b.log",
+        record(7, "INFO", "beta middle line"));
+
+    LogViewWidget tab;
+    tab.setParserPattern(schema);
+    tab.addLogFile(aPath);
+    CHECK(settled(tab), QStringLiteral("загрузка одиночного файла"));
+    LogModel& model = *tab.model();
+    const QStringList cols = testdocs::schemaColumns(schema);
+    CHECK(!cols.isEmpty(), QStringLiteral("схема содержит колонки"));
+    model.setAvailableFields(cols);
+    model.setFieldDisplaySelection(true, { int(cols.size()) - 1 });
+
+    BookmarkStore& store = tab.bookmarks();
+    const int id1 = store.add(rowOfLine(model, aPath, 1), QStringLiteral("  check `a` & note  "));
+    const int id2 = store.add(rowOfLine(model, aPath, 2));
+    const int id3 = store.add(rowOfLine(model, aPath, 3), QStringLiteral("multi\n  line note"));
+    CHECK(id1 >= 0 && id2 >= 0 && id3 >= 0, QStringLiteral("три закладки созданы"));
+
+    model.setLogLevelFilter({ LogLevel::Info, LogLevel::Error });
+    CHECK(settled(tab), QStringLiteral("WARN скрыт фильтром"));
+    CHECK(store.status(id3) == BookmarkStore::Status::Hidden, QStringLiteral("строка 3 в статусе Hidden"));
+    const auto hiddenEntry = model.entryForKey(store.find(id3)->key);
+    CHECK(hiddenEntry != nullptr, QStringLiteral("entryForKey возвращает скрытую запись"));
+    const QString hiddenShown = hiddenEntry ? model.displayTextForEntry(*hiddenEntry) : QString();
+    CHECK(!hiddenShown.isEmpty() && hiddenShown != hiddenEntry->message(),
+          QStringLiteral("displayTextForEntry применяет SelectedFields: %1").arg(hiddenShown));
+
+    const QString aName = QFileInfo(aPath).fileName();
+    const QString bName = QFileInfo(bPath).fileName();
+    const QString md = store.formatReport(BookmarkStore::ReportFormat::Markdown);
+    const QString txt = store.formatReport(BookmarkStore::ReportFormat::PlainText);
+    CHECK(md.startsWith(QStringLiteral("# Bookmarks — ") + aName + QLatin1Char('\n')),
+          QStringLiteral("Markdown заголовок одного файла"));
+    CHECK(md.contains(QStringLiteral("## Line 1 — ")) && md.contains(QStringLiteral("> check `a` & note"))
+              && !md.contains(QStringLiteral(">   check")),
+          QStringLiteral("Markdown цитата заметки обрезана по краям"));
+    CHECK(md.contains(QStringLiteral("## Line 2 — ")) && md.contains(QStringLiteral("````\n")),
+          QStringLiteral("Markdown увеличивает забор из бэктиков при ``` в строке"));
+    CHECK(md.contains(QStringLiteral("## Line 3 — ")) && md.contains(hiddenShown)
+              && md.contains(QStringLiteral("> multi\n>   line note")),
+          QStringLiteral("Markdown показывает скрытую строку через SelectedFields и многострочную заметку"));
+    CHECK(txt.startsWith(QStringLiteral("Bookmarks — ") + aName + QLatin1Char('\n'))
+              && !txt.contains(QStringLiteral("# Bookmarks")),
+          QStringLiteral("PlainText заголовок без решётки"));
+    CHECK(txt.contains(QStringLiteral("Note: check `a` & note")) && txt.contains(hiddenShown),
+          QStringLiteral("PlainText содержит заметку и скрытую строку"));
+
+    // Слитая вкладка: формат file:N и оба имени файлов в заголовке.
+    tab.addLogFile(bPath);
+    CHECK(settled(tab), QStringLiteral("добавлен второй файл"));
+    const int idB = store.add(rowOfLine(model, bPath, 1), QStringLiteral("from beta"));
+    CHECK(idB >= 0, QStringLiteral("закладка во втором файле"));
+    const QString mdMerged = store.formatReport(BookmarkStore::ReportFormat::Markdown);
+    CHECK(mdMerged.contains(aName) && mdMerged.contains(bName)
+              && mdMerged.contains(QStringLiteral("## ") + aName + QStringLiteral(":1"))
+              && mdMerged.contains(QStringLiteral("## ") + bName + QStringLiteral(":1"))
+              && !mdMerged.contains(QStringLiteral("## Line 1")),
+          QStringLiteral("слитая вкладка использует формат file:line"));
+
+    // Проверка saveReport (атомарная запись и ошибка неверного каталога).
+    const QString reportPath = dir.filePath(name + QStringLiteral("-report.md"));
+    QString saveErr;
+    CHECK(BookmarkStore::saveReport(reportPath, mdMerged, &saveErr) && saveErr.isEmpty(),
+          QStringLiteral("saveReport записывает отчёт: ") + saveErr);
+    QFile savedFile(reportPath);
+    CHECK(savedFile.open(QIODevice::ReadOnly) && QString::fromUtf8(savedFile.readAll()) == mdMerged,
+          QStringLiteral("saveReport сохранил точный UTF-8 текст"));
+    QString failErr;
+    CHECK(!BookmarkStore::saveReport(dir.filePath(QStringLiteral("no-such-dir/report.md")), mdMerged, &failErr)
+              && !failErr.isEmpty(),
+          QStringLiteral("saveReport сообщает об ошибке при несуществующем каталоге"));
+
+    // Статусы Pending и Missing используют сохранённый preview и пометку статуса.
+    const QString missPath = writeFile(dir, name + "-report-miss.log",
+        record(0, "INFO", "original missed line"));
+    QJsonArray statesJson;
+    {
+        LogViewWidget temp;
+        temp.setParserPattern(schema);
+        temp.addLogFile(missPath);
+        CHECK(settled(temp), QStringLiteral("подготовка Pending/Missing"));
+        temp.bookmarks().add(rowOfLine(*temp.model(), missPath, 1), QStringLiteral("note for missing"));
+        for (const BookmarkState& s : temp.bookmarks().states())
+            statesJson.append(s.toJson());
+    }
+    CHECK(writeBytes(missPath, record(0, "ERROR", "completely different rewritten line")),
+          QStringLiteral("перезапись для Missing"));
+
+    LogViewWidget restoreTab;
+    restoreTab.setParserPattern(schema);
+    CHECK(statesJson.size() == 1, QStringLiteral("сохранено 1 состояние"));
+    const int restoredId = restoreTab.bookmarks().restore(*BookmarkState::fromJson(statesJson.at(0).toObject()));
+    CHECK(restoreTab.bookmarks().status(restoredId) == BookmarkStore::Status::Pending,
+          QStringLiteral("до загрузки статус Pending"));
+    const QString pendingReport = restoreTab.bookmarks().formatReport(BookmarkStore::ReportFormat::Markdown);
+    CHECK(pendingReport.contains(QStringLiteral("line not loaded"))
+              && pendingReport.contains(QStringLiteral("original missed line")),
+          QStringLiteral("Pending-отчёт содержит preview и 'line not loaded'"));
+
+    restoreTab.addLogFile(missPath);
+    CHECK(settled(restoreTab), QStringLiteral("загрузка перезаписанного файла"));
+    pump(5);
+    CHECK(restoreTab.bookmarks().status(restoredId) == BookmarkStore::Status::Missing,
+          QStringLiteral("после несовпадения отпечатка статус Missing"));
+    const QString missingReport = restoreTab.bookmarks().formatReport(BookmarkStore::ReportFormat::PlainText);
+    CHECK(missingReport.contains(QStringLiteral("line not found"))
+              && missingReport.contains(QStringLiteral("original missed line")),
+          QStringLiteral("Missing-отчёт содержит preview и 'line not found'"));
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1051,6 +1171,7 @@ int main(int argc, char** argv)
     checkHiddenEncodingChange(dir, QStringLiteral("resident"), schema);
     checkPartialLine(dir, QStringLiteral("resident"), schema);
     checkMergeTabs(dir, QStringLiteral("resident"), schema);
+    checkReport(dir, QStringLiteral("resident"), schema);
     settings.setIndexedThresholdMB(0);
     checkTab(dir, QStringLiteral("indexed"), schema);
     checkPlainRewrite(dir, QStringLiteral("indexed"), schema);
@@ -1059,6 +1180,7 @@ int main(int argc, char** argv)
     checkHiddenEncodingChange(dir, QStringLiteral("indexed"), schema);
     checkPartialLine(dir, QStringLiteral("indexed"), schema);
     checkMergeTabs(dir, QStringLiteral("indexed"), schema);
+    checkReport(dir, QStringLiteral("indexed"), schema);
     settings.setIndexedThresholdMB(512);
     checkSaveRestore(dir, schema);
     checkPanelLifecycle(dir, schema);

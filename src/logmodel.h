@@ -296,6 +296,7 @@ public:
     RecordKey keyAt(int visibleRow) const;
     int rowForKey(const RecordKey& key) const;
     int nearestRowForKey(const RecordKey& key) const;
+    std::shared_ptr<LogEntry> entryForKey(const RecordKey& key) const;
 
     // Ближайшая видимая строка с уровнем из levels или -1 (LogStore::findRowWithLevel).
     int findRowWithLevel(LogLevelMask levels, int startRow, bool forward,
@@ -446,6 +447,7 @@ private:
     QString formatDisplayMessage(const LogEntry& entry) const;
 
 public:
+    QString displayTextForEntry(const LogEntry& entry) const;
     // Текст строки row, как он показан СЕЙЧАС, без запроса полей у
     // FieldSource: Background-поля, которых нет в кэше, — сырой текст, и
     // строка в очередь показа не ставится (S-28, копирование фрагмента).

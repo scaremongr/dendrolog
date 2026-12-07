@@ -757,6 +757,14 @@ std::shared_ptr<LogEntry> IndexedLogStore::entryAt(int visibleRow) const
     return materializeEntry(rowToRef(visibleRow));
 }
 
+std::shared_ptr<LogEntry> IndexedLogStore::entryForKey(const RecordKey& key) const
+{
+    RowRef ref = 0;
+    if (!refForKey(key, &ref) || !refShown(ref))
+        return {};
+    return materializeEntry(ref);
+}
+
 LogEntryMeta IndexedLogStore::visibleMetaAt(int row) const
 {
     if (row < 0 || row >= visibleCount())

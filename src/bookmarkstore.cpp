@@ -2,7 +2,10 @@
 #include "logmodel.h"
 #include "recordlocator.h"
 
+#include <QDateTime>
+#include <QFileInfo>
 #include <QJsonValue>
+#include <QSaveFile>
 
 #include <algorithm>
 
@@ -449,4 +452,156 @@ std::optional<BookmarkState> BookmarkState::fromJson(const QJsonObject& json, QS
     if (!created.isUndefined() && !s.created.isValid())
         return fail(QStringLiteral("bad created time"));
     return s;
+}
+
+namespace {
+
+int maxBacktickRunLength(const QString& text)
+{
+    int maxRun = 0;
+    int run = 0;
+    for (const QChar ch : text) {
+        if (ch == QLatin1Char('`')) {
+            ++run;
+            if (run > maxRun)
+                maxRun = run;
+        } else {
+            run = 0;
+        }
+    }
+    return maxRun;
+}
+
+} // namespace
+
+QString BookmarkStore::formatReport(ReportFormat format) const
+{
+    const QVector<Bookmark> list = bookmarks();
+    if (list.isEmpty())
+        return QString();
+
+    QStringList files;
+    const LogModel& lm = model();
+    for (const auto& f : lm.labeledFiles()) {
+        if (!f.file)
+            continue;
+        const QString name = f.file->shortName().isEmpty()
+            ? QFileInfo(f.file->filePath).fileName()
+            : f.file->shortName();
+        if (!name.isEmpty() && !files.contains(name))
+            files.append(name);
+    }
+    if (files.isEmpty()) {
+        for (const Bookmark& b : list) {
+            const QString name = QFileInfo(b.filePath).fileName();
+            if (!name.isEmpty() && !files.contains(name))
+                files.append(name);
+        }
+    }
+
+    const bool multiFile = files.size() > 1;
+    const QString fileSummary = files.join(QStringLiteral(", "));
+    QStringList blocks;
+    blocks.reserve(list.size() + 1);
+    if (format == ReportFormat::Markdown) {
+        blocks << (fileSummary.isEmpty() ? QStringLiteral("# Bookmarks")
+                                         : QStringLiteral("# Bookmarks — %1").arg(fileSummary));
+    } else {
+        blocks << (fileSummary.isEmpty() ? QStringLiteral("Bookmarks")
+                                         : QStringLiteral("Bookmarks — %1").arg(fileSummary));
+    }
+
+    for (const Bookmark& b : list) {
+        const Status st = status(b.id);
+        const QString shortFile = (b.key.file && !b.key.file->shortName().isEmpty())
+            ? b.key.file->shortName()
+            : QFileInfo(b.filePath).fileName();
+        const QString loc = multiFile
+            ? QStringLiteral("%1:%2").arg(shortFile.isEmpty() ? b.filePath : shortFile).arg(b.line)
+            : QStringLiteral("Line %1").arg(b.line);
+
+        QStringList meta;
+        meta << loc;
+        if (b.key.hasTimestamp()) {
+            meta << QDateTime::fromMSecsSinceEpoch(b.key.timestampMs)
+                        .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+        }
+
+        std::shared_ptr<LogEntry> entry;
+        if (st == Status::Visible) {
+            const int row = visibleRow(b.id);
+            entry = (row >= 0) ? lm.entryAt(row) : lm.entryForKey(b.key);
+        } else if (st == Status::Hidden) {
+            entry = lm.entryForKey(b.key);
+            meta << QStringLiteral("hidden by filter");
+        } else if (st == Status::Pending) {
+            meta << QStringLiteral("line not loaded");
+        } else if (st == Status::Missing) {
+            meta << QStringLiteral("line not found");
+        }
+
+        QString lineText = entry ? lm.displayTextForEntry(*entry) : b.preview;
+        lineText.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        lineText.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+        while (lineText.endsWith(QLatin1Char('\n')))
+            lineText.chop(1);
+
+        QString trimmedNote = b.note.trimmed();
+        trimmedNote.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        trimmedNote.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+        if (format == ReportFormat::Markdown) {
+            QStringList itemParts;
+            itemParts << (QStringLiteral("## ") + meta.join(QStringLiteral(" — ")));
+            if (!trimmedNote.isEmpty()) {
+                const QStringList noteLines = trimmedNote.split(QLatin1Char('\n'));
+                QStringList quoted;
+                quoted.reserve(noteLines.size());
+                for (const QString& nl : noteLines)
+                    quoted << (nl.isEmpty() ? QStringLiteral(">") : QStringLiteral("> ") + nl);
+                itemParts << quoted.join(QLatin1Char('\n'));
+            }
+            const QString fence(qMax(3, maxBacktickRunLength(lineText) + 1), QLatin1Char('`'));
+            itemParts << (fence + QLatin1Char('\n') + lineText + QLatin1Char('\n') + fence);
+            blocks << itemParts.join(QStringLiteral("\n\n"));
+        } else {
+            QStringList itemLines;
+            itemLines << meta.join(QStringLiteral(" — "));
+            if (!trimmedNote.isEmpty()) {
+                const QStringList noteLines = trimmedNote.split(QLatin1Char('\n'));
+                itemLines << (QStringLiteral("Note: ") + noteLines.first());
+                for (int i = 1; i < noteLines.size(); ++i)
+                    itemLines << (QStringLiteral("      ") + noteLines.at(i));
+            }
+            const QStringList bodyLines = lineText.split(QLatin1Char('\n'));
+            for (const QString& bl : bodyLines)
+                itemLines << (QStringLiteral("  ") + bl);
+            blocks << itemLines.join(QLatin1Char('\n'));
+        }
+    }
+
+    return blocks.join(QStringLiteral("\n\n")) + QLatin1Char('\n');
+}
+
+bool BookmarkStore::saveReport(const QString& filePath, const QString& content, QString* error)
+{
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    const QByteArray utf8 = content.toUtf8();
+    if (file.write(utf8) != utf8.size()) {
+        if (error)
+            *error = file.errorString();
+        file.cancelWriting();
+        return false;
+    }
+    if (!file.commit()) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    return true;
 }

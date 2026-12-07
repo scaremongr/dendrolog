@@ -6,10 +6,14 @@
 #include "logviewwidget.h"
 #include "shortcount.h"
 
+#include <QClipboard>
 #include <QEvent>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLineEdit>
+#include <QMenu>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -174,6 +178,7 @@ BookmarkPanelWidget::BookmarkPanelWidget(QWidget* parent)
     });
     controls->addWidget(m_clearButton);
     headerCard->rowsLayout()->addLayout(controls);
+    initReportControls(headerCard);
     rootLayout->addWidget(headerCard);
 
     m_cardsArea = new CardListArea(this);
@@ -199,17 +204,127 @@ void BookmarkPanelWidget::disconnectSource()
     m_sourceConnections.clear();
 }
 
+void BookmarkPanelWidget::initReportControls(CardFrame* headerCard)
+{
+    auto* reportControls = new QHBoxLayout();
+    m_copyReportButton = headerCard->makeToolButton(
+        tr("Copy as Report"),
+        tr("Copy all bookmarks of the current tab as a formatted report"));
+    m_copyReportButton->setObjectName(QStringLiteral("bookmarkCopyReportButton"));
+    m_copyReportButton->setPopupMode(QToolButton::MenuButtonPopup);
+    m_copyReportButton->setEnabled(false);
+
+    auto* copyMenu = new QMenu(m_copyReportButton);
+    QAction* copyMarkdown = copyMenu->addAction(tr("Copy as Markdown"));
+    copyMarkdown->setObjectName(QStringLiteral("bookmarkCopyMarkdownAction"));
+    QAction* copyPlainText = copyMenu->addAction(tr("Copy as Plain Text"));
+    copyPlainText->setObjectName(QStringLiteral("bookmarkCopyPlainTextAction"));
+    m_copyReportButton->setMenu(copyMenu);
+
+    connect(m_copyReportButton, &QToolButton::clicked, this, [this]() { copyReport(true); });
+    connect(copyMarkdown, &QAction::triggered, this, [this]() { copyReport(true); });
+    connect(copyPlainText, &QAction::triggered, this, [this]() { copyReport(false); });
+
+    m_saveReportButton = headerCard->makeToolButton(
+        tr("Save Report…"),
+        tr("Save the bookmark report of the current tab to a file"));
+    m_saveReportButton->setObjectName(QStringLiteral("bookmarkSaveReportButton"));
+    m_saveReportButton->setEnabled(false);
+    connect(m_saveReportButton, &QToolButton::clicked, this, &BookmarkPanelWidget::saveReport);
+
+    reportControls->addWidget(m_copyReportButton);
+    reportControls->addWidget(m_saveReportButton);
+    reportControls->addStretch(1);
+    headerCard->rowsLayout()->addLayout(reportControls);
+}
+
+void BookmarkPanelWidget::flushCardNotes()
+{
+    if (m_flushingNotes)
+        return;
+    BookmarkStore* store = m_logView ? &m_logView->bookmarks() : nullptr;
+    if (!store)
+        return;
+    QVector<QPair<int, QString>> pending;
+    for (BookmarkCard* card : std::as_const(m_cards)) {
+        // Заметка, которую набирали без Enter, должна попасть в хранилище
+        // до формирования отчёта или смены вкладки.
+        if (const Bookmark* b = store->find(card->bookmarkId()); b && b->note != card->noteText())
+            pending.append({ card->bookmarkId(), card->noteText() });
+    }
+    if (pending.isEmpty())
+        return;
+    m_flushingNotes = true;
+    QPointer<LogViewWidget> view = m_logView;
+    for (const auto& [id, note] : std::as_const(pending)) {
+        if (!view)
+            break;
+        view->bookmarks().setNote(id, note);
+    }
+    m_flushingNotes = false;
+}
+
+void BookmarkPanelWidget::copyReport(bool markdown)
+{
+    if (!m_logView)
+        return;
+    flushCardNotes();
+    const BookmarkStore& store = m_logView->bookmarks();
+    if (store.isEmpty())
+        return;
+    const QString text = store.formatReport(markdown ? BookmarkStore::ReportFormat::Markdown
+                                                     : BookmarkStore::ReportFormat::PlainText);
+    if (text.isEmpty())
+        return;
+    if (QClipboard* clipboard = QGuiApplication::clipboard())
+        clipboard->setText(text);
+    emit statusMessage(markdown ? tr("Bookmark report copied as Markdown")
+                                : tr("Bookmark report copied as plain text"));
+}
+
+void BookmarkPanelWidget::saveReport()
+{
+    if (!m_logView)
+        return;
+    flushCardNotes();
+    const BookmarkStore& store = m_logView->bookmarks();
+    if (store.isEmpty())
+        return;
+
+    QFileDialog dlg(this, tr("Save Bookmark Report"));
+    dlg.setAcceptMode(QFileDialog::AcceptSave);
+    const QString mdFilter = tr("Markdown (*.md)");
+    const QString txtFilter = tr("Text files (*.txt)");
+    dlg.setNameFilters({ mdFilter, txtFilter, tr("All files (*)") });
+    dlg.selectNameFilter(mdFilter);
+    dlg.setDefaultSuffix(QStringLiteral("md"));
+    connect(&dlg, &QFileDialog::filterSelected, &dlg, [&](const QString& filter) {
+        dlg.setDefaultSuffix(filter == txtFilter ? QStringLiteral("txt") : QStringLiteral("md"));
+    });
+    if (dlg.exec() != QDialog::Accepted || !m_logView || dlg.selectedFiles().isEmpty())
+        return;
+
+    const BookmarkStore& liveStore = m_logView->bookmarks();
+    const QString filePath = dlg.selectedFiles().constFirst();
+    const bool plainText = filePath.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive)
+        || (!filePath.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)
+            && !filePath.endsWith(QStringLiteral(".markdown"), Qt::CaseInsensitive)
+            && dlg.selectedNameFilter() == txtFilter);
+    const QString content = liveStore.formatReport(plainText ? BookmarkStore::ReportFormat::PlainText
+                                                             : BookmarkStore::ReportFormat::Markdown);
+    QString error;
+    if (!BookmarkStore::saveReport(filePath, content, &error)) {
+        QMessageBox::warning(this, tr("Save Bookmark Report"),
+                             tr("Could not save report: %1").arg(error));
+        return;
+    }
+    emit statusMessage(tr("Bookmark report saved to %1").arg(QFileInfo(filePath).fileName()));
+}
+
 void BookmarkPanelWidget::dropCards()
 {
-    BookmarkStore* store = m_logView ? &m_logView->bookmarks() : nullptr;
+    flushCardNotes();
     for (BookmarkCard* card : std::as_const(m_cards)) {
-        // Заметка, которую набирали без Enter, принадлежит уходящей вкладке;
-        // потом карточка молчит — уход фокуса при скрытии прислал бы
-        // editingFinished уже в контексте новой вкладки (id там другие).
-        if (store) {
-            if (const Bookmark* b = store->find(card->bookmarkId()); b && b->note != card->noteText())
-                store->setNote(card->bookmarkId(), card->noteText());
-        }
         card->disconnect(this);
         card->blockSignals(true);
         m_cardsLayout->removeWidget(card);
@@ -299,7 +414,10 @@ void BookmarkPanelWidget::rebuild()
 
     m_countLabel->setText(list.isEmpty() ? tr("No bookmarks")
                                          : ShortCount::plural(list.size(), u"bookmark", u"bookmarks", true));
-    m_clearButton->setEnabled(!list.isEmpty());
+    const bool hasBookmarks = !list.isEmpty();
+    m_clearButton->setEnabled(hasBookmarks);
+    m_copyReportButton->setEnabled(hasBookmarks);
+    m_saveReportButton->setEnabled(hasBookmarks);
     refreshStatuses();
 }
 
