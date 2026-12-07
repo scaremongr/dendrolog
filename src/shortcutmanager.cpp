@@ -33,6 +33,8 @@ ShortcutManager::ShortcutManager()
         { QStringLiteral("findWholeWord"), tr("Quick search: whole word (toggle)"),   QKeySequence(Qt::ALT | Qt::Key_W) },
         { QStringLiteral("findRegex"),     tr("Quick search: regular expression (toggle)"), QKeySequence(Qt::ALT | Qt::Key_R) },
         { QStringLiteral("goTo"),        tr("Go to line or time…"),       QKeySequence(Qt::CTRL | Qt::Key_G) },
+        // То же время в другой вкладке (U-26).
+        { QStringLiteral("sameTimeInTab"), tr("Same time in another tab…"), QKeySequence() },
         // История переходов (R-7): как «назад / вперёд» в браузере.
         { QStringLiteral("navigateBack"),    tr("Navigate back (navigation history)"),    QKeySequence(Qt::ALT | Qt::Key_Left) },
         { QStringLiteral("navigateForward"), tr("Navigate forward (navigation history)"), QKeySequence(Qt::ALT | Qt::Key_Right) },

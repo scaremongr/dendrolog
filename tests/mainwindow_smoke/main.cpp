@@ -94,6 +94,7 @@
 #include <QFileDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QTableView>
 #include <QMenuBar>
@@ -3083,7 +3084,7 @@ void scenarioMenuStructure(MainWindow& win)
             check(topMenuOf(win, a) == menu, QStringLiteral("%1 is in the %2 menu (found in '%3')")
                                                  .arg(id, menu, topMenuOf(win, a)));
     };
-    for (const char* id : {"goTo", "navigateBack", "navigateForward", "nextError", "prevError",
+    for (const char* id : {"goTo", "sameTimeInTab", "navigateBack", "navigateForward", "nextError", "prevError",
                            "nextWarning", "prevWarning", "toggleBookmark", "nextBookmark",
                            "prevBookmark", "timeZero", "nextTimeGap", "prevTimeGap",
                            "goToNewLines"})
@@ -3123,6 +3124,8 @@ void checkTabCommands(MainWindow& win, const QString& stage)
                            "fullLog", "levelFatal", "levelError", "levelWarn", "levelInfo",
                            "levelDebug", "levelTrace", "levelAll", "resetFilters"})
         expect(command(win, QString::fromLatin1(id)), QString::fromLatin1(id), haveTab);
+    expect(command(win, QStringLiteral("sameTimeInTab")), QStringLiteral("sameTimeInTab"),
+           haveTab && tabs(win)->count() > 1);
     for (const char* name : {"saveSessionAction", "applySchemaToAllTabs"})
         expect(win.findChild<QAction*>(QString::fromLatin1(name)), QString::fromLatin1(name), haveTab);
     expect(command(win, QStringLiteral("navigateBack")), QStringLiteral("navigateBack"),
@@ -3236,6 +3239,7 @@ void checkHelpShortcutTable()
         {QStringLiteral("Quick find: match case / whole word / regex"),
          {QStringLiteral("findMatchCase"), QStringLiteral("findWholeWord"), QStringLiteral("findRegex")}},
         {QStringLiteral("Go to line or time"), {QStringLiteral("goTo")}},
+        {QStringLiteral("Same time in another tab"), {QStringLiteral("sameTimeInTab")}},
         {QStringLiteral("Navigate back / forward"), {QStringLiteral("navigateBack"), QStringLiteral("navigateForward")}},
         {QStringLiteral("Next / previous error (Error, Fatal)"), {QStringLiteral("nextError"), QStringLiteral("prevError")}},
         {QStringLiteral("Next / previous warning"), {QStringLiteral("nextWarning"), QStringLiteral("prevWarning")}},
@@ -7171,6 +7175,247 @@ void scenarioQuickTimeIntervals(MainWindow& win, const QDir& dir, bool indexed)
     QApplication::processEvents();
 }
 
+void scenarioSameTimeInTab(MainWindow& win, const QDir& dir, bool indexed)
+{
+    section(QStringLiteral("U-26: same time in another tab (%1)")
+                .arg(indexed ? QLatin1String("indexed") : QLatin1String("resident")));
+    const QString suffix = indexed ? QStringLiteral("idx") : QStringLiteral("res");
+    const QString srcPath = testdocs::writeFile(
+        dir, QStringLiteral("same-src-%1.log").arg(suffix),
+        QByteArrayLiteral(
+            "2026-03-05 10:00:00.000 [main] INFO - src line 0\n"
+            "2026-03-05 10:00:05.000 [main] ERROR - src head\n"
+            "    at Worker::run(worker.cpp:42)\n"
+            "2026-03-05 10:00:15.000 [main] INFO - src tail\n"));
+    const QString dst1Path = testdocs::writeFile(
+        dir, QStringLiteral("same-dst1-%1.log").arg(suffix),
+        QByteArrayLiteral(
+            "2026-03-05 10:00:01.000 [main] INFO - dst1 early\n"
+            "2026-03-05 10:00:05.000 [main] INFO - dst1 exact\n"
+            "2026-03-05 10:00:10.000 [main] INFO - dst1 late\n"));
+    const QString dst2Path = testdocs::writeFile(
+        dir, QStringLiteral("same-dst2-%1.log").arg(suffix),
+        QByteArrayLiteral(
+            "2026-03-05 10:00:02.000 [main] INFO - dst2 early\n"
+            "2026-03-05 10:00:06.000 [main] INFO - dst2 next\n"
+            "2026-03-05 10:00:12.000 [main] INFO - dst2 late\n"));
+    const QString plainPath = testdocs::writeFile(
+        dir, QStringLiteral("same-plain-%1.log").arg(suffix),
+        QByteArrayLiteral("plain untimed line\nsecond plain line\n"));
+
+    // 1) Isolated window: 1 tab -> command disabled and no row submenu; 2 tabs -> direct jump without dialog.
+    {
+        MainWindow twoWin;
+        showWindow(twoWin);
+        twoWin.startUp(OpenRouting::parseCommandLine({ QStringLiteral("--new-instance"), srcPath }), false);
+        check(waitFor([&]() { return tabs(twoWin)->count() == 1; }) && waitAllLoaded(twoWin),
+              QStringLiteral("U-26: isolated window opens first tab"));
+        QAction* singleAct = command(twoWin, QStringLiteral("sameTimeInTab"));
+        check(singleAct && !singleAct->isEnabled(), QStringLiteral("U-26: sameTimeInTab disabled with 1 tab"));
+        if (auto* srcView = currentTab(twoWin)->view()) {
+            srcView->goToRow(1, NavKind::Other);
+            QApplication::processEvents();
+            const QRect r = srcView->visualRect(currentTab(twoWin)->model()->index(1, 0));
+            std::unique_ptr<QMenu> menu(srcView->createContextMenu(r.center()));
+            check(menu && !menu->findChild<QMenu*>(QStringLiteral("sameTimeInTabMenu")),
+                  QStringLiteral("U-26: row submenu omitted when only 1 tab is open"));
+        }
+
+        twoWin.openCommandLine(OpenRouting::parseCommandLine({dst1Path}));
+        check(waitFor([&]() { return tabs(twoWin)->count() == 2; }) && waitAllLoaded(twoWin),
+              QStringLiteral("U-26: second tab opens in isolated window"));
+        check(singleAct && singleAct->isEnabled(), QStringLiteral("U-26: sameTimeInTab enabled with 2 tabs"));
+
+        LogViewWidget* twoSrc = tabAt(twoWin, 0);
+        LogViewWidget* twoDst = tabAt(twoWin, 1);
+        tabs(twoWin)->setCurrentWidget(twoDst);
+        twoDst->view()->goToRow(0, NavKind::Other);
+        check(testdocs::settle(*twoDst->model()), QStringLiteral("U-26: twoDst settled"));
+
+        tabs(twoWin)->setCurrentWidget(twoSrc);
+        twoSrc->view()->clearSelection();
+        twoSrc->view()->setCurrentIndex(QModelIndex());
+        QApplication::processEvents();
+        if (singleAct)
+            singleAct->trigger();
+        check(statusText(twoWin).contains(QStringLiteral("Select a line with a timestamp")),
+              QStringLiteral("U-26: asks to select line when none is selected (%1)").arg(statusText(twoWin)));
+
+        twoSrc->view()->goToRow(1, NavKind::Other);
+        QApplication::processEvents();
+        if (singleAct)
+            singleAct->trigger();
+        check(waitFor([&]() {
+                  return currentTab(twoWin) == twoDst && twoDst->view()->userSelectedRow() == 1;
+              }, 3000) && statusText(twoWin).contains(QStringLiteral("Jumped to 10:00:05.000")),
+              QStringLiteral("U-26: 2-tab jump lands directly on exact row 1 (%1)").arg(statusText(twoWin)));
+        command(twoWin, QStringLiteral("navigateBack"))->trigger();
+        check(waitFor([&]() { return twoDst->view()->userSelectedRow() == 0; }, 3000),
+              QStringLiteral("U-26: Navigate Back returns target tab to row 0"));
+        twoWin.close();
+    }
+
+    // 2) Main window (3+ tabs): picker dialog, row submenu on continuation line, source+target history, untimed handling.
+    QWidget* prevCurrent = tabs(win)->currentWidget();
+    const int tabsBefore = tabs(win)->count();
+    win.openCommandLine(OpenRouting::parseCommandLine({srcPath}));
+    win.openCommandLine(OpenRouting::parseCommandLine({dst1Path}));
+    win.openCommandLine(OpenRouting::parseCommandLine({dst2Path}));
+    win.openCommandLine(OpenRouting::parseCommandLine({plainPath}));
+    const int srcIdx = tabIndexForFile(win, srcPath);
+    const int dst1Idx = tabIndexForFile(win, dst1Path);
+    const int dst2Idx = tabIndexForFile(win, dst2Path);
+    const int plainIdx = tabIndexForFile(win, plainPath);
+    check(srcIdx >= 0 && dst1Idx >= 0 && dst2Idx >= 0 && plainIdx >= 0 && waitAllLoaded(win),
+          QStringLiteral("U-26: test tabs open in main window"));
+
+    if (srcIdx >= 0 && dst1Idx >= 0 && dst2Idx >= 0 && plainIdx >= 0) {
+        LogViewWidget* srcTab = tabAt(win, srcIdx);
+        LogViewWidget* dst1Tab = tabAt(win, dst1Idx);
+        LogViewWidget* dst2Tab = tabAt(win, dst2Idx);
+        LogViewWidget* plainTab = tabAt(win, plainIdx);
+
+        tabs(win)->setCurrentWidget(dst2Tab);
+        dst2Tab->view()->goToRow(0, NavKind::Other);
+        QApplication::processEvents();
+
+        tabs(win)->setCurrentWidget(srcTab);
+        srcTab->view()->goToRow(1, NavKind::Other);
+        QApplication::processEvents();
+
+        bool pickerShown = false;
+        bool pickedDst2 = false;
+        const QString dst2Label = tabs(win)->tabText(dst2Idx);
+        g_driver->expect([&](QWidget* w) {
+            pickerShown = w && w->objectName() == QLatin1String("sameTimeTabDialog");
+            auto* list = w ? w->findChild<QListWidget*>(QStringLiteral("sameTimeTabList")) : nullptr;
+            if (list) {
+                for (int r = 0; r < list->count(); ++r) {
+                    if (list->item(r)->text() == dst2Label) {
+                        list->setCurrentRow(r);
+                        pickedDst2 = true;
+                        break;
+                    }
+                }
+            }
+            if (auto* dlg = qobject_cast<QDialog*>(w))
+                dlg->accept();
+        });
+        QAction* act = command(win, QStringLiteral("sameTimeInTab"));
+        if (act)
+            act->trigger();
+        check(waitFor([&]() {
+                  return pickerShown && pickedDst2 && currentTab(win) == dst2Tab
+                      && dst2Tab->view()->userSelectedRow() == 1;
+              }, 5000) && statusText(win).contains(QStringLiteral("No shown line at 10:00:05.000")),
+              QStringLiteral("U-26: tab picker jumps to next line 10:00:06.000 (%1)").arg(statusText(win)));
+        pressCommand(win, QStringLiteral("navigateBack"));
+        check(waitFor([&]() { return dst2Tab->view()->userSelectedRow() == 0; }, 3000),
+              QStringLiteral("U-26: Alt+Left returns dst2Tab to row 0"));
+
+        // Invoke context menu on continuation line (row 2 -> parent 10:00:05.000) while row 0 is selected.
+        tabs(win)->setCurrentWidget(srcTab);
+        srcTab->view()->goToRow(0, NavKind::Other);
+        QApplication::processEvents();
+        const QRect contRect = srcTab->view()->visualRect(srcTab->model()->index(2, 0));
+        check(contRect.isValid(), QStringLiteral("U-26: continuation row visible for context menu"));
+        const QString dst1Label = tabs(win)->tabText(dst1Idx);
+        if (contRect.isValid()) {
+            std::unique_ptr<QMenu> menu(srcTab->view()->createContextMenu(contRect.center()));
+            auto* sameMenu = menu ? menu->findChild<QMenu*>(QStringLiteral("sameTimeInTabMenu")) : nullptr;
+            QAction* jumpDst1 = nullptr;
+            if (sameMenu) {
+                for (QAction* item : sameMenu->actions()) {
+                    if (plainText(item->text()) == dst1Label) {
+                        jumpDst1 = item;
+                        break;
+                    }
+                }
+            }
+            check(sameMenu && sameMenu->isEnabled() && jumpDst1 && jumpDst1->isEnabled(),
+                  QStringLiteral("U-26: context submenu enabled on continuation line"));
+            if (jumpDst1) {
+                jumpDst1->trigger();
+                check(waitFor([&]() {
+                          return currentTab(win) == dst1Tab && dst1Tab->view()->userSelectedRow() == 1;
+                      }, 3000) && statusText(win).contains(QStringLiteral("Jumped to 10:00:05.000")),
+                      QStringLiteral("U-26: continuation line jumps via context menu (%1)").arg(statusText(win)));
+                tabs(win)->setCurrentWidget(srcTab);
+                check(srcTab->view()->userSelectedRow() == 2 && srcTab->navHistory().canGoBack(),
+                      QStringLiteral("U-26: source tab selects clicked line and records NavHistory"));
+                pressCommand(win, QStringLiteral("navigateBack"));
+                check(waitFor([&]() { return srcTab->view()->userSelectedRow() == 0; }, 3000),
+                      QStringLiteral("U-26: Alt+Left in source tab returns to row 0"));
+            }
+        }
+
+        // Later than last shown timestamp in dst2 (row 3 is 10:00:15.000 > dst2's 10:00:12.000).
+        tabs(win)->setCurrentWidget(srcTab);
+        srcTab->view()->goToRow(3, NavKind::Other);
+        QApplication::processEvents();
+        const QRect tailRect = srcTab->view()->visualRect(srcTab->model()->index(3, 0));
+        if (tailRect.isValid()) {
+            std::unique_ptr<QMenu> menu(srcTab->view()->createContextMenu(tailRect.center()));
+            auto* sameMenu = menu ? menu->findChild<QMenu*>(QStringLiteral("sameTimeInTabMenu")) : nullptr;
+            QAction* jumpDst2 = nullptr;
+            QAction* jumpPlain = nullptr;
+            const QString plainLabel = tabs(win)->tabText(plainIdx);
+            if (sameMenu) {
+                for (QAction* item : sameMenu->actions()) {
+                    if (plainText(item->text()) == dst2Label)
+                        jumpDst2 = item;
+                    else if (plainText(item->text()) == plainLabel)
+                        jumpPlain = item;
+                }
+            }
+            if (jumpDst2) {
+                jumpDst2->trigger();
+                check(waitFor([&]() {
+                          return currentTab(win) == dst2Tab && dst2Tab->view()->userSelectedRow() == 2;
+                      }, 3000) && statusText(win).contains(QStringLiteral("Later than the last shown timestamp")),
+                      QStringLiteral("U-26: past-end time lands on last timestamp (%1)").arg(statusText(win)));
+            }
+            tabs(win)->setCurrentWidget(srcTab);
+            if (jumpPlain) {
+                jumpPlain->trigger();
+                check(currentTab(win) == srcTab
+                          && statusText(win).contains(QStringLiteral("has no shown lines with timestamps")),
+                      QStringLiteral("U-26: untimed target keeps current tab and reports status (%1)")
+                          .arg(statusText(win)));
+            }
+        }
+
+        // Untimed source line disables submenu and command warns cleanly.
+        tabs(win)->setCurrentWidget(plainTab);
+        plainTab->view()->goToRow(0, NavKind::Other);
+        QApplication::processEvents();
+        const QRect plainRect = plainTab->view()->visualRect(plainTab->model()->index(0, 0));
+        if (plainRect.isValid()) {
+            std::unique_ptr<QMenu> menu(plainTab->view()->createContextMenu(plainRect.center()));
+            auto* sameMenu = menu ? menu->findChild<QMenu*>(QStringLiteral("sameTimeInTabMenu")) : nullptr;
+            check(sameMenu && !sameMenu->isEnabled(),
+                  QStringLiteral("U-26: context submenu disabled on untimed line"));
+        }
+        if (act)
+            act->trigger();
+        check(statusText(win).contains(QStringLiteral("has no timestamp")),
+              QStringLiteral("U-26: untimed selected line reports status (%1)").arg(statusText(win)));
+
+        for (const QString& path : { srcPath, dst1Path, dst2Path, plainPath }) {
+            const int idx = tabIndexForFile(win, path);
+            if (idx >= 0) {
+                tabs(win)->setCurrentIndex(idx);
+                command(win, QStringLiteral("closeTab"))->trigger();
+            }
+        }
+    }
+    check(waitFor([&]() { return tabs(win)->count() == tabsBefore; }, 5000),
+          QStringLiteral("U-26: temp tabs close"));
+    if (prevCurrent && tabs(win)->indexOf(prevCurrent) >= 0)
+        tabs(win)->setCurrentWidget(prevCurrent);
+    QApplication::processEvents();
+}
+
 void scenarioTimeGapJump(MainWindow& win, const QDir& dir, bool indexed)
 {
     section(QStringLiteral("U-72: next / previous time gap"));
@@ -7403,6 +7648,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         scenarioLineFormat(win, fx);
         scenarioFileSchemas(win, fx);
         scenarioQuickTimeIntervals(win, dir, indexed);
+        scenarioSameTimeInTab(win, dir, indexed);
         scenarioTimeGapJump(win, dir, indexed);
         scenarioClipboardTab(win);
         section(QStringLiteral("shortcuts: every one fires"));

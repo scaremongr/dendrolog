@@ -200,6 +200,8 @@ private slots:
     bool takeQuickSearchQuery(TextQuery* query);
     // Go to Line / Time (Ctrl+G): диалог над активной вкладкой.
     void showGoToDialog();
+    // То же время в другой вкладке (U-26): прямой переход или выбор вкладки.
+    void showSameTimeInTabDialog();
     void onViewExportFinished(const ViewExport::Result& result);
     // Save View As of the active tab into fileName, in the background.
     void startViewExport(const QString& fileName, ViewExport::Format format);
@@ -335,6 +337,7 @@ private:
     // «Find All» в тулбаре поиска.
     QAction*     m_findAllAction = nullptr;
     QAction*     m_goToAction = nullptr;
+    QAction*     m_sameTimeInTabAction = nullptr;
     QAction*     m_navBackAction = nullptr;     // Alt+←, история переходов (R-7)
     QAction*     m_fullLogAction = nullptr;     // Ctrl+Shift+L, показ полного лога (R-3)
     // «Wrap / Unwrap Current Line» (U-23): Пробел, пока фокус в логе.
@@ -593,6 +596,10 @@ private:
     void updateTabLabel(LogViewWidget* view);
     // Построить и показать контекстное меню заголовка вкладки index.
     void onTabContextMenu(int index, const QPoint& globalPos);
+    // Переход к тому же времени в другой вкладке (U-26).
+    QVector<LogListView::SameTimeTabTarget> sameTimeTargetsFor(LogViewWidget* exclude) const;
+    void jumpToSameTimeInTab(LogViewWidget* sourceView, LogViewWidget* targetView,
+                             const QDateTime& time, int sourceRow);
     // Применить набор правил из конструктора фильтров (+ inline-подсветку
     // совпадений) к АКТИВНОЙ вкладке. Остальные документы не трогаются —
     // у каждой вкладки свой применённый набор.

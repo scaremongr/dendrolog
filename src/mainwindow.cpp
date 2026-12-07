@@ -107,6 +107,8 @@
 #include <QKeySequence>
 #include <QTextBrowser>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QListWidget>
 #include <QDesktopServices>
 #include <QProcess>
 #include <QClipboard>
@@ -835,6 +837,13 @@ MainWindow::MainWindow(QWidget *parent)
     ui->menuGo->addAction(m_goToAction);
     m_shortcutActions.insert(QStringLiteral("goTo"), m_goToAction);
 
+    // То же время в другой вкладке (U-26).
+    m_sameTimeInTabAction = new QAction(tr("Same Time in Another Tab…"), this);
+    m_sameTimeInTabAction->setObjectName(QStringLiteral("sameTimeInTabAction"));
+    connect(m_sameTimeInTabAction, &QAction::triggered, this, &MainWindow::showSameTimeInTabDialog);
+    ui->menuGo->addAction(m_sameTimeInTabAction);
+    m_shortcutActions.insert(QStringLiteral("sameTimeInTab"), m_sameTimeInTabAction);
+
     // История переходов вкладки (R-7): Alt+← / Alt+→, рядом с Go to.
     // Доступность — по истории активной вкладки (updateTabCommands, U-47).
     {
@@ -1191,6 +1200,8 @@ void MainWindow::registerTabCommands()
                            "fullLog", "levelFatal", "levelError", "levelWarn", "levelInfo",
                            "levelDebug", "levelTrace", "levelAll", "resetFilters"})
         add(m_shortcutActions.value(QString::fromLatin1(id)));
+    add(m_shortcutActions.value(QStringLiteral("sameTimeInTab")),
+        [this](LogViewWidget*) { return ui->tabWidget && ui->tabWidget->count() > 1; });
     add(m_shortcutActions.value(QStringLiteral("navigateBack")),
         [](LogViewWidget* v) { return v->navHistory().canGoBack(); });
     add(m_shortcutActions.value(QStringLiteral("navigateForward")),
@@ -2538,6 +2549,12 @@ LogViewWidget* MainWindow::createLogViewWidget()
     });
     // Отметки поиска на скроллбаре (R-6): view сам решает, источник ли он.
     view->view()->scrollbarMarks()->setSearch(m_searchController);
+    // Переход к тому же времени в другой вкладке (U-26).
+    view->view()->setSameTimeTargetsProvider([this, view]() { return sameTimeTargetsFor(view); });
+    connect(view->view(), &LogListView::sameTimeInTabRequested, this,
+            [this, view](QWidget* target, const QDateTime& time, int sourceRow) {
+                jumpToSameTimeInTab(view, qobject_cast<LogViewWidget*>(target), time, sourceRow);
+            });
     // Новый документ открывается БЕЗ фильтров и маркеров: применение
     // пер-вкладочное — пользователь нажимает Apply в панели фильтров,
     // когда хочет отфильтровать именно этот документ. Сами правила в
@@ -4505,6 +4522,154 @@ void MainWindow::showGoToDialog()
     tab->view()->setFocus(Qt::OtherFocusReason);
     // Точное попадание пояснений не требует, но прошлое пояснение убираем.
     m_statusLabel->setText(dialog.targetNote().isEmpty() ? tr("Ready") : dialog.targetNote());
+}
+
+QVector<LogListView::SameTimeTabTarget> MainWindow::sameTimeTargetsFor(LogViewWidget* exclude) const
+{
+    QVector<LogListView::SameTimeTabTarget> targets;
+    if (!ui->tabWidget)
+        return targets;
+    for (int i = 0; i < ui->tabWidget->count(); ++i) {
+        QWidget* w = ui->tabWidget->widget(i);
+        if (!w || w == exclude)
+            continue;
+        targets.append({ w, ui->tabWidget->tabText(i) });
+    }
+    return targets;
+}
+
+void MainWindow::showSameTimeInTabDialog()
+{
+    LogViewWidget* tab = m_activeLogView;
+    if (!tab || !tab->model() || !tab->view())
+        return;
+
+    const QVector<LogListView::SameTimeTabTarget> targets = sameTimeTargetsFor(tab);
+    if (targets.isEmpty()) {
+        m_statusLabel->setText(tr("Open another tab to jump to the same time"));
+        return;
+    }
+
+    const int sourceRow = tab->view()->userSelectedRow();
+    if (sourceRow < 0) {
+        m_statusLabel->setText(tr("Select a line with a timestamp first"));
+        return;
+    }
+    const QDateTime ts = tab->view()->recordTimestampAt(sourceRow);
+    if (!ts.isValid()) {
+        m_statusLabel->setText(tr("The selected line has no timestamp"));
+        return;
+    }
+
+    if (targets.size() == 1) {
+        jumpToSameTimeInTab(tab, qobject_cast<LogViewWidget*>(targets.first().tab), ts, sourceRow);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("sameTimeTabDialog"));
+    dialog.setWindowTitle(tr("Same Time in Another Tab"));
+    dialog.setModal(true);
+    dialog.setMinimumWidth(340);
+
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* prompt = new QLabel(
+        tr("Jump to %1 in tab:")
+            .arg(ts.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))),
+        &dialog);
+    layout->addWidget(prompt);
+
+    auto* list = new QListWidget(&dialog);
+    list->setObjectName(QStringLiteral("sameTimeTabList"));
+    QVector<QPointer<LogViewWidget>> targetGuards;
+    targetGuards.reserve(targets.size());
+    for (const LogListView::SameTimeTabTarget& target : targets) {
+        auto* targetView = qobject_cast<LogViewWidget*>(target.tab);
+        targetGuards.append(targetView);
+        auto* item = new QListWidgetItem(target.title, list);
+        if (targetView) {
+            const int idx = ui->tabWidget->indexOf(targetView);
+            if (idx >= 0)
+                item->setToolTip(ui->tabWidget->tabToolTip(idx));
+        }
+    }
+    if (list->count() > 0)
+        list->setCurrentRow(0);
+    layout->addWidget(list);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok))
+        ok->setText(tr("Go"));
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(list, &QListWidget::itemActivated, &dialog, &QDialog::accept);
+    layout->addWidget(buttons);
+
+    QPointer<LogViewWidget> sourceGuard(tab);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const int chosen = list->currentRow();
+    if (chosen < 0 || chosen >= targetGuards.size())
+        return;
+    LogViewWidget* targetView = targetGuards[chosen].data();
+    if (!sourceGuard || !targetView)
+        return;
+    jumpToSameTimeInTab(sourceGuard.data(), targetView, ts, sourceRow);
+}
+
+void MainWindow::jumpToSameTimeInTab(LogViewWidget* sourceView, LogViewWidget* targetView,
+                                     const QDateTime& time, int sourceRow)
+{
+    if (!ui->tabWidget || !targetView || !targetView->model() || !targetView->view() || !time.isValid())
+        return;
+    const int targetIdx = ui->tabWidget->indexOf(targetView);
+    if (targetIdx < 0)
+        return;
+
+    const QString tabTitle = ui->tabWidget->tabText(targetIdx);
+    const GoToResult found =
+        GoToLocation::resolve(*targetView->model(), GoToTarget{ GoToTarget::Kind::Time, 0, time }, nullptr);
+    if (found.row < 0) {
+        m_statusLabel->setText(targetView->model()->rowCount() == 0
+            ? tr("“%1” has no shown lines").arg(tabTitle)
+            : tr("“%1” has no shown lines with timestamps").arg(tabTitle));
+        return;
+    }
+
+    if (sourceView && sourceView != targetView && sourceView->view() && sourceView->model()
+        && sourceRow >= 0 && sourceRow < sourceView->model()->rowCount()
+        && sourceRow != sourceView->view()->userSelectedRow()) {
+        const QRect rect = sourceView->view()->visualRect(sourceView->model()->index(sourceRow, 0));
+        if (rect.isValid())
+            sourceView->view()->goToRowAt(sourceRow, rect.top(), NavKind::GoTo);
+        else
+            sourceView->view()->goToRow(sourceRow, NavKind::GoTo);
+    }
+
+    ui->tabWidget->setCurrentIndex(targetIdx);
+    targetView->view()->goToRow(found.row, NavKind::GoTo);
+    targetView->view()->setFocus(Qt::OtherFocusReason);
+
+    const QDateTime reqLocal = time.toLocalTime();
+    const QDateTime foundLocal = found.time.toLocalTime();
+    const bool sameDate = foundLocal.isValid() && reqLocal.date() == foundLocal.date();
+    const QString fmt = sameDate ? QStringLiteral("HH:mm:ss.zzz")
+                                 : QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz");
+    const QString reqText = reqLocal.toString(fmt);
+    const QString foundText = foundLocal.isValid() ? foundLocal.toString(fmt) : QString();
+
+    if (found.exact) {
+        m_statusLabel->setText(tr("Jumped to %1 in “%2”").arg(foundText, tabTitle));
+    } else if (found.time.isValid() && found.time < time) {
+        m_statusLabel->setText(
+            tr("Later than the last shown timestamp in “%1” — jumped to %2")
+                .arg(tabTitle, foundText));
+    } else {
+        m_statusLabel->setText(
+            tr("No shown line at %1 in “%2” — jumped to %3")
+                .arg(reqText, tabTitle, foundText));
+    }
 }
 
 void MainWindow::findAllInSearchPanel(const TextQuery& query)

@@ -31,6 +31,7 @@
 #include <QScrollBar>
 #include <QTextLayout>
 #include <QFontDatabase>
+#include <QPointer>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -4808,6 +4809,29 @@ QMenu* LogListView::createContextMenu(const QPoint& vpPos, bool keyboard)
                         }
                         emit timeRangeFilterRequested(win.first, win.second);
                     });
+                }
+            }
+            if (m_sameTimeTargetsProvider) {
+                const QVector<SameTimeTabTarget> targets = m_sameTimeTargetsProvider();
+                if (!targets.isEmpty()) {
+                    QMenu* sameMenu = menu.addMenu(tr("Same Time in Tab"));
+                    sameMenu->setObjectName(QStringLiteral("sameTimeInTabMenu"));
+                    sameMenu->setEnabled(rowRecordTs.isValid());
+                    for (const SameTimeTabTarget& target : targets) {
+                        QString label = target.title;
+                        label.replace(QLatin1Char('&'), QStringLiteral("&&"));
+                        QAction* act = sameMenu->addAction(label);
+                        act->setEnabled(rowRecordTs.isValid());
+                        if (rowRecordTs.isValid()) {
+                            QPointer<QWidget> targetGuard(target.tab);
+                            connect(act, &QAction::triggered, this,
+                                    [this, targetGuard, rowRecordTs, rowKey]() {
+                                auto* m = qobject_cast<LogModel*>(model());
+                                const int now = (m && rowKey.isValid()) ? m->rowForKey(rowKey) : -1;
+                                emit sameTimeInTabRequested(targetGuard.data(), rowRecordTs, now);
+                            });
+                        }
+                    }
                 }
             }
         }

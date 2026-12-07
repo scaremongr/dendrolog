@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QVector>
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include "syntaxhighlighter.h"
 #include "textmatchhighlighter.h"
@@ -400,6 +401,16 @@ public:
     void setFullLogActionEnabled(bool enabled) { m_fullLogAction = enabled; }
     void setFullLogShown(bool shown) { m_fullLogShown = shown; }
 
+    // Переход к тому же времени в другой вкладке (U-26).
+    struct SameTimeTabTarget {
+        QWidget* tab = nullptr;
+        QString title;
+    };
+    void setSameTimeTargetsProvider(std::function<QVector<SameTimeTabTarget>()> provider)
+    {
+        m_sameTimeTargetsProvider = std::move(provider);
+    }
+
     // ---- Отметки на полосе прокрутки (R-6, docs/design/R-6.md) -------------
     // Расчёт отметок по модели view; поиск подключает окно (setSearch).
     ScrollbarMarks* scrollbarMarks() const { return m_scrollbarMarks; }
@@ -574,6 +585,8 @@ signals:
     void timeFilterBoundRequested(const QDateTime& dt, bool isStart);
     // Быстрый интервал времени вокруг строки (U-66): «Time Around This Line ▸».
     void timeRangeFilterRequested(const QDateTime& from, const QDateTime& to);
+    // Переход к тому же времени в другой вкладке (U-26).
+    void sameTimeInTabRequested(QWidget* targetTab, const QDateTime& time, int sourceRow);
 
     // Пункт контекстного меню над выделенным текстом (см. TextAction).
     // label — подпись правила шаблона (Pattern*, U-68): шаблон на виду.
@@ -1145,6 +1158,8 @@ private:
     int rowTextLength(int row) const;
     // Строка после движения курсора от fromRow (как moveCursor).
     int rowAfterMove(int fromRow, CursorAction action) const;
+
+    std::function<QVector<SameTimeTabTarget>()> m_sameTimeTargetsProvider;
 };
 
 #endif // LOGLISTVIEW_H

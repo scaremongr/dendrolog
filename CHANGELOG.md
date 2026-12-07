@@ -17,6 +17,13 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Same time in another tab** (U-26). Added **Go → Same Time in Another Tab…**
+  (registered in `ShortcutManager`) and the **Same Time in Tab ▸** row context
+  submenu to jump to the first visible line at or after the selected line's
+  (or record's) timestamp in another open tab (switching directly when only one
+  other tab is open or via a tab picker dialog otherwise, using
+  `GoToLocation::resolve` semantics and recording navigation history).
+
 - **Navigate to time gaps** (U-72). Added **Go → Next Time Gap** and
   **Go → Previous Time Gap** (registered in `ShortcutManager`) to jump from the
   selected line to the next or previous entry preceded by a time gap above the

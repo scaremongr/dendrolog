@@ -73,6 +73,7 @@ filtering, highlighting and live reload.
   - **Open File / Open Containing Folder** when a file path is selected.
   - **Use as Time Filter Start / End** — the selected timestamp or, with nothing selected, the time of the line under the cursor.
   - **Time Around This Line ▸ ± 10 s / ± 1 min / ± 5 min** — sets the tab's time filter to that interval around the line's timestamp (or its log record's timestamp for a continuation line), keeping the selected line in place on screen.
+  - **Same Time in Tab ▸** (when more than one tab is open) — jumps to the same line's timestamp (or its record's timestamp) in the chosen open tab.
   - **Add Bookmark / Remove Bookmark** and **Add Bookmark with Note… / Edit Bookmark Note…** for the line under the cursor (see Bookmarks).
 
 ## Filtering
@@ -262,6 +263,7 @@ The answer is checked before it is shown: a template that does not compile, or p
 - The line under the box says where the jump lands before you press **Go**. If the line is hidden by the filters, the jump goes to the nearest shown line — the next one after its place, or the last one. A number past the end of the file goes to its last line. A time goes to the first shown line at or after it; a time later than the whole log — to the last line with a timestamp.
 - In a tab with several files a line number belongs to one file: the **Line of file** list picks it and starts on the file of the selected line. It does not affect a time.
 - The line becomes the selected one, so it stays in place when filters change afterwards.
+- **Same time in another tab** — **Go → Same Time in Another Tab…** (or right-click a line → **Same Time in Tab ▸**): jumps to the first visible line at or after the selected line's (or its entry's) timestamp in another open tab (or opens a tab picker when three or more tabs are open), keeping navigation history on both tabs.
 - A large file opened alone is shown in file order; if its timestamps are not in order, a jump to a time is approximate there.
 
 ## Navigation history
@@ -427,6 +429,7 @@ A session is a snapshot of the whole window in a `*.dlsession` file: open it lat
 | Find all (Search panel) | `Ctrl+Shift+F` |
 | Quick find: match case / whole word / regex | `Alt+C` / `Alt+W` / `Alt+R` |
 | Go to line or time | `Ctrl+G` |
+| Same time in another tab | — (menu Go → Same Time in Another Tab…; line context menu) |
 | Navigate back / forward | `Alt+←` / `Alt+→`, mouse side buttons |
 | Next / previous error (Error, Fatal) | `F8` / `Shift+F8` |
 | Next / previous warning | `F7` / `Shift+F7` |
