@@ -16,6 +16,7 @@ ShortcutManager::ShortcutManager()
     // The order here is the order shown in the Settings dialog.
     m_commands = {
         { QStringLiteral("open"),        tr("Open log files"),            QKeySequence(QKeySequence::Open) },
+        { QStringLiteral("newTabFromClipboard"), tr("New tab from clipboard"), QKeySequence() },
         { QStringLiteral("saveAs"),      tr("Save view as…"),             QKeySequence(QKeySequence::SaveAs) },
         { QStringLiteral("closeTab"),    tr("Close tab"),                 QKeySequence(Qt::CTRL | Qt::Key_W) },
         { QStringLiteral("reopenTab"),   tr("Reopen closed tab"),         QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T) },

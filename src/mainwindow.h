@@ -220,6 +220,7 @@ public:
     // Приём потокового ввода (`program | DendroLog -`): спулит stdin во
     // временный файл и открывает его вкладкой-растущим логом с follow-tail.
     void openStdinStream(const FileEncoding& initial = {});
+    void openClipboardTab();
     // File → Open Command Output… (F-7): диалог и запуск. openCommand —
     // без диалога (команда уже выбрана): новая вкладка, спул, процесс.
     void openCommandOutputDialog();
@@ -365,6 +366,8 @@ private:
 
     // Спулер потокового ввода (`DendroLog -`); nullptr, если stdin не читаем.
     class StdinSpooler* m_stdinSpooler = nullptr;
+    QAction* m_newTabFromClipboardAction = nullptr;
+    QList<QFutureWatcher<bool>*> m_clipboardWrites;
     // Память файлов (R-4): общая на окно; читают и пишут вкладки сами.
     std::unique_ptr<class FileMemoryStore> m_fileMemory;
     // Сессии (R-5): снятие, открытие, отчёт — в контроллере; окну — меню,

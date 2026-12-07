@@ -418,6 +418,12 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     connect(ui->actionScanDirectory, &QAction::triggered, this, &MainWindow::onScanDirectoryClicked);
+    m_newTabFromClipboardAction = new QAction(tr("New Tab from &Clipboard"), this);
+    m_newTabFromClipboardAction->setObjectName(QStringLiteral("actionNewTabFromClipboard"));
+    m_newTabFromClipboardAction->setToolTip(tr("Open text from the clipboard in a new log tab"));
+    connect(m_newTabFromClipboardAction, &QAction::triggered, this, &MainWindow::openClipboardTab);
+    ui->menuFile->insertAction(ui->actionScanDirectory, m_newTabFromClipboardAction);
+    m_shortcutActions.insert(QStringLiteral("newTabFromClipboard"), m_newTabFromClipboardAction);
     // Вывод команды как растущий лог (F-7): только по явному действию.
     QAction* openCommandAction = new QAction(tr("Open Co&mmand Output..."), this);
     openCommandAction->setObjectName(QStringLiteral("actionOpenCommandOutput"));
@@ -1281,6 +1287,14 @@ MainWindow::~MainWindow()
         disconnect(m_fieldsSplitter, nullptr, this, nullptr);
         m_fieldsSplitter->removeEventFilter(this);
     }
+    for (QFutureWatcher<bool>* watcher : std::as_const(m_clipboardWrites)) {
+        if (watcher) {
+            disconnect(watcher, nullptr, this, nullptr);
+            watcher->waitForFinished();
+            delete watcher;
+        }
+    }
+    m_clipboardWrites.clear();
     delete ui;
 }
 
@@ -5013,6 +5027,92 @@ LogViewWidget* MainWindow::openCommand(const CommandSpec& spec)
     updateTabLabel(view);
     syncReloadButton();
     return view;
+}
+
+void MainWindow::openClipboardTab()
+{
+    const QClipboard* clipboard = QApplication::clipboard();
+    const QMimeData* mime = clipboard ? clipboard->mimeData() : nullptr;
+    if (!mime || !mime->hasText()) {
+        const bool hasOtherData = mime && !mime->formats().isEmpty();
+        const QString msg = hasOtherData ? tr("Clipboard does not contain text")
+                                         : tr("Clipboard is empty");
+        m_statusLabel->setText(msg);
+        statusBar()->showMessage(msg, 4000);
+        return;
+    }
+    QString text = clipboard->text();
+    if (text.isEmpty()) {
+        const QString msg = tr("Clipboard is empty");
+        m_statusLabel->setText(msg);
+        statusBar()->showMessage(msg, 4000);
+        return;
+    }
+
+    QString error;
+    const std::shared_ptr<SpoolDir> dir = SpoolDir::shared(AppSettings::spoolRoot(), &error);
+    if (!dir) {
+        QMessageBox::warning(this, tr("New Tab from Clipboard"),
+            tr("Could not create a temporary file for the clipboard: %1").arg(error));
+        return;
+    }
+    std::shared_ptr<SpoolItem> spool = dir->createStreamFile(QStringLiteral("clipboard"));
+    const QString spoolPath = spool->path();
+    const QString tabTitle = tr("Clipboard %1").arg(QTime::currentTime().toString(QStringLiteral("HH:mm")));
+
+    auto errorOut = std::make_shared<QString>();
+    auto* watcher = new QFutureWatcher<bool>(this);
+    m_clipboardWrites.append(watcher);
+    connect(watcher, &QFutureWatcher<bool>::finished, this,
+            [this, watcher, spool = std::move(spool), tabTitle, errorOut]() {
+        m_clipboardWrites.removeOne(watcher);
+        const bool ok = watcher->result();
+        watcher->deleteLater();
+        if (!ok) {
+            QMessageBox::warning(this, tr("New Tab from Clipboard"),
+                tr("Could not write clipboard text: %1").arg(*errorOut));
+            return;
+        }
+        LogViewWidget* lv = tabForOpening();
+        lv->addStream(spool, tabTitle, tabTitle);
+        setTabAutoReload(lv, false);
+        if (lv->view())
+            lv->view()->setFollowTail(false);
+        updateTabLabel(lv);
+    });
+    watcher->setFuture(QtConcurrent::run([spoolPath, content = std::move(text), errorOut]() -> bool {
+        QFile out(spoolPath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            *errorOut = out.errorString();
+            return false;
+        }
+        constexpr qsizetype kChunkChars = 256 * 1024;
+        QStringEncoder encoder(QStringEncoder::Utf8);
+        for (qsizetype pos = 0; pos < content.size();) {
+            qsizetype len = qMin(kChunkChars, content.size() - pos);
+            if (pos + len < content.size() && content.at(pos + len - 1).isHighSurrogate())
+                ++len;
+            const QStringView slice = QStringView(content).mid(pos, len);
+            const QByteArray bytes = encoder(slice);
+            if (out.write(bytes) != bytes.size()) {
+                *errorOut = out.errorString();
+                return false;
+            }
+            pos += len;
+        }
+        if (!content.endsWith(QLatin1Char('\n'))) {
+            if (out.write("\n", 1) != 1) {
+                *errorOut = out.errorString();
+                return false;
+            }
+        }
+        if (!out.flush()) {
+            *errorOut = out.errorString();
+            return false;
+        }
+        out.close();
+        return true;
+    }));
 }
 
 QList<LogViewWidget*> MainWindow::logViews() const

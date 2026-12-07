@@ -2947,6 +2947,7 @@ void scenarioFileLabels(MainWindow& win)
 void scenarioMenuSweep(MainWindow& win)
 {
     section(QStringLiteral("menu sweep"));
+    QApplication::clipboard()->clear();
     // Выход — отдельным сценарием; Check for Updates — без сети (шов).
     const QStringList skip { QStringLiteral("Exit") };
     int triggered = 0;
@@ -3125,7 +3126,7 @@ void checkTabCommands(MainWindow& win, const QString& stage)
     expect(command(win, QStringLiteral("navigateForward")), QStringLiteral("navigateForward"),
            haveTab && tab->navHistory().canGoForward());
     // Осмысленны без вкладки.
-    for (const char* id : {"open", "settings", "quit", "focusSearch", "wordWrap", "lineNumbers", "timeDelta",
+    for (const char* id : {"open", "newTabFromClipboard", "settings", "quit", "focusSearch", "wordWrap", "lineNumbers", "timeDelta",
                            "highlightOccurrences",
                            "fileLabelsName", "fileLabelsColorOnly", "fileLabelsHidden",
                            "zoomIn", "zoomOut", "zoomReset", "findMatchCase", "findWholeWord", "findRegex",
@@ -3216,6 +3217,7 @@ void checkHelpShortcutTable()
     section(QStringLiteral("help: shortcut table vs ShortcutManager defaults"));
     const std::map<QString, QStringList> commandsOfRow = {
         {QStringLiteral("Open log files"), {QStringLiteral("open")}},
+        {QStringLiteral("New tab from clipboard"), {QStringLiteral("newTabFromClipboard")}},
         {QStringLiteral("Save View As"), {QStringLiteral("saveAs")}},
         {QStringLiteral("Close tab"), {QStringLiteral("closeTab")}},
         {QStringLiteral("Reopen closed tab"), {QStringLiteral("reopenTab")}},
@@ -7112,6 +7114,78 @@ void scenarioQuickTimeIntervals(MainWindow& win, const QDir& dir, bool indexed)
     QApplication::processEvents();
 }
 
+void scenarioClipboardTab(MainWindow& win)
+{
+    section(QStringLiteral("F-23: new tab from clipboard"));
+    QWidget* prevCurrent = tabs(win)->currentWidget();
+    const int tabsBefore = tabs(win)->count();
+    QAction* act = command(win, QStringLiteral("newTabFromClipboard"));
+    check(act && act->isEnabled(), QStringLiteral("F-23: actionNewTabFromClipboard is enabled"));
+
+    QApplication::clipboard()->clear();
+    if (act)
+        act->trigger();
+    check(tabs(win)->count() == tabsBefore
+              && statusText(win).contains(QStringLiteral("Clipboard is empty")),
+          QStringLiteral("F-23: empty clipboard reports status and opens no tab: %1").arg(statusText(win)));
+
+    auto* mime = new QMimeData();
+    mime->setData(QStringLiteral("image/png"), QByteArray("PNG"));
+    QApplication::clipboard()->setMimeData(mime);
+    if (act)
+        act->trigger();
+    check(tabs(win)->count() == tabsBefore
+              && statusText(win).contains(QStringLiteral("Clipboard does not contain text")),
+          QStringLiteral("F-23: non-text clipboard reports status and opens no tab: %1").arg(statusText(win)));
+
+    const QString sampleText = QStringLiteral(
+        "2026-03-05 12:00:00.000 [main] INFO - clipboard line 1\n"
+        "2026-03-05 12:00:01.000 [main] WARN - clipboard line 2\n"
+        "2026-03-05 12:00:02.000 [main] ERROR - clipboard line 3\n"
+        "2026-03-05 12:00:03.000 [main] INFO - clipboard line 4\n"
+        "2026-03-05 12:00:04.000 [main] DEBUG - clipboard line 5");
+    QApplication::clipboard()->setText(sampleText);
+    if (act)
+        act->trigger();
+    check(waitFor([&]() {
+              return tabs(win)->count() == tabsBefore + 1
+                  && currentTab(win)
+                  && !currentTab(win)->isLoading()
+                  && currentTab(win)->model()->rowCount() == 5;
+          }, 15000),
+          QStringLiteral("F-23: clipboard text opens as 5-row tab"));
+
+    const int clipIdx = tabs(win)->currentIndex();
+    LogViewWidget* clipTab = currentTab(win);
+    QString spoolPath;
+    if (clipTab) {
+        const QString title = tabs(win)->tabText(clipIdx);
+        check(title.startsWith(QStringLiteral("Clipboard ")),
+              QStringLiteral("F-23: tab title starts with Clipboard (%1)").arg(title));
+        check(!clipTab->autoReload(), QStringLiteral("F-23: clipboard tab auto-reload is off"));
+        const auto files = clipTab->loadedFiles();
+        check(files.size() == 1 && SpoolDir::isStreamFile(files.first()->filePath)
+                  && QFileInfo::exists(files.first()->filePath),
+              QStringLiteral("F-23: clipboard tab uses existing stream spool file"));
+        if (!files.isEmpty())
+            spoolPath = files.first()->filePath;
+        check(!inRecentFiles(win, spoolPath),
+              QStringLiteral("F-23: clipboard spool file is omitted from Recent Files"));
+    }
+
+    command(win, QStringLiteral("closeTab"))->trigger();
+    check(waitFor([&]() { return tabs(win)->count() == tabsBefore; }, 5000),
+          QStringLiteral("F-23: closing clipboard tab removes it"));
+    if (!spoolPath.isEmpty()) {
+        check(waitFor([&]() { return !QFileInfo::exists(spoolPath); }, 5000),
+              QStringLiteral("F-23: closing clipboard tab deletes stream spool file"));
+    }
+    QApplication::clipboard()->clear();
+    if (prevCurrent && tabs(win)->indexOf(prevCurrent) >= 0)
+        tabs(win)->setCurrentWidget(prevCurrent);
+    QApplication::processEvents();
+}
+
 int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
 {
     const QString backend = indexed ? QStringLiteral("indexed") : QStringLiteral("resident");
@@ -7204,6 +7278,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         scenarioLineFormat(win, fx);
         scenarioFileSchemas(win, fx);
         scenarioQuickTimeIntervals(win, dir, indexed);
+        scenarioClipboardTab(win);
         section(QStringLiteral("shortcuts: every one fires"));
         checkEveryShortcutFires(win, QStringLiteral("toolbars shown"));
         checkEveryShortcutFires(win, QStringLiteral("toolbars hidden"), /*hideToolBars=*/true);

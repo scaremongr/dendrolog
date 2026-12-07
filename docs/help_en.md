@@ -13,6 +13,7 @@ filtering, highlighting and live reload.
 - **Drop files** anywhere in the window to open them. **Drop a folder** to open it in the Directory Scanner: the panel comes up and the scan starts. Files and folders dropped together: the files open, the folder is scanned. The scanner shows one folder at a time, so of several folders the first one is scanned.
 - **Command line** — `DendroLog app.log other.log` opens the files, `DendroLog C:\logs` scans the folder; the same rules as for a drop. `program | DendroLog -` reads the program's output as a growing log. `--encoding <name>` sets the encoding of the files and the stream (see "Encodings").
 - **Command output** — `File → Open Command Output…` runs a command and opens its output (stdout and stderr together) as a growing log with auto-reload and follow-tail: `kubectl logs -f deploy/api`, `journalctl -f`, `adb logcat`. The dialog takes the command, the working folder and keeps the 20 recent commands in its drop-down list. Without **Run through the shell** one program is started: arguments are split at spaces and double quotes group them — no pipes, redirection or variables; with it the line goes to `/bin/sh -c` (Windows: `cmd.exe /c`) as typed. The bar above the log shows the command and its state — `Running (PID …)`, `Process exited with code N`, `Stopped`, `Could not start: …` — with **Stop** and **Restart** (the new run's lines are appended below); a finished command is marked `■` in the tab name. Lines stay after the process exits. **Closing the tab stops the process**: first politely (SIGTERM to the whole process group on Linux), after 3 seconds forcibly, children of a shell pipeline included; the temporary output file is then removed. A command runs only when you press **Run**: command tabs are not saved in sessions, the previous session, the file memory or the closed-tab list.
+- **From the clipboard** — `File → New Tab from Clipboard` opens copied log text in a temporary tab named `Clipboard HH:MM` with schema detection, line format, filtering and search like any file, without saving it to Recent Files, file memory or sessions; closing the tab deletes the temporary file. Assign a shortcut in **Settings → Shortcuts** if you use it often.
 - **Start screen** — while no tab is open, the window shows buttons to open files or scan a folder and the recent files as links.
 - **Directory Scanner** panel — scan a folder for log files by extension and open one or many at once (`File → Scan Directory…`).
 - **Recent Files** — `File → Recent Files` keeps the last 10 files, however they were opened (including from the Directory Scanner); **Clear Recent Files** empties the list. A piped stream (`program | DendroLog -`) and a command's output are not remembered: they do not exist after the window closes.
@@ -412,6 +413,7 @@ A session is a snapshot of the whole window in a `*.dlsession` file: open it lat
 | Action | Shortcut |
 |---|---|
 | Open log files | `Ctrl+O` |
+| New tab from clipboard | — (menu File → New Tab from Clipboard) |
 | Save View As | `Ctrl+Shift+S` |
 | Close tab | `Ctrl+W` |
 | Reopen closed tab | `Ctrl+Shift+T` |

@@ -17,6 +17,14 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **New Tab from Clipboard** (F-23). Added **File → New Tab from Clipboard**
+  to write clipboard text asynchronously off the GUI thread into an ephemeral
+  stream spool file and open it as a tab named `Clipboard HH:MM` (with schema
+  detection, line format detection, filters, and search, excluded from Recent
+  Files, file memory, and sessions; closing the tab deletes the spool file).
+  Empty or non-text clipboards report a message in the status bar without
+  creating a tab.
+
 - **Bookmark investigation report (Copy & Save)** (F-21). Added **Copy as Report**
   (with a menu to choose Markdown or plain text) and **Save Report…** to the
   *Bookmarks* panel (`BookmarkStore::formatReport` / `BookmarkStore::saveReport`).
