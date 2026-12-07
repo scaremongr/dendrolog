@@ -133,6 +133,7 @@ public:
     // большом документе стоит секунд процессорного времени. Переход в false
     // запускает ОДИН сбор — уже по всему файлу. Ручной ⟳ не подчиняется.
     void setLoading(bool loading);
+    class QMenu* createContextMenu(const QPoint& viewportPos);
 
 signals:
     // Клик по времени (всплеск/пауза): перейти к моменту в основном view.
@@ -189,6 +190,9 @@ private:
         LogFilePtr file;
     };
     QVector<NavTarget> m_navTargets;
+
+    enum class TableKind { Other, TopMessages, TopErrors };
+    QVector<TableKind> m_tableKinds;
 };
 
 #endif // STATISTICSPANEL_H

@@ -289,6 +289,8 @@ set(DENDROLOG_WIDGETS_SOURCES
     # Док Patterns (F-15): шаблоны сообщений показанных строк.
     src/patternspanel.h
     src/patternspanel.cpp
+    src/tabletsv.h
+    src/tabletsv.cpp
 
     # Каталог схем и редактор схем: в библиотеке ради tests/schema_store
     # (схема с описанием проходит через редактор и сохранение).

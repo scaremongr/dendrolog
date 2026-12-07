@@ -28,9 +28,12 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QItemSelectionModel>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QTreeView>
 
 #include <cstdio>
 
@@ -401,7 +404,8 @@ void testPanel(const QDir& tmp)
                 if (!a->isSeparator())
                     names << a->objectName();
             check(names == QStringList{QStringLiteral("fieldValueShowOnly"), QStringLiteral("fieldValueHide"),
-                                       QStringLiteral("fieldValueHighlight"), QStringLiteral("fieldValueCopy")},
+                                       QStringLiteral("fieldValueHighlight"), QStringLiteral("fieldValueCopy"),
+                                       QStringLiteral("fieldValueCopyRow"), QStringLiteral("fieldValueCopyTable")},
                   name + QStringLiteral(": меню значения %1").arg(names.join(QLatin1Char(','))));
         }
 
@@ -545,6 +549,124 @@ void testBackground(const QDir& tmp)
     }
 }
 
+void testTableTsvCopy(const QDir& tmp)
+{
+    QByteArray bytes = "preamble line without fields\n"
+                       "another preamble line\n";
+    for (int i = 0; i < 1234; ++i)
+        bytes += "2026-03-05 10:00:00.000 [alpha] INFO - msg\n";
+    for (int i = 0; i < 12; ++i)
+        bytes += "2026-03-05 10:00:01.000 [alpha-sub] INFO - msg\n";
+    for (int i = 0; i < FieldValues::kMaxValues + 3; ++i)
+        bytes += "2026-03-05 10:00:02.000 [cap" + QByteArray::number(i) + "] INFO - msg\n";
+
+    const QString path = testdocs::writeFile(tmp, QStringLiteral("tsv-copy.log"), bytes);
+    testdocs::Document doc = load(0, {path});
+
+    FieldValuesPanel panel;
+    panel.resize(480, 420);
+    int collected = 0;
+    QObject::connect(&panel, &FieldValuesPanel::collected, [&collected]() { ++collected; });
+    panel.setModel(doc.model.get());
+    panel.setField(1, QStringLiteral("Thread"));
+    panel.show();
+    check(testdocs::waitFor([&]() { return collected == 1 && !panel.isComputing(); }),
+          QStringLiteral("TSV copy: panel finished collecting"));
+
+    QTreeView* tree = panel.findChild<QTreeView*>();
+    check(tree != nullptr && tree->selectionMode() == QAbstractItemView::ExtendedSelection,
+          QStringLiteral("TSV copy: QTreeView uses ExtendedSelection"));
+
+    // 1. Copy Table on full unfiltered view (includes >= 1000 ungrouped count + (other values) + (no value)).
+    int noValueRow = -1;
+    int otherRow = -1;
+    for (int r = 0; r < panel.rowCount(); ++r) {
+        if (panel.rowKind(r) == FieldValuesPanel::RowKind::NoValue)
+            noValueRow = r;
+        else if (panel.rowKind(r) == FieldValuesPanel::RowKind::Other)
+            otherRow = r;
+    }
+    check(noValueRow >= 0 && otherRow >= 0,
+          QStringLiteral("TSV copy: service rows present (noValue=%1, other=%2)").arg(noValueRow).arg(otherRow));
+
+    {
+        std::unique_ptr<QMenu> menu(panel.createMenu(0));
+        QAction* copyTable = menu->findChild<QAction*>(QStringLiteral("fieldValueCopyTable"));
+        check(copyTable && copyTable->isEnabled(), QStringLiteral("TSV copy: fieldValueCopyTable enabled"));
+        copyTable->trigger();
+    }
+    const QString fullTsv = QApplication::clipboard()->text();
+    const QStringList fullLines = fullTsv.split(QLatin1Char('\n'));
+    check(fullLines.size() == panel.rowCount() + 1,
+          QStringLiteral("TSV copy: Copy Table emitted %1 lines for %2 rows")
+              .arg(fullLines.size()).arg(panel.rowCount()));
+    check(fullLines.value(0) == QStringLiteral("Value\tCount\tShare"),
+          QStringLiteral("TSV copy: header '%1'").arg(fullLines.value(0)));
+    const QStringList alphaCells = fullLines.value(1).split(QLatin1Char('\t'));
+    check(alphaCells.size() == 3 && alphaCells[0] == QStringLiteral("alpha")
+              && alphaCells[1] == QStringLiteral("1234") && alphaCells[2].endsWith(QLatin1Char('%')),
+          QStringLiteral("TSV copy: first row ungrouped count '%1'").arg(fullLines.value(1)));
+
+    // 2. Service rows: Copy Row & Copy Table are enabled and copy TSV cleanly (no header).
+    if (noValueRow >= 0) {
+        std::unique_ptr<QMenu> menu(panel.createMenu(noValueRow));
+        QAction* copyRow = menu->findChild<QAction*>(QStringLiteral("fieldValueCopyRow"));
+        QAction* copyTable = menu->findChild<QAction*>(QStringLiteral("fieldValueCopyTable"));
+        check(copyRow && copyRow->isEnabled() && copyTable && copyTable->isEnabled(),
+              QStringLiteral("TSV copy: Copy Row & Copy Table enabled on (no value)"));
+        copyRow->trigger();
+        const QStringList lines = QApplication::clipboard()->text().split(QLatin1Char('\n'));
+        const QStringList cells = lines.value(0).split(QLatin1Char('\t'));
+        check(lines.size() == 1 && cells.size() == 3
+                  && cells[0] == QStringLiteral("(no value)") && cells[1] == QStringLiteral("2"),
+              QStringLiteral("TSV copy: (no value) Copy Row '%1'").arg(lines.value(0)));
+    }
+    if (otherRow >= 0) {
+        std::unique_ptr<QMenu> menu(panel.createMenu(otherRow));
+        QAction* copyRow = menu->findChild<QAction*>(QStringLiteral("fieldValueCopyRow"));
+        check(copyRow && copyRow->isEnabled(), QStringLiteral("TSV copy: Copy Row enabled on (other values)"));
+        copyRow->trigger();
+        const QStringList lines = QApplication::clipboard()->text().split(QLatin1Char('\n'));
+        const QStringList cells = lines.value(0).split(QLatin1Char('\t'));
+        check(lines.size() == 1 && cells.size() == 3
+                  && cells[0] == QStringLiteral("(other values)") && cells[1] == QStringLiteral("5"),
+              QStringLiteral("TSV copy: (other values) Copy Row '%1'").arg(lines.value(0)));
+    }
+
+    // 3. Search filtering + multi-row Ctrl+C TSV round-trip.
+    panel.setSearchText(QStringLiteral("alpha"));
+    check(panel.rowCount() == 2, QStringLiteral("TSV copy: search filtered to %1 rows").arg(panel.rowCount()));
+    {
+        std::unique_ptr<QMenu> menu(panel.createMenu(0));
+        QAction* copyTable = menu->findChild<QAction*>(QStringLiteral("fieldValueCopyTable"));
+        copyTable->trigger();
+    }
+    const QString filteredTsv = QApplication::clipboard()->text();
+    const QStringList filteredLines = filteredTsv.split(QLatin1Char('\n'));
+    check(filteredLines.size() == 3
+              && filteredLines[0] == QStringLiteral("Value\tCount\tShare")
+              && filteredLines[1].startsWith(QStringLiteral("alpha\t1234\t"))
+              && filteredLines[2].startsWith(QStringLiteral("alpha-sub\t12\t")),
+          QStringLiteral("TSV copy: filtered Copy Table '%1'").arg(filteredTsv));
+
+    if (tree && tree->model()) {
+        QApplication::clipboard()->clear();
+        tree->selectionModel()->clearSelection();
+        const QModelIndex first = tree->model()->index(0, 0);
+        const QModelIndex second = tree->model()->index(1, 0);
+        tree->selectionModel()->select(first, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        tree->selectionModel()->select(second, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        tree->setFocus();
+        QKeyEvent copyKey(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(tree, &copyKey);
+        check(QApplication::clipboard()->text() == filteredLines.mid(1).join(QLatin1Char('\n')),
+              QStringLiteral("TSV copy: Ctrl+C multi-row matches filtered rows without header '%1'")
+                  .arg(QApplication::clipboard()->text()));
+    }
+
+    QApplication::clipboard()->clear();
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -558,6 +680,7 @@ int main(int argc, char** argv)
     testPanel(tmp);
     testSpecialRows(tmp);
     testBackground(tmp);
+    testTableTsvCopy(tmp);
     std::fprintf(stderr, "field_values: %d проверок, %d провалов\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

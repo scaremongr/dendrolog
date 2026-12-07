@@ -17,6 +17,14 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Copy dock tables & rows as TSV** (U-71). Added **Copy Row** / **Copy Selected Rows**
+  (and `Ctrl+C` for multi-row selection) plus **Copy Table** (TSV with column
+  headers and ungrouped numbers across filtered and sorted rows) to the *Patterns*
+  panel (normal mode, omitting the *Over time* sparkline, and comparison mode),
+  the *Values* section of *Log Fields* (including `(empty)`, `(no value)`, and
+  `(other values)` service rows), and the *Top messages* / *Top errors* tables in
+  *Statistics* via a shared `TableTsv` helper.
+
 - **New Tab from Clipboard** (F-23). Added **File → New Tab from Clipboard**
   to write clipboard text asynchronously off the GUI thread into an ephemeral
   stream spool file and open it as a tab named `Clipboard HH:MM` (with schema

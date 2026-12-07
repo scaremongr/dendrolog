@@ -46,7 +46,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QItemSelectionModel>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QToolButton>
 #include <QHelpEvent>
 #include <QMouseEvent>
@@ -1567,6 +1570,174 @@ void testPluralFormsAndNoPlaceholderS(const QDir& tmpDir)
     Q_UNUSED(tmpDir);
 }
 
+void testTableTsvCopy(const QDir& tmp)
+{
+    QByteArray bytes;
+    const QDateTime base(QDate(2026, 3, 5), QTime(9, 0, 0));
+    const qint64 t0 = base.toMSecsSinceEpoch();
+    auto appendLines = [&](qint64 ms, const char* msg, int count) {
+        const QByteArray ts = QDateTime::fromMSecsSinceEpoch(ms)
+                                  .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))
+                                  .toUtf8();
+        for (int i = 0; i < count; ++i) {
+            bytes += ts;
+            bytes += " [main] INFO - ";
+            bytes += msg;
+            bytes += "\n";
+        }
+    };
+    // [08:50, 09:00) "before": 10 sync task failed + 6 old job stopped.
+    appendLines(t0 - 300000, "sync task failed", 10);
+    appendLines(t0 - 240000, "old job stopped", 6);
+    // [09:00, 09:10) "after": 1050 sync task failed + 25 health check ok + 4 sync worker started.
+    appendLines(t0 + 60000, "sync task failed", 1050);
+    appendLines(t0 + 120000, "health check ok", 25);
+    appendLines(t0 + 180000, "sync worker started", 4);
+
+    const QString path = testdocs::writeFile(tmp, QStringLiteral("patterns-tsv.log"), bytes);
+    testdocs::Document doc = testdocs::buildResident({path}, QString());
+    check(doc.model != nullptr, QStringLiteral("Patterns TSV: test document loaded"));
+    if (!doc.model)
+        return;
+
+    PatternsPanel panel;
+    panel.resize(640, 420);
+    int collectedCount = 0;
+    QObject::connect(&panel, &PatternsPanel::collected, [&collectedCount]() { ++collectedCount; });
+    panel.setModel(doc.model.get());
+    panel.show();
+    check(testdocs::waitFor([&]() { return collectedCount >= 1 && panel.hasResult() && !panel.isComputing(); }),
+          QStringLiteral("Patterns TSV: initial collection completed"));
+
+    QTreeView* normalView = panel.tableView();
+    check(normalView && normalView->selectionMode() == QAbstractItemView::ExtendedSelection,
+          QStringLiteral("Patterns TSV: normal table uses ExtendedSelection"));
+
+    // 1. Normal mode: Copy Table omits Over time sparkline column (2 columns: Count\tPattern) & uses ungrouped counts.
+    {
+        std::unique_ptr<QMenu> menu(panel.createMenu(0));
+        QAction* copyTable = menu->findChild<QAction*>(QStringLiteral("patternCopyTable"));
+        check(copyTable && copyTable->isEnabled(), QStringLiteral("Patterns TSV: Copy Table enabled"));
+        copyTable->trigger();
+    }
+    const QString fullTsv = QApplication::clipboard()->text();
+    const QStringList fullLines = fullTsv.split(QLatin1Char('\n'));
+    check(fullLines.size() == panel.rowCount() + 1 && panel.rowCount() == 4,
+          QStringLiteral("Patterns TSV: normal Copy Table line count (%1 for %2 rows)")
+              .arg(fullLines.size()).arg(panel.rowCount()));
+    check(fullLines.value(0) == QStringLiteral("Count\tPattern"),
+          QStringLiteral("Patterns TSV: normal header '%1'").arg(fullLines.value(0)));
+    for (int r = 0; r < panel.rowCount(); ++r) {
+        const auto* pat = panel.patternAt(r);
+        const QStringList cells = fullLines.value(r + 1).split(QLatin1Char('\t'));
+        const QString wantText = pat->text.mid(MessageTemplates::displayStart(pat->text));
+        check(cells.size() == 2 && cells[0] == QString::number(pat->count) && cells[1] == wantText,
+              QStringLiteral("Patterns TSV: normal row %1 round-trip '%2'").arg(r).arg(fullLines.value(r + 1)));
+    }
+    check(fullLines.value(1).startsWith(QStringLiteral("1060\t")),
+          QStringLiteral("Patterns TSV: >= 1000 ungrouped count '%1'").arg(fullLines.value(1)));
+
+    // 2. Search + Rarest sort order preserved & Ctrl+C multi-row copy (no header).
+    panel.setSort(PatternsPanel::Sort::Rarest);
+    panel.setSearchText(QStringLiteral("sync"));
+    check(panel.rowCount() == 2 && panel.patternAt(0)->count == 4 && panel.patternAt(1)->count == 1060,
+          QStringLiteral("Patterns TSV: Rarest + search 'sync' ordered (%1 rows)").arg(panel.rowCount()));
+    {
+        std::unique_ptr<QMenu> menu(panel.createMenu(0));
+        QAction* copyTable = menu->findChild<QAction*>(QStringLiteral("patternCopyTable"));
+        copyTable->trigger();
+    }
+    const QString filteredTsv = QApplication::clipboard()->text();
+    const QStringList filteredLines = filteredTsv.split(QLatin1Char('\n'));
+    check(filteredLines.size() == 3 && filteredLines[0] == QStringLiteral("Count\tPattern")
+              && filteredLines[1].startsWith(QStringLiteral("4\t"))
+              && filteredLines[2].startsWith(QStringLiteral("1060\t")),
+          QStringLiteral("Patterns TSV: filtered/sorted Copy Table '%1'").arg(filteredTsv));
+
+    if (normalView && normalView->model()) {
+        normalView->selectionModel()->clearSelection();
+        normalView->selectionModel()->select(normalView->model()->index(0, 0),
+                                             QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        normalView->selectionModel()->select(normalView->model()->index(1, 0),
+                                             QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        std::unique_ptr<QMenu> menu(panel.createMenu(0));
+        QAction* copyRow = menu->findChild<QAction*>(QStringLiteral("patternCopyRow"));
+        check(copyRow && copyRow->isEnabled() && copyRow->text() == QStringLiteral("Copy Selected Rows"),
+              QStringLiteral("Patterns TSV: Copy Selected Rows label (%1)").arg(copyRow ? copyRow->text() : QString()));
+        QApplication::clipboard()->clear();
+        QKeyEvent copyKey(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(normalView, &copyKey);
+        check(QApplication::clipboard()->text() == filteredLines.mid(1).join(QLatin1Char('\n')),
+              QStringLiteral("Patterns TSV: normal Ctrl+C multi-row TSV '%1'").arg(QApplication::clipboard()->text()));
+    }
+    panel.setSearchText(QString());
+
+    // 3. Compare mode: 4 columns Change\tBefore\tAfter\tPattern, ungrouped >= 1000, Ctrl+C & Copy Row.
+    doc.model->setTimeRangeFilter(QDateTime::fromMSecsSinceEpoch(t0),
+                                  QDateTime::fromMSecsSinceEpoch(t0 + 600000 - 1));
+    check(testdocs::settle(*doc.model, 0) && panel.canCompare(),
+          QStringLiteral("Patterns TSV: compare mode available after time filter"));
+    const int beforeCompare = collectedCount;
+    panel.setCompareMode(true);
+    check(testdocs::waitFor([&]() {
+        return collectedCount > beforeCompare && !panel.isComputing() && panel.hasComparison();
+    }), QStringLiteral("Patterns TSV: compare results ready"));
+
+    QTreeView* compareView = panel.compareTableView();
+    check(compareView && compareView->selectionMode() == QAbstractItemView::ExtendedSelection,
+          QStringLiteral("Patterns TSV: compare table uses ExtendedSelection"));
+    {
+        std::unique_ptr<QMenu> menu(panel.createMenu(0));
+        QAction* copyTable = menu->findChild<QAction*>(QStringLiteral("patternCopyTable"));
+        check(copyTable && copyTable->isEnabled(), QStringLiteral("Patterns TSV: compare Copy Table enabled"));
+        copyTable->trigger();
+    }
+    const QString compareTsv = QApplication::clipboard()->text();
+    const QStringList compareLines = compareTsv.split(QLatin1Char('\n'));
+    check(compareLines.size() == panel.changeRowCount() + 1 && panel.changeRowCount() == 4,
+          QStringLiteral("Patterns TSV: compare Copy Table lines (%1 for %2 rows)")
+              .arg(compareLines.size()).arg(panel.changeRowCount()));
+    check(compareLines.value(0) == QStringLiteral("Change\tBefore\tAfter\tPattern"),
+          QStringLiteral("Patterns TSV: compare header '%1'").arg(compareLines.value(0)));
+    bool sawUngrouped1050 = false;
+    for (int r = 0; r < panel.changeRowCount(); ++r) {
+        const auto* ch = panel.changeAt(r);
+        const QStringList cells = compareLines.value(r + 1).split(QLatin1Char('\t'));
+        const QString wantText = ch->text.mid(MessageTemplates::displayStart(ch->text));
+        check(cells.size() == 4 && cells[0] == PatternsPanel::changeText(*ch)
+                  && cells[1] == QString::number(ch->before) && cells[2] == QString::number(ch->after)
+                  && cells[3] == wantText,
+              QStringLiteral("Patterns TSV: compare row %1 round-trip '%2'").arg(r).arg(compareLines.value(r + 1)));
+        if (cells.value(2) == QStringLiteral("1050"))
+            sawUngrouped1050 = true;
+    }
+    check(sawUngrouped1050, QStringLiteral("Patterns TSV: compare saw ungrouped 1050"));
+
+    if (compareView && compareView->model()) {
+        compareView->selectionModel()->clearSelection();
+        {
+            std::unique_ptr<QMenu> menu(panel.createMenu(2));
+            QAction* copyRow = menu->findChild<QAction*>(QStringLiteral("patternCopyRow"));
+            check(copyRow && copyRow->isEnabled() && copyRow->text() == QStringLiteral("Copy Row"),
+                  QStringLiteral("Patterns TSV: single Copy Row on compare mode"));
+            copyRow->trigger();
+            check(QApplication::clipboard()->text() == compareLines.value(3),
+                  QStringLiteral("Patterns TSV: compare single Copy Row '%1'").arg(QApplication::clipboard()->text()));
+        }
+        compareView->selectionModel()->select(compareView->model()->index(0, 0),
+                                              QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        compareView->selectionModel()->select(compareView->model()->index(1, 0),
+                                              QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        QApplication::clipboard()->clear();
+        QKeyEvent copyKey(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(compareView, &copyKey);
+        check(QApplication::clipboard()->text() == compareLines.mid(1, 2).join(QLatin1Char('\n')),
+              QStringLiteral("Patterns TSV: compare Ctrl+C multi-row TSV '%1'").arg(QApplication::clipboard()->text()));
+    }
+
+    QApplication::clipboard()->clear();
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1582,6 +1753,7 @@ int main(int argc, char** argv)
     testComparePanel(QDir(tmpDir.path()));
     testCompareTitles(QDir(tmpDir.path()));
     testPluralFormsAndNoPlaceholderS(QDir(tmpDir.path()));
+    testTableTsvCopy(QDir(tmpDir.path()));
     std::fprintf(stderr, "message_templates: %d проверок, %d провалов\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

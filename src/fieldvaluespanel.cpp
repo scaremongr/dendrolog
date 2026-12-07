@@ -6,6 +6,7 @@
 #include "logscan.h"
 #include "schemafieldstrip.h"
 #include "shortcount.h"
+#include "tabletsv.h"
 
 #include <QAbstractTableModel>
 #include <QClipboard>
@@ -189,6 +190,14 @@ public:
             return QVariant();
         const double share = m_records > 0 ? double(r->count) / double(m_records) : 0.0;
         switch (role) {
+        case TableTsv::ValueRole:
+            if (index.column() == ValueColumn)
+                return label(*r);
+            if (index.column() == CountColumn)
+                return qlonglong(r->count);
+            if (index.column() == ShareColumn)
+                return QStringLiteral("%1%").arg(share * 100.0, 0, 'f', 1);
+            return QVariant();
         case Qt::DisplayRole:
             if (index.column() == ValueColumn)
                 return label(*r);
@@ -326,8 +335,20 @@ FieldValuesPanel::FieldValuesPanel(QWidget* parent)
     m_view->setUniformRowHeights(true);
     m_view->setItemsExpandable(false);
     m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_view->setContextMenuPolicy(Qt::CustomContextMenu);
+    TableTsv::installCopyShortcut(m_view, [this]() {
+        if (!m_table)
+            return;
+        const QVector<int> rows = TableTsv::selectedRows(*m_view);
+        if (rows.isEmpty())
+            return;
+        TableTsv::copyTextToClipboard(TableTsv::rowsToTsv(*m_table, rows, false));
+        emit statusMessage(rows.size() == 1
+            ? tr("Row copied to clipboard")
+            : tr("%1 rows copied to clipboard").arg(rows.size()));
+    });
     m_view->setTextElideMode(Qt::ElideRight);
     m_view->setItemDelegateForColumn(ShareColumn, new ShareDelegate(m_view));
     m_view->header()->setStretchLastSection(false);
@@ -663,6 +684,30 @@ QMenu* FieldValuesPanel::createMenu(int row)
     add(tr("Highlight Lines with “%1”").arg(shown), QStringLiteral("fieldValueHighlight"), Action::Highlight, value);
     menu->addSeparator();
     add(tr("Copy Value"), QStringLiteral("fieldValueCopy"), Action::Copy, value);
+    const QVector<int> targetRows = m_view ? TableTsv::targetRowsForContextRow(*m_view, row)
+                                           : QVector<int>{ row };
+    QAction* copyRow = menu->addAction(
+        targetRows.size() > 1 ? tr("Copy Selected Rows") : tr("Copy Row"));
+    copyRow->setObjectName(QStringLiteral("fieldValueCopyRow"));
+    copyRow->setEnabled(m_table && !targetRows.isEmpty());
+    connect(copyRow, &QAction::triggered, this, [this, targetRows]() {
+        if (!m_table || targetRows.isEmpty())
+            return;
+        TableTsv::copyTextToClipboard(TableTsv::rowsToTsv(*m_table, targetRows, false));
+        emit statusMessage(targetRows.size() == 1
+            ? tr("Row copied to clipboard")
+            : tr("%1 rows copied to clipboard").arg(targetRows.size()));
+    });
+
+    QAction* copyTable = menu->addAction(tr("Copy Table"));
+    copyTable->setObjectName(QStringLiteral("fieldValueCopyTable"));
+    copyTable->setEnabled(m_table && m_table->rowCount() > 0);
+    connect(copyTable, &QAction::triggered, this, [this]() {
+        if (!m_table)
+            return;
+        TableTsv::copyTextToClipboard(TableTsv::tableToTsv(*m_table));
+        emit statusMessage(tr("Table copied to clipboard"));
+    });
     return menu;
 }
 

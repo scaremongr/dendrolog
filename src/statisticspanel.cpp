@@ -6,16 +6,20 @@
 #include "cardframe.h"
 #include "logmodel.h"
 #include "shortcount.h"
+#include "tabletsv.h"
 #include "timegaps.h"
 #include "toggleswitch.h"
 
+#include <QAbstractTableModel>
 #include <QElapsedTimer>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QLabel>
 #include <QLocale>
+#include <QMenu>
 #include <QShowEvent>
 #include <QTextBrowser>
+#include <QTextTable>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -594,8 +598,15 @@ StatisticsPanel::StatisticsPanel(QWidget* parent)
     m_browser->setOpenLinks(false);
     m_browser->setFrameShape(QFrame::NoFrame);
     m_browser->document()->setDocumentMargin(4);
+    m_browser->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_browser, &QTextBrowser::anchorClicked,
             this, &StatisticsPanel::onAnchorClicked);
+    connect(m_browser, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (QMenu* menu = createContextMenu(pos)) {
+            menu->setAttribute(Qt::WA_DeleteOnClose);
+            menu->popup(m_browser->viewport()->mapToGlobal(pos));
+        }
+    });
     layout->addWidget(m_browser, /*stretch=*/1);
 
     // Дебаунс изменений данных: батчи rowsInserted при загрузке идут сериями.
@@ -818,6 +829,7 @@ void StatisticsPanel::renderPlaceholder(const QString& text)
     m_placeholderText = text; // смена темы отрисует заглушку заново
     m_statusLabel->setText(QString());
     m_navTargets.clear();
+    m_tableKinds.clear();
     const QColor muted = mixColors(m_browser->palette().color(QPalette::Text),
                                    m_browser->palette().color(QPalette::Base), 0.45);
     m_browser->setHtml(QStringLiteral("<div style=\"color:%1;\">%2</div>")
@@ -912,6 +924,7 @@ QString StatisticsPanel::buildHtml()
         return nav;
     };
 
+    m_tableKinds.clear();
     QString html;
 
     // ---- Сводные плитки -----------------------------------------------------
@@ -926,6 +939,7 @@ QString StatisticsPanel::buildHtml()
     const bool hasTime = hasTimestampMs(m_stats.tMinMs) && m_stats.tMaxMs >= m_stats.tMinMs;
     const qint64 spanMs = hasTime ? m_stats.tMaxMs - m_stats.tMinMs : 0;
 
+    m_tableKinds.append(TableKind::Other);
     html += QLatin1String("<table width=\"100%\" cellspacing=\"2\" cellpadding=\"0\"><tr>");
     html += tile(num(m_stats.records), tr("log records"));
     html += tile(num(m_stats.rows), tr("lines"));
@@ -975,6 +989,7 @@ QString StatisticsPanel::buildHtml()
         }
         if (!rows.isEmpty()) {
             html += sectionHeader(tr("Levels"));
+            m_tableKinds.append(TableKind::Other);
             html += QLatin1String("<table cellspacing=\"0\" cellpadding=\"2\">");
             for (const LevelRow& r : rows) {
                 const QColor color = r.level == LogLevel::Unknown
@@ -1064,6 +1079,7 @@ QString StatisticsPanel::buildHtml()
                 break;
             }
             const QColor cardBg = mixColors(base, accent, 0.10);
+            m_tableKinds.append(TableKind::Other);
             html += QStringLiteral(
                         "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"5\" "
                         "bgcolor=\"%1\" style=\"margin-top:3px;\"><tr>"
@@ -1116,6 +1132,7 @@ QString StatisticsPanel::buildHtml()
 
     if (!m_stats.topMessages.isEmpty()) {
         html += sectionHeader(tr("Top messages"));
+        m_tableKinds.append(TableKind::TopMessages);
         html += templateTable(m_stats.topMessages);
         if (m_stats.templatesCapped)
             html += QStringLiteral("<div style=\"color:%1;font-size:8pt;\">%2</div>")
@@ -1125,12 +1142,14 @@ QString StatisticsPanel::buildHtml()
 
     if (!m_stats.topErrors.isEmpty()) {
         html += sectionHeader(tr("Top errors"));
+        m_tableKinds.append(TableKind::TopErrors);
         html += templateTable(m_stats.topErrors);
     }
 
     // ---- Файлы --------------------------------------------------------------
     if (m_stats.files.size() > 1) {
         html += sectionHeader(tr("Files"));
+        m_tableKinds.append(TableKind::Other);
         html += QLatin1String("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"2\">");
         const int shown = qMin(int(m_stats.files.size()), kMaxFiles);
         for (int i = 0; i < shown; ++i) {
@@ -1164,4 +1183,107 @@ QString StatisticsPanel::buildHtml()
     }
 
     return html;
+}
+
+namespace {
+
+class StatsTemplatesModel final : public QAbstractTableModel {
+public:
+    StatsTemplatesModel(QVector<DocumentStats::Template> items, int totalRecords)
+        : m_items(std::move(items))
+        , m_totalRecords(totalRecords)
+    {}
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        return parent.isValid() ? 0 : int(m_items.size());
+    }
+    int columnCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        return parent.isValid() ? 0 : 3;
+    }
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override
+    {
+        if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
+            return QVariant();
+        switch (section) {
+        case 0: return StatisticsPanel::tr("Count");
+        case 1: return StatisticsPanel::tr("Share");
+        case 2: return StatisticsPanel::tr("Message");
+        }
+        return QVariant();
+    }
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size())
+            return QVariant();
+        if (role != Qt::DisplayRole && role != TableTsv::ValueRole)
+            return QVariant();
+        const DocumentStats::Template& tp = m_items.at(index.row());
+        const double share = m_totalRecords > 0 ? 100.0 * tp.count / m_totalRecords : 0.0;
+        switch (index.column()) {
+        case 0: return qlonglong(tp.count);
+        case 1: return QStringLiteral("%1%").arg(share, 0, 'f', 1);
+        case 2: return tp.text.mid(MessageTemplates::displayStart(tp.text));
+        }
+        return QVariant();
+    }
+
+private:
+    QVector<DocumentStats::Template> m_items;
+    int m_totalRecords = 0;
+};
+
+} // namespace
+
+QMenu* StatisticsPanel::createContextMenu(const QPoint& viewportPos)
+{
+    QMenu* menu = m_browser->createStandardContextMenu(viewportPos);
+    const QTextCursor cur = m_browser->cursorForPosition(viewportPos);
+    QTextTable* tbl = cur.currentTable();
+    if (!tbl)
+        return menu;
+
+    int tableIndex = -1;
+    int seenTables = 0;
+    for (QTextFrame* frame : m_browser->document()->rootFrame()->childFrames()) {
+        if (auto* t = qobject_cast<QTextTable*>(frame)) {
+            if (t == tbl) {
+                tableIndex = seenTables;
+                break;
+            }
+            ++seenTables;
+        }
+    }
+    if (tableIndex < 0 || tableIndex >= m_tableKinds.size())
+        return menu;
+    const TableKind kind = m_tableKinds.at(tableIndex);
+    if (kind != TableKind::TopMessages && kind != TableKind::TopErrors)
+        return menu;
+
+    const QVector<DocumentStats::Template> list =
+        (kind == TableKind::TopErrors) ? m_stats.topErrors : m_stats.topMessages;
+    if (list.isEmpty())
+        return menu;
+
+    const int totalRecords = m_stats.records;
+    const QTextTableCell cell = tbl->cellAt(cur);
+    const int dataRow = cell.row() - 1;
+
+    menu->addSeparator();
+    if (dataRow >= 0 && dataRow < list.size()) {
+        QAction* copyRow = menu->addAction(tr("Copy Row"));
+        copyRow->setObjectName(QStringLiteral("statsCopyRow"));
+        connect(copyRow, &QAction::triggered, this, [list, totalRecords, dataRow]() {
+            const StatsTemplatesModel model(list, totalRecords);
+            TableTsv::copyTextToClipboard(TableTsv::rowsToTsv(model, { dataRow }, false));
+        });
+    }
+    QAction* copyTable = menu->addAction(tr("Copy Table"));
+    copyTable->setObjectName(QStringLiteral("statsCopyTable"));
+    connect(copyTable, &QAction::triggered, this, [list, totalRecords]() {
+        const StatsTemplatesModel model(list, totalRecords);
+        TableTsv::copyTextToClipboard(TableTsv::tableToTsv(model));
+    });
+    return menu;
 }

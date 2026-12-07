@@ -79,6 +79,7 @@
 #include "archiveregistry.h"
 #include "updatechecker.h"
 #include "markerpanelwidget.h"
+#include "statisticspanel.h"
 #include "spooldir.h"
 #include "stdinspooler.h"
 #include "viewidle.h"
@@ -137,6 +138,7 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QTextDocumentFragment>
+#include <QTextTable>
 #include <QTreeWidget>
 #include "timelinehistogramwidget.h"
 
@@ -5160,6 +5162,58 @@ void scenarioPanels(MainWindow& win, const Fixtures& fx)
             }
         }
         check(moved > 0 && matched > 0, QStringLiteral("Statistics links: %1 jump, %2 to messages").arg(moved).arg(matched));
+        {
+            auto* statsPanel = statsDock->findChild<StatisticsPanel*>();
+            QTextTable* topTable = nullptr;
+            if (browser && browser->document()) {
+                for (QTextFrame* frame : browser->document()->rootFrame()->childFrames()) {
+                    if (auto* tbl = qobject_cast<QTextTable*>(frame)) {
+                        if (tbl->columns() == 4
+                            && tbl->cellAt(0, 0).firstCursorPosition().block().text().contains(QStringLiteral("count"))
+                            && tbl->cellAt(0, 3).firstCursorPosition().block().text().contains(QStringLiteral("message"))) {
+                            topTable = tbl;
+                            break;
+                        }
+                    }
+                }
+            }
+            check(statsPanel && topTable && topTable->rows() > 1,
+                  QStringLiteral("Statistics TSV: found Top messages QTextTable"));
+            if (statsPanel && topTable && topTable->rows() > 1) {
+                QTextCursor cellCursor = topTable->cellAt(1, 3).firstCursorPosition();
+                browser->setTextCursor(cellCursor);
+                browser->ensureCursorVisible();
+                QApplication::processEvents();
+                const QPoint pos = browser->cursorRect(cellCursor).center();
+                std::unique_ptr<QMenu> menu(statsPanel->createContextMenu(pos));
+                QAction* copyRow = menu ? menu->findChild<QAction*>(QStringLiteral("statsCopyRow")) : nullptr;
+                QAction* copyTable = menu ? menu->findChild<QAction*>(QStringLiteral("statsCopyTable")) : nullptr;
+                check(copyRow && copyRow->isEnabled() && copyTable && copyTable->isEnabled(),
+                      QStringLiteral("Statistics TSV: Copy Row & Copy Table actions enabled"));
+                if (copyRow && copyTable) {
+                    QApplication::clipboard()->clear();
+                    copyRow->trigger();
+                    const QString rowTsv = QApplication::clipboard()->text();
+                    const QStringList rowLines = rowTsv.split(QLatin1Char('\n'));
+                    const QStringList rowCells = rowLines.value(0).split(QLatin1Char('\t'));
+                    bool okCount = false;
+                    const qlonglong cnt = rowCells.value(0).toLongLong(&okCount);
+                    check(rowLines.size() == 1 && rowCells.size() == 3 && okCount && cnt > 0
+                              && rowCells[1].endsWith(QLatin1Char('%')) && !rowCells[2].isEmpty(),
+                          QStringLiteral("Statistics TSV: Copy Row '%1'").arg(rowTsv));
+
+                    copyTable->trigger();
+                    const QString tableTsv = QApplication::clipboard()->text();
+                    const QStringList tableLines = tableTsv.split(QLatin1Char('\n'));
+                    check(tableLines.size() == topTable->rows()
+                              && tableLines.value(0) == QStringLiteral("Count\tShare\tMessage")
+                              && tableLines.value(1) == rowTsv,
+                          QStringLiteral("Statistics TSV: Copy Table (%1 lines) header '%2'")
+                              .arg(tableLines.size()).arg(tableLines.value(0)));
+                    QApplication::clipboard()->clear();
+                }
+            }
+        }
         pressCommand(win, QStringLiteral("panelStatistics"));
         check(waitFor([&]() { return !statsDock->isVisible(); }), QStringLiteral("the shortcut hides Statistics"));
     }

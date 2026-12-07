@@ -5,6 +5,7 @@
 #include "logmodel.h"
 #include "logscan.h"
 #include "shortcount.h"
+#include "tabletsv.h"
 
 #include <QAbstractTableModel>
 #include <QCheckBox>
@@ -257,6 +258,8 @@ public:
     {
         if (orientation != Qt::Horizontal)
             return QVariant();
+        if (role == TableTsv::SkipColumnRole)
+            return section == TimeColumn;
         if (role == Qt::DisplayRole) {
             switch (section) {
             case CountColumn: return PatternsPanel::tr("Count");
@@ -290,6 +293,12 @@ public:
         if (!p)
             return QVariant();
         switch (role) {
+        case TableTsv::ValueRole:
+            if (index.column() == CountColumn)
+                return qlonglong(p->count);
+            if (index.column() == PatternColumn)
+                return p->text.mid(MessageTemplates::displayStart(p->text));
+            return QVariant();
         case Qt::DisplayRole:
             if (index.column() == CountColumn)
                 return QLocale().toString(qlonglong(p->count));
@@ -406,6 +415,14 @@ public:
         if (!r)
             return QVariant();
         switch (role) {
+        case TableTsv::ValueRole:
+            switch (index.column()) {
+            case ChangeColumn: return PatternsPanel::changeText(*r);
+            case BeforeColumn: return qlonglong(r->before);
+            case AfterColumn: return qlonglong(r->after);
+            case ChangePatternColumn: return r->text.mid(MessageTemplates::displayStart(r->text));
+            }
+            return QVariant();
         case Qt::DisplayRole:
             switch (index.column()) {
             case ChangeColumn: return PatternsPanel::changeText(*r);
@@ -607,8 +624,20 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     m_view->setUniformRowHeights(true);
     m_view->setItemsExpandable(false);
     m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_view->setContextMenuPolicy(Qt::CustomContextMenu);
+    TableTsv::installCopyShortcut(m_view, [this]() {
+        if (!m_view->model())
+            return;
+        const QVector<int> rows = TableTsv::selectedRows(*m_view);
+        if (rows.isEmpty())
+            return;
+        TableTsv::copyTextToClipboard(TableTsv::rowsToTsv(*m_view->model(), rows, false));
+        emit statusMessage(rows.size() == 1
+            ? tr("Row copied to clipboard")
+            : tr("%1 rows copied to clipboard").arg(rows.size()));
+    });
     m_view->setTextElideMode(Qt::ElideRight);
     m_sparkline = new SparklineDelegate(m_view);
     m_view->setItemDelegateForColumn(TimeColumn, m_sparkline);
@@ -636,8 +665,20 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     m_compareView->setUniformRowHeights(true);
     m_compareView->setItemsExpandable(false);
     m_compareView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_compareView->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_compareView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_compareView->setContextMenuPolicy(Qt::CustomContextMenu);
+    TableTsv::installCopyShortcut(m_compareView, [this]() {
+        if (!m_compareView->model())
+            return;
+        const QVector<int> rows = TableTsv::selectedRows(*m_compareView);
+        if (rows.isEmpty())
+            return;
+        TableTsv::copyTextToClipboard(TableTsv::rowsToTsv(*m_compareView->model(), rows, false));
+        emit statusMessage(rows.size() == 1
+            ? tr("Row copied to clipboard")
+            : tr("%1 rows copied to clipboard").arg(rows.size()));
+    });
     m_compareView->setTextElideMode(Qt::ElideRight);
     m_compareView->header()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_compareView->header()->setStretchLastSection(true);
@@ -694,14 +735,14 @@ PatternsPanel::~PatternsPanel()
     m_changes->setRows({}, {});
 }
 
-void PatternsPanel::showContextMenu(QTreeView* view, const QPoint& pos)
+QMenu* PatternsPanel::createMenu(int row)
 {
-    const QModelIndex index = view->indexAt(pos);
-    if (!index.isValid())
-        return;
-    const int row = index.row();
+    return createMenuForView(m_compareMode ? m_compareView : m_view, row);
+}
+
+QMenu* PatternsPanel::createMenuForView(QTreeView* view, int row)
+{
     auto* menu = new QMenu(this);
-    menu->setAttribute(Qt::WA_DeleteOnClose);
     menu->setToolTipsVisible(true);
     const auto add = [&](const QString& text, const QString& name, Action action) {
         QAction* a = menu->addAction(text);
@@ -722,6 +763,40 @@ void PatternsPanel::showContextMenu(QTreeView* view, const QPoint& pos)
     menu->addSeparator();
     add(tr("Copy the Pattern"), QStringLiteral("patternCopy"), Action::CopyPattern);
     add(tr("Copy an Example Line"), QStringLiteral("patternCopyExample"), Action::CopyExample);
+    const QVector<int> targetRows = view ? TableTsv::targetRowsForContextRow(*view, row)
+                                         : QVector<int>{ row };
+    QAction* copyRow = menu->addAction(
+        targetRows.size() > 1 ? tr("Copy Selected Rows") : tr("Copy Row"));
+    copyRow->setObjectName(QStringLiteral("patternCopyRow"));
+    copyRow->setEnabled(view && view->model() && !targetRows.isEmpty());
+    connect(copyRow, &QAction::triggered, this, [this, view, targetRows]() {
+        if (!view || !view->model() || targetRows.isEmpty())
+            return;
+        TableTsv::copyTextToClipboard(TableTsv::rowsToTsv(*view->model(), targetRows, false));
+        emit statusMessage(targetRows.size() == 1
+            ? tr("Row copied to clipboard")
+            : tr("%1 rows copied to clipboard").arg(targetRows.size()));
+    });
+
+    QAction* copyTable = menu->addAction(tr("Copy Table"));
+    copyTable->setObjectName(QStringLiteral("patternCopyTable"));
+    copyTable->setEnabled(view && view->model() && view->model()->rowCount() > 0);
+    connect(copyTable, &QAction::triggered, this, [this, view]() {
+        if (!view || !view->model())
+            return;
+        TableTsv::copyTextToClipboard(TableTsv::tableToTsv(*view->model()));
+        emit statusMessage(tr("Table copied to clipboard"));
+    });
+    return menu;
+}
+
+void PatternsPanel::showContextMenu(QTreeView* view, const QPoint& pos)
+{
+    const QModelIndex index = view->indexAt(pos);
+    if (!index.isValid())
+        return;
+    QMenu* menu = createMenuForView(view, index.row());
+    menu->setAttribute(Qt::WA_DeleteOnClose);
     menu->popup(view->viewport()->mapToGlobal(pos));
 }
 

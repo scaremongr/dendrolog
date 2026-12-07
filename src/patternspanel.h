@@ -159,6 +159,9 @@ public:
     QString toolTipAt(const QPoint& viewportPos) const;
     /// Столбик под курсором: {строка, корзина}; {-1, -1} — нет.
     QPair<int, int> hoveredBar() const;
+    class QMenu* createMenu(int row);
+    QTreeView* tableView() const { return m_view; }
+    QTreeView* compareTableView() const { return m_compareView; }
 
 signals:
     /// Правило Text Filters: регекс шаблона, с учётом регистра; label —
@@ -193,6 +196,7 @@ private:
     MessageTemplates::Interval filterInterval() const;
     static QString intervalText(const MessageTemplates::Interval& interval, bool dated, bool minutes, bool seconds);
     void updateCompareControls();
+    QMenu* createMenuForView(QTreeView* view, int row);
     void showContextMenu(QTreeView* view, const QPoint& pos);
 
     struct Outcome {
