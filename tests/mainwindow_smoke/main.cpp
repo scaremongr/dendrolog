@@ -3214,7 +3214,7 @@ void checkHelpShortcutTable()
 {
     section(QStringLiteral("help: shortcut table vs ShortcutManager defaults"));
     const std::map<QString, QStringList> commandsOfRow = {
-        {QStringLiteral("Open log file(s)"), {QStringLiteral("open")}},
+        {QStringLiteral("Open log files"), {QStringLiteral("open")}},
         {QStringLiteral("Save View As"), {QStringLiteral("saveAs")}},
         {QStringLiteral("Close tab"), {QStringLiteral("closeTab")}},
         {QStringLiteral("Reopen closed tab"), {QStringLiteral("reopenTab")}},
@@ -7103,6 +7103,24 @@ void scenarioAutoPickSchema(const QDir& root, bool indexed)
           QStringLiteral("status bar shows \"Schema: … (auto)\" (%1)").arg(status ? status->text() : QString()));
     check(status && status->text() == QStringLiteral("Schema: Logback / Log4j (auto)"),
           QStringLiteral("the picked schema is Logback (%1)").arg(status ? status->text() : QString()));
+    check(win.statusBar()->currentMessage().isEmpty(),
+          QStringLiteral("auto-picked schema is not duplicated as a transient status message (%1)")
+              .arg(win.statusBar()->currentMessage()));
+    {
+        const QRegularExpression re(QStringLiteral("[A-Za-z]\\(s\\)"));
+        for (const auto* lbl : win.findChildren<QLabel*>())
+            check(!re.match(lbl->text()).hasMatch() && !re.match(lbl->toolTip()).hasMatch(),
+                  QStringLiteral("label \"%1\" has no \"(s)\" (%2 / %3)")
+                      .arg(lbl->objectName(), lbl->text(), lbl->toolTip()));
+        for (const auto* btn : win.findChildren<QAbstractButton*>())
+            check(!re.match(btn->text()).hasMatch() && !re.match(btn->toolTip()).hasMatch(),
+                  QStringLiteral("button \"%1\" has no \"(s)\" (%2 / %3)")
+                      .arg(btn->objectName(), btn->text(), btn->toolTip()));
+        for (const auto* act : win.findChildren<QAction*>())
+            check(!re.match(act->text()).hasMatch() && !re.match(act->toolTip()).hasMatch(),
+                  QStringLiteral("action \"%1\" has no \"(s)\" (%2 / %3)")
+                      .arg(act->objectName(), act->text(), act->toolTip()));
+    }
     QDockWidget* fieldsDock = dock(win, "fieldVisibilityDockWidget");
     auto* combo = fieldsDock ? fieldsDock->findChild<QComboBox*>(QStringLiteral("schemaCombo")) : nullptr;
     check(combo && combo->currentText() == QStringLiteral("Logback / Log4j") && combo->currentIndex() == 0,

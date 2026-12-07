@@ -40,8 +40,8 @@ void NewLinesIndicator::setCount(qint64 count)
         return;
     m_count = count;
     setText(label(count));
-    setToolTip(tr("%1 new line(s) below. Click to go to the first one.")
-                   .arg(numberLocale().toString(count)));
+    setToolTip(tr("%1 below. Click to go to the first one.")
+                   .arg(ShortCount::plural(count, u"new line", u"new lines", numberLocale())));
     if (sizeHint() != size())
         resize(sizeHint());
     update();

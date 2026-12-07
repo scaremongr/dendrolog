@@ -54,7 +54,7 @@ LogListView::LogListView(QWidget *parent)
     m_copyJob = new RowCopyJob(this);
     connect(m_copyJob, &RowCopyJob::finished, this, [this](const QString& text, int rows) {
         QApplication::clipboard()->setText(text);
-        emit statusMessage(tr("Copied %n line(s)", nullptr, rows));
+        emit statusMessage(tr("Copied %1").arg(ShortCount::plural(rows, u"line", u"lines", true)));
     });
     // Предотвращаем O(N) обход всех строк внутри QListView при resize/layout
     setUniformItemSizes(true);
@@ -3705,7 +3705,7 @@ void LogListView::startRowCopy(int firstRow, int lastRow, const QHash<int, QStri
     if (!logModel)
         return;
     m_copyJob->start(*logModel, firstRow, lastRow, fixed);
-    emit statusMessage(tr("Copying %n line(s)…", nullptr, lastRow - firstRow + 1));
+    emit statusMessage(tr("Copying %1…").arg(ShortCount::plural(lastRow - firstRow + 1, u"line", u"lines", true)));
 }
 
 bool LogListView::isCopying() const {

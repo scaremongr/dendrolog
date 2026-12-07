@@ -4,6 +4,7 @@
 #include <QMessageBox>
 #include "apptheme.h"
 #include "logviewwidget.h"
+#include "shortcount.h"
 
 #include <QEvent>
 #include <QFileInfo>
@@ -160,10 +161,14 @@ BookmarkPanelWidget::BookmarkPanelWidget(QWidget* parent)
             return;
         // Закладки постоянные (память файла, R-4): снятие всех — с вопросом.
         const int count = m_logView->bookmarks().count();
+        const QString prompt = count == 1
+            ? tr("Remove the bookmark of this tab, with its note?\n"
+                 "It is also removed from the saved state of the file.")
+            : tr("Remove all %1 of this tab, with their notes?\n"
+                 "They are also removed from the saved state of the file.")
+                  .arg(ShortCount::plural(count, u"bookmark", u"bookmarks", true));
         const auto answer = QMessageBox::question(this, tr("Clear Bookmarks"),
-            tr("Remove all %n bookmark(s) of this tab, with their notes?\n"
-               "They are also removed from the saved state of the file.", nullptr, count),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            prompt, QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer == QMessageBox::Yes && m_logView)
             m_logView->bookmarks().clear();
     });
@@ -293,7 +298,7 @@ void BookmarkPanelWidget::rebuild()
     m_cardsArea->cardsChanged();
 
     m_countLabel->setText(list.isEmpty() ? tr("No bookmarks")
-                                         : tr("%n bookmark(s)", nullptr, int(list.size())));
+                                         : ShortCount::plural(list.size(), u"bookmark", u"bookmarks", true));
     m_clearButton->setEnabled(!list.isEmpty());
     refreshStatuses();
 }

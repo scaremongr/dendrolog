@@ -7,6 +7,7 @@
 #include "schemaproposal.h"
 #include "secretstore.h"
 #include "shortcutmanager.h"
+#include "shortcount.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -507,7 +508,8 @@ void SettingsDialog::buildFileMemoryControls()
             return;
         const int removed = m_fileMemory ? m_fileMemory->clear()
                                          : FileMemoryStore::clearDirectory(AppSettings::fileMemoryDir());
-        clearedLabel->setText(tr("Forgot the state of %n file(s).", nullptr, removed));
+        clearedLabel->setText(tr("Forgot the state of %1.")
+                                  .arg(ShortCount::plural(removed, u"file", u"files", true)));
     });
 
     // Сессии (R-5): вкладки прошлого сеанса при запуске.

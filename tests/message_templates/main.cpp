@@ -33,6 +33,7 @@
 #include "logscan.h"
 #include "messagetemplates.h"
 #include "patternspanel.h"
+#include "shortcount.h"
 #include "statisticspanel.h"
 #include "testdocuments.h"
 #include "timehistogram.h"
@@ -41,6 +42,9 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
 #include <QHeaderView>
 #include <QLabel>
 #include <QToolButton>
@@ -1494,9 +1498,73 @@ void testCompareTitles(const QDir& tmp)
         check(title == QStringLiteral("09:00") + dash + QStringLiteral("09:10 vs 08:50") + dash + QStringLiteral("09:00"),
               name + QStringLiteral(": заголовок «%1»").arg(title));
         auto* status = panel.findChild<QLabel*>(QStringLiteral("patternsStatus"));
-        check(status && status->text().contains(QStringLiteral(" record(s)")) && !status->text().contains(QStringLiteral(" ms")),
+        check(status && status->text().contains(QStringLiteral(" records")) && !status->text().contains(QStringLiteral(" ms")),
               name + QStringLiteral(": в строке состояния нет «0 ms» («%1»)").arg(status ? status->text() : QString()));
     }
+}
+
+void testPluralFormsAndNoPlaceholderS(const QDir& tmpDir)
+{
+    check(ShortCount::noun(0, u"record", u"records") == QStringLiteral("records"), QStringLiteral("plural 0"));
+    check(ShortCount::noun(1, u"record", u"records") == QStringLiteral("record"), QStringLiteral("singular 1"));
+    check(ShortCount::noun(2, u"record", u"records") == QStringLiteral("records"), QStringLiteral("plural 2"));
+    check(ShortCount::plural(0, u"bookmark", u"bookmarks", true) == QStringLiteral("0 bookmarks"),
+          QStringLiteral("plural format 0"));
+    check(ShortCount::plural(1, u"bookmark", u"bookmarks", true) == QStringLiteral("1 bookmark"),
+          QStringLiteral("plural format 1"));
+    check(ShortCount::plural(1234, u"entry", u"entries", true) == QStringLiteral("1,234 entries"),
+          QStringLiteral("plural format 1234"));
+
+    // Одна строка и один шаблон в PatternsPanel: «1 pattern in 1 record», без «(s)» и «1 records».
+    const QString singlePath = testdocs::writeFile(
+        tmpDir, QStringLiteral("single.log"), QByteArray("2026-04-01 10:00:00.000 INFO Single event occurred\n"));
+    testdocs::Document doc = testdocs::buildResident({singlePath}, QString());
+    PatternsPanel panel;
+    panel.resize(700, 400);
+    panel.setModel(doc.model.get());
+    panel.show();
+    check(testdocs::waitFor([&]() { return panel.rowCount() == 1 && !panel.isComputing(); }),
+          QStringLiteral("single-record PatternsPanel collects 1 row"));
+    auto* status = panel.findChild<QLabel*>(QStringLiteral("patternsStatus"));
+    check(status && status->text().startsWith(QStringLiteral("1 pattern in 1 record")),
+          QStringLiteral("singular status in PatternsPanel (%1)").arg(status ? status->text() : QString()));
+    auto* tree = panel.findChild<QTreeView*>(QStringLiteral("patternsView"));
+    const QString tip = tree && tree->model()
+        ? tree->model()->data(tree->model()->index(0, 0), Qt::ToolTipRole).toString()
+        : QString();
+    check(tip.contains(QStringLiteral("1 record")) && !tip.contains(QStringLiteral("1 records"))
+              && !tip.contains(QStringLiteral("(s)")),
+          QStringLiteral("singular tooltip in PatternsPanel (%1)").arg(tip));
+
+    // Строковые литералы и тексты .ui в src/ не содержат заглушек «word(s)».
+    QString srcDir;
+#ifdef DENDROLOG_SRC_DIR
+    srcDir = QStringLiteral(DENDROLOG_SRC_DIR);
+#endif
+    if (!srcDir.isEmpty() && QFileInfo::exists(srcDir)) {
+        const QRegularExpression strRe(QStringLiteral("\"(?:\\\\.|[^\"\\\\])*\"|<string>[^<]*</string>"));
+        const QRegularExpression wordSRe(QStringLiteral("[A-Za-z]{2,}\\(s\\)"));
+        QStringList offenders;
+        QDirIterator it(srcDir, {QStringLiteral("*.h"), QStringLiteral("*.cpp"), QStringLiteral("*.ui")},
+                        QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+                continue;
+            const QString content = QString::fromUtf8(f.readAll());
+            auto mit = strRe.globalMatch(content);
+            while (mit.hasNext()) {
+                const QString literal = mit.next().captured(0);
+                const auto m = wordSRe.match(literal);
+                if (m.hasMatch())
+                    offenders << QFileInfo(path).fileName() + QStringLiteral(": ") + m.captured(0);
+            }
+        }
+        check(offenders.isEmpty(),
+              QStringLiteral("no word(s) placeholders remain in src/: %1").arg(offenders.join(QStringLiteral(", "))));
+    }
+    Q_UNUSED(tmpDir);
 }
 
 int main(int argc, char** argv)
@@ -1513,6 +1581,7 @@ int main(int argc, char** argv)
     testCompare(QDir(tmpDir.path()));
     testComparePanel(QDir(tmpDir.path()));
     testCompareTitles(QDir(tmpDir.path()));
+    testPluralFormsAndNoPlaceholderS(QDir(tmpDir.path()));
     std::fprintf(stderr, "message_templates: %d проверок, %d провалов\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

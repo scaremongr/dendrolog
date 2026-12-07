@@ -5,6 +5,7 @@
 #include "logmodel.h"
 #include "logscan.h"
 #include "schemafieldstrip.h"
+#include "shortcount.h"
 
 #include <QAbstractTableModel>
 #include <QClipboard>
@@ -220,8 +221,9 @@ public:
                 break;
             }
             return tip + QLatin1Char('\n')
-                   + FieldValuesPanel::tr("%1 record(s) · %2%")
-                         .arg(QLocale().toString(qlonglong(r->count)), QLocale().toString(share * 100.0, 'f', 1));
+                   + FieldValuesPanel::tr("%1 · %2%")
+                         .arg(ShortCount::plural(r->count, u"record", u"records", QLocale()),
+                              QLocale().toString(share * 100.0, 'f', 1));
         }
         case kShareRole:
             return share;
@@ -592,11 +594,9 @@ void FieldValuesPanel::updateStatus()
     }
     const QLocale locale;
     const qint64 distinct = m_result.values.size() + (m_result.empty > 0 ? 1 : 0);
-    // Две формы явно: «%n value(s)» без перевода не склоняется.
-    QString text = (distinct == 1 ? tr("1 value · %1 entries").arg(locale.toString(qlonglong(m_result.records)))
-                                  : tr("%1 values · %2 entries")
-                                        .arg(locale.toString(qlonglong(distinct)),
-                                             locale.toString(qlonglong(m_result.records))));
+    QString text = QStringLiteral("%1 · %2")
+                       .arg(ShortCount::plural(distinct, u"value", u"values", locale),
+                            ShortCount::plural(m_result.records, u"entry", u"entries", locale));
     if (m_result.capped)
         text += QLatin1Char('\n')
                 + tr("More than %1 distinct values — the rest are counted together.")

@@ -13,6 +13,7 @@
 #include "sourceunpacker.h"
 #include "quicksearch.h"
 #include "recordlocator.h"
+#include "shortcount.h"
 #include <QVBoxLayout>
 #include "filelegend.h"
 #include "filteremptynotice.h"
@@ -1673,7 +1674,8 @@ void LogViewWidget::startLoad(const LogFilePtr& logFile, const FileEncoding& ini
                 startIndexedLoad(lf, encodings.value(lf->filePath));
             }
             qDebug() << "LogViewWidget: Indexed backend enabled for tab,"
-                     << m_loadedFiles.size() << "file(s)";
+                     << m_loadedFiles.size()
+                     << ShortCount::noun(m_loadedFiles.size(), u"file", u"files").toUtf8().constData();
             return;
         }
         startIndexedLoad(logFile, initial);
@@ -3384,8 +3386,9 @@ bool LogViewWidget::applyFileMemory(const QString& filePath, const FileEncoding&
                 bookmarks().restore(b);
         m_bookmarkSignature = bookmarkSignature();
         emit statusMessage(count > 0
-            ? tr("%1 has changed since it was last opened: %n saved bookmark(s) could not be "
-                 "found and are shown greyed out in the Bookmarks panel.", nullptr, int(count)).arg(name)
+            ? tr("%1 has changed since it was last opened: %2 could not be "
+                 "found and are shown greyed out in the Bookmarks panel.")
+                  .arg(name, ShortCount::plural(count, u"saved bookmark", u"saved bookmarks", true))
             : tr("%1 has changed since it was last opened: its saved position and markers "
                  "no longer apply.").arg(name));
         return false;

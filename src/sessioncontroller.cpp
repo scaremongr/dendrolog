@@ -1,6 +1,7 @@
 #include "sessioncontroller.h"
 
 #include "logviewwidget.h"
+#include "shortcount.h"
 
 #include <algorithm>
 
@@ -197,26 +198,26 @@ QString SessionController::summary(const OpenResult& result, Origin origin)
     QString text;
     switch (origin) {
     case Origin::SessionFile:
-        text = QCoreApplication::translate("SessionController", "Session opened: %n tab(s).",
-                                           nullptr, int(result.tabs.size()));
+        text = QCoreApplication::translate("SessionController", "Session opened: %1.")
+                   .arg(ShortCount::plural(result.tabs.size(), u"tab", u"tabs", true));
         break;
     case Origin::LastSession:
-        text = QCoreApplication::translate("SessionController", "Previous session restored: %n tab(s).",
-                                           nullptr, int(result.tabs.size()));
+        text = QCoreApplication::translate("SessionController", "Previous session restored: %1.")
+                   .arg(ShortCount::plural(result.tabs.size(), u"tab", u"tabs", true));
         break;
     case Origin::ClosedTab:
         text = QCoreApplication::translate("SessionController", "Closed tab reopened.");
         break;
     }
     if (result.missing)
-        text += QLatin1Char(' ') + QCoreApplication::translate("SessionController",
-                    "%n file(s) not found.", nullptr, result.missing);
+        text += QLatin1Char(' ') + QCoreApplication::translate("SessionController", "%1 not found.")
+                                       .arg(ShortCount::plural(result.missing, u"file", u"files", true));
     if (result.changed)
-        text += QLatin1Char(' ') + QCoreApplication::translate("SessionController",
-                    "%n file(s) changed.", nullptr, result.changed);
+        text += QLatin1Char(' ') + QCoreApplication::translate("SessionController", "%1 changed.")
+                                       .arg(ShortCount::plural(result.changed, u"file", u"files", true));
     if (result.relocated)
-        text += QLatin1Char(' ') + QCoreApplication::translate("SessionController",
-                    "%n file(s) found next to the session file.", nullptr, result.relocated);
+        text += QLatin1Char(' ') + QCoreApplication::translate("SessionController", "%1 found next to the session file.")
+                                       .arg(ShortCount::plural(result.relocated, u"file", u"files", true));
     return text;
 }
 

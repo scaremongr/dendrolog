@@ -2,6 +2,7 @@
 
 #include <QLocale>
 #include <QString>
+#include <QStringView>
 
 // Сокращённое число для плашек и чипов (U-23): «↓ N new lines», «+N»
 // переключателя переноса, число строк на чипе легенды. До exactBelow —
@@ -11,6 +12,27 @@
 // сокращения — не больше четырёх символов, поэтому «+N» всегда
 // помещается в резерв «+9999».
 namespace ShortCount {
+
+inline QString noun(qint64 count, QStringView singular, QStringView pluralForm)
+{
+    return (count == 1 ? singular : pluralForm).toString();
+}
+
+inline QString plural(qint64 count, QStringView singular, QStringView pluralForm,
+                      const QLocale& locale)
+{
+    return QStringLiteral("%1 %2").arg(locale.toString(qlonglong(count)),
+                                       noun(count, singular, pluralForm));
+}
+
+inline QString plural(qint64 count, QStringView singular, QStringView pluralForm,
+                      bool groupDigits = false)
+{
+    QLocale c = QLocale::c();
+    if (groupDigits)
+        c.setNumberOptions(QLocale::DefaultNumberOptions);
+    return plural(count, singular, pluralForm, c);
+}
 
 inline QString format(qint64 count, qint64 exactBelow, bool groupDigits)
 {

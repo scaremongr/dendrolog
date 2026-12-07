@@ -20,6 +20,7 @@
 #include "directoryscannerpanel.h"
 #include "appsettings.h"
 #include "shortcutmanager.h"
+#include "shortcount.h"
 #include "settingsdialog.h"
 #include "schemacandidateswindow.h"
 #include "filterpanelwidget.h"
@@ -359,7 +360,7 @@ MainWindow::MainWindow(QWidget *parent)
     ui->levelToolBar->setIconSize(QSize(10, 10));
     ui->levelToolBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 
-    setBaseToolTip(ui->actionOpen, tr("Open log file(s) in a new tab"));
+    setBaseToolTip(ui->actionOpen, tr("Open log files in a new tab"));
     setBaseToolTip(ui->actionReloadFile,
         tr("Reload: read the lines appended to the files of this tab\n"
            "Right-click: toggle auto-reload for this tab"));
@@ -1993,12 +1994,16 @@ void MainWindow::setupFieldVisibilityDock()
             [this](const QString& text) { statusBar()->showMessage(text, 10000); });
     // Схемы прежнего формата, которые перевод при запуске не смог перевести
     // (F-17, шаг 9): их файлы целы, но в списке их нет — сказать, почему.
-    if (!m_schemas->conversionFailures().isEmpty())
-        statusBar()->showMessage(
-            tr("%n schema file(s) of an earlier version could not be converted and are not in the list: %1",
-               nullptr, int(m_schemas->conversionFailures().size()))
-                .arg(m_schemas->conversionFailures().join(QStringLiteral("; "))),
-            60000);
+    if (!m_schemas->conversionFailures().isEmpty()) {
+        const qsizetype failed = m_schemas->conversionFailures().size();
+        const QString msg = failed == 1
+            ? tr("1 schema file of an earlier version could not be converted and is not in the list: %1")
+                  .arg(m_schemas->conversionFailures().constFirst())
+            : tr("%1 of an earlier version could not be converted and are not in the list: %2")
+                  .arg(ShortCount::plural(failed, u"schema file", u"schema files", true),
+                       m_schemas->conversionFailures().join(QStringLiteral("; ")));
+        statusBar()->showMessage(msg, 60000);
+    }
     connect(m_showSelectedFieldsRadio, &QRadioButton::toggled, this, [this](bool enabled) {
         m_fieldsList->setCheckable(enabled);
         m_allFieldsCheckBox->setEnabled(enabled && !m_fieldsList->fields().isEmpty());
@@ -2009,8 +2014,11 @@ void MainWindow::setupFieldVisibilityDock()
     });
     connect(m_schemas, &FieldSchemaController::schemaPicked, this,
             [this](LogViewWidget* view, const QString& name) {
-                if (view == ui->tabWidget->currentWidget())
+                if (view == ui->tabWidget->currentWidget()
+                    && !(m_schemaStatusLabel && !m_schemaStatusLabel->isHidden()
+                         && statusBar() && !statusBar()->isHidden())) {
                     statusBar()->showMessage(tr("Schema: %1 (auto)").arg(name), 10000);
+                }
             });
     m_fieldsList->setCheckable(false);
     m_allFieldsCheckBox->setEnabled(false);
@@ -3513,7 +3521,7 @@ void MainWindow::updateTabLabel(LogViewWidget* view)
         for (const auto& lf : files)
             if (lf)
                 paths << lf->nativeDisplayPath();
-        tip = tr("%n file(s), merged by time:", nullptr, n)
+        tip = tr("%1, merged by time:").arg(ShortCount::plural(n, u"file", u"files", true))
               + QLatin1Char('\n') + paths.join(QLatin1Char('\n'));
     } else {
         text = tr("Logs");
@@ -4571,9 +4579,9 @@ void MainWindow::takeArchivesToScanner(QStringList& files)
     scanArchive(archive);
     if (archives > 1) {
         m_statusLabel->setText(
-            tr("Scanning %1. The Directory Scanner shows one folder or archive at a time: %n other(s) skipped.",
-               nullptr, int(archives - 1))
-                .arg(QDir::toNativeSeparators(archive)));
+            tr("Scanning %1. The Directory Scanner shows one folder or archive at a time: %2 skipped.")
+                .arg(QDir::toNativeSeparators(archive),
+                     ShortCount::plural(archives - 1, u"other", u"others", true)));
     }
 }
 
@@ -4762,9 +4770,9 @@ void MainWindow::openFilesFromCommandLine(const QStringList& paths, const FileEn
     }
     if (!plan.skippedDirectories.isEmpty()) {
         m_statusLabel->setText(
-            tr("Scanning %1. The Directory Scanner shows one folder or archive at a time: %n other(s) skipped.",
-               nullptr, int(plan.skippedDirectories.size()))
-                .arg(QDir::toNativeSeparators(scanned)));
+            tr("Scanning %1. The Directory Scanner shows one folder or archive at a time: %2 skipped.")
+                .arg(QDir::toNativeSeparators(scanned),
+                     ShortCount::plural(plan.skippedDirectories.size(), u"other", u"others", true)));
     }
 }
 
@@ -4875,8 +4883,10 @@ void MainWindow::saveSessionAs()
             tr("Could not save %1:\n%2").arg(QDir::toNativeSeparators(path), error));
         return;
     }
-    statusBar()->showMessage(tr("Session saved to %1: %n tab(s).", nullptr, int(session.tabs.size()))
-                                 .arg(QDir::toNativeSeparators(path)), 10000);
+    statusBar()->showMessage(tr("Session saved to %1: %2.")
+                                 .arg(QDir::toNativeSeparators(path),
+                                      ShortCount::plural(session.tabs.size(), u"tab", u"tabs", true)),
+                             10000);
 }
 
 void MainWindow::openStdinStream(const FileEncoding& initial)

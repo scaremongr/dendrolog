@@ -29,7 +29,7 @@ QLabel* mutedLabel(QWidget* parent)
     return label;
 }
 
-// Без %n: переводов нет, а «3 value(s)» в интерфейсе — мусор.
+// Без %n: переводов нет, а «3 values» и «1 values» в интерфейсе — мусор.
 QString valuesText(int n, bool different)
 {
     if (n > SchemaFit::kDistinctCap)

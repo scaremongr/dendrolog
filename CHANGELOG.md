@@ -6,6 +6,15 @@ All notable changes to DendroLog are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Proper English singular/plural labels and cleaner status bar** (U-69).
+  Replaced all `"word(s)"` placeholders across panels, status bar, tooltips,
+  menus, dialogs, and shortcuts with proper singular/plural forms (`ShortCount::plural`
+  and `ShortCount::noun`). Also suppressed the duplicate transient
+  `"Schema: … (auto)"` status message when the permanent schema indicator
+  label on the right is already visible.
+
 ### Added
 
 - **Unapplied-changes indicator in Text Filters & Row Highlighters** (U-74).

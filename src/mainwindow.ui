@@ -266,7 +266,7 @@
   </action>
   <action name="actionOpen">
    <property name="text">
-    <string>&amp;Open Log File(s)...</string>
+    <string>&amp;Open Log Files...</string>
    </property>
    <property name="toolTip">
     <string>Open one or more log files in a new tab</string>
@@ -350,7 +350,7 @@
     <string>&amp;Reload File</string>
    </property>
    <property name="toolTip">
-    <string>Check for new content appended to the loaded file(s) and refresh the view</string>
+    <string>Check for new content appended to the loaded files and refresh the view</string>
    </property>
    <property name="shortcut">
     <string>F5</string>

@@ -75,8 +75,8 @@ QString toolTipNote(const QString& name, qint64 count)
     c.setNumberOptions(QLocale::DefaultNumberOptions);
     if (count <= 0)
         return QObject::tr("No %1 records in this tab").arg(name);
-    return QObject::tr("%1 %2 record(s) in this tab, filters aside")
-        .arg(c.toString(count), name);
+    return QObject::tr("%1 %2 %3 in this tab, filters aside")
+        .arg(c.toString(count), name, ShortCount::noun(count, u"record", u"records"));
 }
 
 namespace {

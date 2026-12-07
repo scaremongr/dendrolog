@@ -4,6 +4,7 @@
 #include "cardframe.h"
 #include "logmodel.h"
 #include "logscan.h"
+#include "shortcount.h"
 
 #include <QAbstractTableModel>
 #include <QCheckBox>
@@ -310,7 +311,7 @@ public:
             QString tip = index.column() == PatternColumn
                               ? p->text.mid(MessageTemplates::displayStart(p->text)) + QLatin1Char('\n')
                               : QString();
-            tip += PatternsPanel::tr("%1 record(s)").arg(QLocale().toString(qlonglong(p->count)));
+            tip += ShortCount::plural(p->count, u"record", u"records", QLocale());
             if (hasTimestampMs(p->firstMs)) {
                 tip += p->firstMs == p->lastMs
                            ? PatternsPanel::tr(" · at %1").arg(timeText(p->firstMs))
@@ -435,8 +436,8 @@ public:
             return (index.column() == ChangePatternColumn
                         ? r->text.mid(MessageTemplates::displayStart(r->text)) + QLatin1Char('\n')
                         : QString())
-                   + PatternsPanel::tr("%1 → %2 record(s)").arg(QLocale().toString(qlonglong(r->before)),
-                                                               QLocale().toString(qlonglong(r->after)))
+                   + PatternsPanel::tr("%1 → %2").arg(QLocale().toString(qlonglong(r->before)),
+                                                       ShortCount::plural(r->after, u"record", u"records", QLocale()))
                    + QLatin1Char('\n') + r->example.left(MessageTemplates::kExampleCap);
         }
         return QVariant();
@@ -1156,8 +1157,9 @@ void PatternsPanel::updateStatus()
                            .arg(c.count(MessageTemplates::Change::Up))
                            .arg(c.count(MessageTemplates::Change::Down))
                            .arg(c.count(MessageTemplates::Change::Same));
-        text += tr(" · %1 → %2 record(s)")
-                    .arg(locale.toString(qlonglong(c.beforeRecords)), locale.toString(qlonglong(c.afterRecords)));
+        text += tr(" · %1 → %2")
+                    .arg(locale.toString(qlonglong(c.beforeRecords)),
+                         ShortCount::plural(c.afterRecords, u"record", u"records", locale));
         text += durationText(m_collectMs);
         text += QLatin1Char('\n') + tr("All the lines of the tab with its level, text and file filters");
         if (c.capped)
@@ -1172,11 +1174,12 @@ void PatternsPanel::updateStatus()
     const QLocale locale;
     const int total = int(m_result.patterns.size());
     const int shown = m_table->rowCount();
-    QString text = shown == total ? tr("%1 pattern(s) in %2 record(s)").arg(locale.toString(total),
-                                                                            locale.toString(qlonglong(m_result.records)))
-                                  : tr("%1 of %2 pattern(s) in %3 record(s)")
-                                        .arg(locale.toString(shown), locale.toString(total),
-                                             locale.toString(qlonglong(m_result.records)));
+    const QString patternsText = shown == total
+        ? ShortCount::plural(total, u"pattern", u"patterns", locale)
+        : tr("%1 of %2").arg(locale.toString(shown),
+                             ShortCount::plural(total, u"pattern", u"patterns", locale));
+    QString text = tr("%1 in %2")
+                       .arg(patternsText, ShortCount::plural(m_result.records, u"record", u"records", locale));
     text += tr(" · of the shown lines") + durationText(m_collectMs);
     if (m_result.capped)
         text += QLatin1Char('\n') + tr("Too many distinct messages — the counts are approximate.");

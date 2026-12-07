@@ -5,6 +5,7 @@
 #include "apptheme.h"
 #include "cardframe.h"
 #include "logmodel.h"
+#include "shortcount.h"
 #include "timegaps.h"
 #include "toggleswitch.h"
 
@@ -826,7 +827,7 @@ void StatisticsPanel::renderPlaceholder(const QString& text)
 void StatisticsPanel::renderStats()
 {
     const QLocale locale;
-    QString status = tr("%1 records").arg(locale.toString(qlonglong(m_stats.records)));
+    QString status = ShortCount::plural(m_stats.records, u"record", u"records", locale);
     if (m_filteredSwitch->isChecked())
         status += tr(" (filtered view)");
     status += QStringLiteral(" · ") + tr("collected in %1 ms")
@@ -1157,7 +1158,8 @@ QString StatisticsPanel::buildHtml()
         if (m_stats.files.size() > shown)
             html += QStringLiteral("<tr><td colspan=\"4\" style=\"color:%1;\">%2</td></tr>")
                         .arg(muted.name(),
-                             tr("… and %1 more file(s)").arg(m_stats.files.size() - shown));
+                             tr("… and %1").arg(ShortCount::plural(m_stats.files.size() - shown,
+                                                                   u"more file", u"more files", locale)));
         html += QLatin1String("</table>");
     }
 

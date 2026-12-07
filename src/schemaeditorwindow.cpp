@@ -17,6 +17,7 @@
 #include "schemainference.h"
 #include "schemalinepreview.h"
 #include "schemasamplemodel.h"
+#include "shortcount.h"
 
 #include <QAction>
 #include <QCloseEvent>
@@ -2365,9 +2366,10 @@ bool SchemaEditorWindow::confirmRenames(const QString& oldDefinition, const QStr
         const int uses = m_uses.count(before[i], oldDefinition);
         if (uses <= 0)
             continue;
-        const Answer a = ask(tr("The field “%1” is now “%2”. %n filter rule(s) and profile rule(s) use "
-                                "“%1”. Rename the field there too?", nullptr, uses)
-                                 .arg(before[i], after[i]),
+        const Answer a = ask(tr("The field “%1” is now “%2”. It is referenced %3 in filter "
+                                "and profile rules. Rename the field there too?")
+                                 .arg(before[i], after[i],
+                                      ShortCount::plural(uses, u"time", u"times", true)),
                              false);
         if (a == Answer::Cancel)
             return false;

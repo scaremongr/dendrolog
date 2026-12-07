@@ -479,14 +479,14 @@ bool FileLegend::event(QEvent* event)
             QLocale c = QLocale::c();
             c.setNumberOptions(QLocale::DefaultNumberOptions);
             const Chip& chip = m_chips[i];
-            const QString lines = tr("%1 line(s) in this tab").arg(c.toString(chip.lines));
+            const QString lines = tr("%1 in this tab").arg(ShortCount::plural(chip.lines, u"line", u"lines", c));
             QToolTip::showText(help->globalPos(),
                                tr("%1\n%2\nClick to hide or show this file; "
                                   "Ctrl+click to show only this file")
                                    .arg(chip.path, lines),
                                this, chip.rect);
         } else if (m_moreRect.contains(help->pos())) {
-            QString text = tr("%1 more file(s) in this tab").arg(overflowCount());
+            QString text = tr("%1 in this tab").arg(ShortCount::plural(overflowCount(), u"more file", u"more files", true));
             if (const int hidden = hiddenAmongOverflow())
                 text += QLatin1Char('\n') + tr("%1 of them hidden by the file filter").arg(hidden);
             QToolTip::showText(help->globalPos(), text + QLatin1Char('\n') + tr("Click to list all files"),
@@ -679,7 +679,7 @@ public:
             loc.setNumberOptions(QLocale::DefaultNumberOptions);
             return FileLegend::tr("%1\n%2\nClick to hide or show this file; "
                                   "Ctrl+click to show only this file")
-                .arg(c->path, FileLegend::tr("%1 line(s) in this tab").arg(loc.toString(c->lines)));
+                .arg(c->path, FileLegend::tr("%1 in this tab").arg(ShortCount::plural(c->lines, u"line", u"lines", loc)));
         }
         return {};
     }
