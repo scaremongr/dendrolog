@@ -136,8 +136,9 @@ public:
     void setRuleSet(const FilterRuleSet& set);
 
     // Снимок правил, применённых к активной вкладке (U-74): при расхождении
-    // кнопка Apply подсвечивается акцентным цветом. В режиме Search всегда false.
-    void setAppliedRuleSet(const FilterRuleSet& applied, bool resetBaseline = true);
+    // кнопка Apply подсвечивается акцентным цветом. В режиме Search или без
+    // активной вкладки всегда false.
+    void setAppliedRuleSet(const FilterRuleSet& applied, bool hasActiveTab = true);
     bool hasUnappliedChanges() const;
 
     // Обновить список колонок в комбобоксах правил (от показа полей не
@@ -246,14 +247,14 @@ private:
     QVBoxLayout* m_rulesLayout;
     QVector<FilterRuleCard*> m_cards;
     QToolButton* m_addButton;
-    QToolButton* m_applyButton;
+    AccentToolButton* m_applyButton;
     QToolButton* m_resetButton;
 
     QVector<Profile> m_profiles;
     int m_activeProfileIndex = 0;
 
     QVector<ActiveRuleSnapshot> m_tabAppliedRules;
-    QVector<ActiveRuleSnapshot> m_baselineRules;
+    bool m_hasActiveTab = true;
     bool m_rebuildingCards = false;
 
     QStringList m_fieldNames;

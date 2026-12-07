@@ -2388,94 +2388,293 @@ static void checkHiDpiAndUnifiedIcons()
 
 static void checkUnappliedIndicator()
 {
-    const auto findApply = [](QWidget& panel, const char* label) -> QToolButton* {
+    AppSettings& s = AppSettings::instance();
+    ColorSchemeController controller;
+
+    const auto findApply = [](QWidget& panel, const char* label) -> AccentToolButton* {
         for (QToolButton* btn : panel.findChildren<QToolButton*>())
             if (btn->text() == QLatin1String(label))
-                return btn;
+                return qobject_cast<AccentToolButton*>(btn);
         return nullptr;
     };
 
-    {
-        FilterPanelWidget panel(FilterPanelWidget::Mode::Filter);
-        panel.resize(360, 420);
-        panel.show();
-        QApplication::processEvents();
-        QToolButton* applyBtn = findApply(panel, "Apply");
-        CHECK(applyBtn != nullptr, QStringLiteral("U-74: FilterPanelWidget has Apply button"));
-        CHECK(!panel.hasUnappliedChanges(), QStringLiteral("U-74: empty FilterPanelWidget starts clean"));
-        if (applyBtn) {
-            const QSize cleanHint = applyBtn->sizeHint();
-            const QSize cleanSize = applyBtn->size();
-            const QString cleanTip = applyBtn->toolTip();
-            CHECK(!cleanTip.startsWith(QLatin1String("Unapplied changes")),
-                  QStringLiteral("U-74: clean Filter Apply tooltip has no dirty prefix"));
+    const auto countHighlightPixels = [](const QImage& img, const QColor& highlight) {
+        int n = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor c = img.pixelColor(x, y);
+                if (qAbs(c.red() - highlight.red()) <= 3
+                    && qAbs(c.green() - highlight.green()) <= 3
+                    && qAbs(c.blue() - highlight.blue()) <= 3) {
+                    ++n;
+                }
+            }
+        }
+        return n;
+    };
 
+    const auto grabButton = [](QToolButton& btn) {
+        return btn.grab().toImage().convertToFormat(QImage::Format_RGB32);
+    };
+
+    const struct { ThemeMode mode; const char* name; } modes[] = {
+        {ThemeMode::Light, "Light"},
+        {ThemeMode::Dark,  "Dark"},
+    };
+    for (const auto& tm : modes) {
+        s.setThemeMode(tm.mode);
+        testdocs::pump(30);
+        const QString modeName = QLatin1String(tm.name);
+
+        {
+            FilterPanelWidget panel(FilterPanelWidget::Mode::Filter);
+            panel.setAttribute(Qt::WA_ShowWithoutActivating);
+            panel.resize(360, 420);
+            panel.move(300, 300);
+            panel.show();
+            testdocs::pump(50);
+
+            AccentToolButton* applyBtn = findApply(panel, "Apply");
+            CHECK(applyBtn != nullptr, modeName + QStringLiteral(": U-74: FilterPanelWidget has AccentToolButton Apply"));
+            CHECK(!panel.hasUnappliedChanges(), modeName + QStringLiteral(": U-74: empty FilterPanelWidget starts clean"));
+            if (applyBtn) {
+                CHECK(!applyBtn->isAccented() && applyBtn->styleSheet().isEmpty(),
+                      modeName + QStringLiteral(": U-74: clean Filter Apply has no QSS and is not accented"));
+                const QSize cleanHint = applyBtn->sizeHint();
+                const QSize cleanSize = applyBtn->size();
+                const QString cleanTip = applyBtn->toolTip();
+                CHECK(!cleanTip.startsWith(QLatin1String("Unapplied changes")),
+                      modeName + QStringLiteral(": U-74: clean Filter Apply tooltip has no dirty prefix"));
+
+                QTest::mouseMove(&panel, QPoint(1, 1));
+                testdocs::pump(20);
+                const QImage cleanIdle = grabButton(*applyBtn);
+                const QColor highlight = applyBtn->palette().color(QPalette::Highlight);
+                CHECK(countHighlightPixels(cleanIdle, highlight) == 0,
+                      modeName + QStringLiteral(": U-74: clean Filter Apply has 0 Highlight fill pixels"));
+
+                QTest::mouseMove(applyBtn, applyBtn->rect().center());
+                testdocs::pump(20);
+                const QImage cleanHover = grabButton(*applyBtn);
+                QString where;
+                CHECK(differingPixels(cleanIdle, cleanHover, &where) > 0,
+                      modeName + QStringLiteral(": U-74: clean Filter Apply shows native hover border"));
+
+                QTest::mousePress(applyBtn, Qt::LeftButton, Qt::NoModifier, applyBtn->rect().center());
+                testdocs::pump(20);
+                const QImage cleanPress = grabButton(*applyBtn);
+                CHECK(differingPixels(cleanHover, cleanPress, &where) > 0,
+                      modeName + QStringLiteral(": U-74: clean Filter Apply shows native press animation"));
+                QTest::mouseRelease(applyBtn, Qt::LeftButton, Qt::NoModifier, applyBtn->rect().center());
+                applyBtn->clearFocus();
+                QTest::mouseMove(&panel, QPoint(1, 1));
+                testdocs::pump(20);
+
+                auto* edit = panel.findChild<QLineEdit*>(QStringLiteral("filterRuleText"));
+                CHECK(edit != nullptr, modeName + QStringLiteral(": U-74: initial FilterRuleCard QLineEdit exists"));
+                if (edit) {
+                    edit->setText(QStringLiteral("ERROR"));
+                    testdocs::pump(20);
+                    CHECK(panel.hasUnappliedChanges() && applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: first-input typing lights up Filter Apply"));
+                    CHECK(applyBtn->styleSheet().isEmpty(),
+                          modeName + QStringLiteral(": U-74: dirty Filter Apply keeps empty QSS"));
+                    CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
+                          modeName + QStringLiteral(": U-74: Filter Apply geometry invariant on dirty"));
+                    CHECK(applyBtn->toolTip().startsWith(QLatin1String("Unapplied changes")),
+                          modeName + QStringLiteral(": U-74: dirty Filter Apply tooltip notes unapplied changes"));
+
+                    const QImage dirtyIdle = grabButton(*applyBtn);
+                    const int area = applyBtn->width() * applyBtn->height();
+                    const int hlPx = countHighlightPixels(dirtyIdle, highlight);
+                    CHECK(hlPx >= area / 3,
+                          modeName + QStringLiteral(": U-74: dirty Filter Apply fills >= 1/3 with Highlight (%1/%2)")
+                                       .arg(hlPx).arg(area));
+                    CHECK(differingPixels(cleanIdle, dirtyIdle, &where) > area / 2,
+                          modeName + QStringLiteral(": U-74: dirty Filter Apply clearly differs from clean"));
+
+                    QTest::mouseMove(applyBtn, applyBtn->rect().center());
+                    testdocs::pump(20);
+                    const QImage dirtyHover = grabButton(*applyBtn);
+                    CHECK(differingPixels(dirtyIdle, dirtyHover, &where) > 0,
+                          modeName + QStringLiteral(": U-74: dirty Filter Apply shows hover highlight"));
+
+                    QTest::mousePress(applyBtn, Qt::LeftButton, Qt::NoModifier, applyBtn->rect().center());
+                    testdocs::pump(20);
+                    const QImage dirtyPress = grabButton(*applyBtn);
+                    CHECK(differingPixels(dirtyHover, dirtyPress, &where) > 0,
+                          modeName + QStringLiteral(": U-74: dirty Filter Apply shows press animation"));
+                    QTest::mouseRelease(applyBtn, Qt::LeftButton, Qt::NoModifier, applyBtn->rect().center());
+                    applyBtn->clearFocus();
+                    QTest::mouseMove(&panel, QPoint(1, 1));
+                    testdocs::pump(20);
+
+                    edit->clear();
+                    testdocs::pump(20);
+                    CHECK(!panel.hasUnappliedChanges() && !applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: clearing first-input Filter text returns to clean"));
+                    CHECK(applyBtn->toolTip() == cleanTip,
+                          modeName + QStringLiteral(": U-74: clearing Filter text restores clean tooltip"));
+
+                    edit->setText(QStringLiteral("ERROR"));
+                    testdocs::pump(20);
+                    CHECK(panel.hasUnappliedChanges() && applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: retyping lights up Filter Apply"));
+
+                    panel.setAppliedRuleSet(FilterRuleSet{}, /*hasActiveTab=*/false);
+                    testdocs::pump(20);
+                    CHECK(!panel.hasUnappliedChanges() && !applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: hasActiveTab=false keeps Filter Apply unaccented"));
+
+                    panel.setAppliedRuleSet(FilterRuleSet{}, /*hasActiveTab=*/true);
+                    testdocs::pump(20);
+                    CHECK(panel.hasUnappliedChanges() && applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: hasActiveTab=true lights up Filter Apply"));
+
+                    panel.setAppliedRuleSet(panel.ruleSet(), /*hasActiveTab=*/true);
+                    testdocs::pump(20);
+                    CHECK(!panel.hasUnappliedChanges() && !applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: setAppliedRuleSet clears FilterPanelWidget"));
+                    CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
+                          modeName + QStringLiteral(": U-74: Filter Apply geometry invariant on clean"));
+                    CHECK(applyBtn->toolTip() == cleanTip,
+                          modeName + QStringLiteral(": U-74: clean Filter Apply tooltip restored"));
+                }
+            }
+        }
+
+        {
+            FilterPanelWidget searchPanel(FilterPanelWidget::Mode::Search);
+            AccentToolButton* searchBtn = findApply(searchPanel, "Search");
+            CHECK(searchBtn != nullptr && !searchBtn->isAccented() && searchBtn->styleSheet().isEmpty(),
+                  modeName + QStringLiteral(": U-74: Search button starts unaccented"));
             FilterRule r;
-            r.text = QStringLiteral("ERROR");
+            r.text = QStringLiteral("needle");
             FilterRuleSet set;
             set.rules.append(r);
-            panel.setRuleSet(set);
-            QApplication::processEvents();
-            CHECK(panel.hasUnappliedChanges(), QStringLiteral("U-74: editing rule marks FilterPanelWidget dirty"));
-            CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
-                  QStringLiteral("U-74: Filter Apply geometry invariant on dirty"));
-            CHECK(applyBtn->toolTip().startsWith(QLatin1String("Unapplied changes")),
-                  QStringLiteral("U-74: dirty Filter Apply tooltip notes unapplied changes"));
+            searchPanel.setRuleSet(set);
+            CHECK(!searchPanel.hasUnappliedChanges() && (!searchBtn || !searchBtn->isAccented()),
+                  modeName + QStringLiteral(": U-74: Search mode never reports unapplied filter changes"));
+        }
 
-            panel.setAppliedRuleSet(set);
-            QApplication::processEvents();
-            CHECK(!panel.hasUnappliedChanges(), QStringLiteral("U-74: setAppliedRuleSet clears FilterPanelWidget"));
-            CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
-                  QStringLiteral("U-74: Filter Apply geometry invariant on clean"));
-            CHECK(applyBtn->toolTip() == cleanTip,
-                  QStringLiteral("U-74: clean Filter Apply tooltip restored"));
+        {
+            MarkerPanelWidget panel;
+            panel.setAttribute(Qt::WA_ShowWithoutActivating);
+            panel.resize(360, 380);
+            panel.move(300, 300);
+            panel.show();
+            testdocs::pump(50);
+
+            AccentToolButton* applyBtn = findApply(panel, "Apply");
+            QToolButton* addBtn = nullptr;
+            for (QToolButton* btn : panel.findChildren<QToolButton*>())
+                if (btn->text() == QLatin1String("Add marker"))
+                    addBtn = btn;
+            CHECK(applyBtn != nullptr && addBtn != nullptr,
+                  modeName + QStringLiteral(": U-74: MarkerPanelWidget has AccentToolButton Apply and Add marker"));
+            CHECK(!panel.hasUnappliedChanges(), modeName + QStringLiteral(": U-74: empty MarkerPanelWidget starts clean"));
+            if (applyBtn && addBtn) {
+                CHECK(!applyBtn->isAccented() && applyBtn->styleSheet().isEmpty(),
+                      modeName + QStringLiteral(": U-74: clean Marker Apply has no QSS and is not accented"));
+                const QSize cleanHint = applyBtn->sizeHint();
+                const QSize cleanSize = applyBtn->size();
+                const QString cleanTip = applyBtn->toolTip();
+
+                QTest::mouseMove(&panel, QPoint(1, 1));
+                testdocs::pump(20);
+                const QImage cleanIdle = grabButton(*applyBtn);
+                const QColor highlight = applyBtn->palette().color(QPalette::Highlight);
+                CHECK(countHighlightPixels(cleanIdle, highlight) == 0,
+                      modeName + QStringLiteral(": U-74: clean Marker Apply has 0 Highlight fill pixels"));
+
+                QTest::mouseMove(applyBtn, applyBtn->rect().center());
+                testdocs::pump(20);
+                const QImage cleanHover = grabButton(*applyBtn);
+                QString where;
+                CHECK(differingPixels(cleanIdle, cleanHover, &where) > 0,
+                      modeName + QStringLiteral(": U-74: clean Marker Apply shows native hover border"));
+
+                QTest::mousePress(applyBtn, Qt::LeftButton, Qt::NoModifier, applyBtn->rect().center());
+                testdocs::pump(20);
+                const QImage cleanPress = grabButton(*applyBtn);
+                CHECK(differingPixels(cleanHover, cleanPress, &where) > 0,
+                      modeName + QStringLiteral(": U-74: clean Marker Apply shows native press animation"));
+                QTest::mouseRelease(applyBtn, Qt::LeftButton, Qt::NoModifier, applyBtn->rect().center());
+                applyBtn->clearFocus();
+                QTest::mouseMove(&panel, QPoint(1, 1));
+                testdocs::pump(20);
+
+                addBtn->click();
+                testdocs::pump(20);
+                auto* edit = panel.findChild<QLineEdit*>();
+                CHECK(edit != nullptr, modeName + QStringLiteral(": U-74: added MarkerCard QLineEdit exists"));
+                if (edit) {
+                    edit->setText(QStringLiteral("WARN"));
+                    testdocs::pump(20);
+                    CHECK(panel.hasUnappliedChanges() && applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: typing marker lights up Marker Apply"));
+                    CHECK(applyBtn->styleSheet().isEmpty(),
+                          modeName + QStringLiteral(": U-74: dirty Marker Apply keeps empty QSS"));
+                    CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
+                          modeName + QStringLiteral(": U-74: Marker Apply geometry invariant on dirty"));
+                    CHECK(applyBtn->toolTip().startsWith(QLatin1String("Unapplied changes")),
+                          modeName + QStringLiteral(": U-74: dirty Marker Apply tooltip notes unapplied changes"));
+
+                    const QImage dirtyIdle = grabButton(*applyBtn);
+                    const int area = applyBtn->width() * applyBtn->height();
+                    const int hlPx = countHighlightPixels(dirtyIdle, highlight);
+                    CHECK(hlPx >= area / 3,
+                          modeName + QStringLiteral(": U-74: dirty Marker Apply fills >= 1/3 with Highlight (%1/%2)")
+                                       .arg(hlPx).arg(area));
+                    CHECK(differingPixels(cleanIdle, dirtyIdle, &where) > area / 2,
+                          modeName + QStringLiteral(": U-74: dirty Marker Apply clearly differs from clean"));
+
+                    QTest::mouseMove(applyBtn, applyBtn->rect().center());
+                    testdocs::pump(20);
+                    const QImage dirtyHover = grabButton(*applyBtn);
+                    CHECK(differingPixels(dirtyIdle, dirtyHover, &where) > 0,
+                          modeName + QStringLiteral(": U-74: dirty Marker Apply shows hover highlight"));
+
+                    QTest::mousePress(applyBtn, Qt::LeftButton, Qt::NoModifier, applyBtn->rect().center());
+                    testdocs::pump(20);
+                    const QImage dirtyPress = grabButton(*applyBtn);
+                    CHECK(differingPixels(dirtyHover, dirtyPress, &where) > 0,
+                          modeName + QStringLiteral(": U-74: dirty Marker Apply shows press animation"));
+                    QTest::mouseRelease(applyBtn, Qt::LeftButton, Qt::NoModifier, applyBtn->rect().center());
+                    applyBtn->clearFocus();
+                    QTest::mouseMove(&panel, QPoint(1, 1));
+                    testdocs::pump(20);
+
+                    edit->clear();
+                    testdocs::pump(20);
+                    CHECK(!panel.hasUnappliedChanges() && !applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: clearing marker text returns to clean"));
+
+                    edit->setText(QStringLiteral("WARN"));
+                    testdocs::pump(20);
+                    panel.setAppliedMarkers({}, /*hasActiveTab=*/false);
+                    testdocs::pump(20);
+                    CHECK(!panel.hasUnappliedChanges() && !applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: hasActiveTab=false keeps Marker Apply unaccented"));
+
+                    panel.setAppliedMarkers({}, /*hasActiveTab=*/true);
+                    testdocs::pump(20);
+                    CHECK(panel.hasUnappliedChanges() && applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: hasActiveTab=true lights up Marker Apply"));
+
+                    panel.setAppliedMarkers(panel.markers(), /*hasActiveTab=*/true);
+                    testdocs::pump(20);
+                    CHECK(!panel.hasUnappliedChanges() && !applyBtn->isAccented(),
+                          modeName + QStringLiteral(": U-74: setAppliedMarkers clears MarkerPanelWidget"));
+                    CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
+                          modeName + QStringLiteral(": U-74: Marker Apply geometry invariant on clean"));
+                    CHECK(applyBtn->toolTip() == cleanTip,
+                          modeName + QStringLiteral(": U-74: clean Marker Apply tooltip restored"));
+                }
+            }
         }
     }
-
-    {
-        FilterPanelWidget searchPanel(FilterPanelWidget::Mode::Search);
-        FilterRule r;
-        r.text = QStringLiteral("needle");
-        FilterRuleSet set;
-        set.rules.append(r);
-        searchPanel.setRuleSet(set);
-        CHECK(!searchPanel.hasUnappliedChanges(),
-              QStringLiteral("U-74: Search mode never reports unapplied filter changes"));
-    }
-
-    {
-        MarkerPanelWidget panel;
-        panel.resize(360, 380);
-        panel.show();
-        QApplication::processEvents();
-        QToolButton* applyBtn = findApply(panel, "Apply");
-        CHECK(applyBtn != nullptr, QStringLiteral("U-74: MarkerPanelWidget has Apply button"));
-        CHECK(!panel.hasUnappliedChanges(), QStringLiteral("U-74: empty MarkerPanelWidget starts clean"));
-        if (applyBtn) {
-            const QSize cleanHint = applyBtn->sizeHint();
-            const QSize cleanSize = applyBtn->size();
-            const QString cleanTip = applyBtn->toolTip();
-
-            HighlightPattern p;
-            p.text = QStringLiteral("WARN");
-            p.color = QColor(0x99, 0x33, 0x66);
-            panel.setMarkers({p});
-            QApplication::processEvents();
-            CHECK(panel.hasUnappliedChanges(), QStringLiteral("U-74: adding marker marks MarkerPanelWidget dirty"));
-            CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
-                  QStringLiteral("U-74: Marker Apply geometry invariant on dirty"));
-            CHECK(applyBtn->toolTip().startsWith(QLatin1String("Unapplied changes")),
-                  QStringLiteral("U-74: dirty Marker Apply tooltip notes unapplied changes"));
-
-            panel.setAppliedMarkers({p});
-            QApplication::processEvents();
-            CHECK(!panel.hasUnappliedChanges(), QStringLiteral("U-74: setAppliedMarkers clears MarkerPanelWidget"));
-            CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
-                  QStringLiteral("U-74: Marker Apply geometry invariant on clean"));
-            CHECK(applyBtn->toolTip() == cleanTip,
-                  QStringLiteral("U-74: clean Marker Apply tooltip restored"));
-        }
-    }
+    s.setThemeMode(ThemeMode::System);
 }
 
 int main(int argc, char** argv)

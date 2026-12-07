@@ -12,6 +12,8 @@
 #include <QPixmapCache>
 #include <QPointer>
 #include <QScrollBar>
+#include <QStyle>
+#include <QStyleOptionToolButton>
 #include <QSvgRenderer>
 #include <QTimer>
 #include <QToolButton>
@@ -215,6 +217,99 @@ QToolButton* CardFrame::makeToolButton(const QString& text, const QString& toolT
     btn->setAutoRaise(true);
     btn->setIconSize(QSize(16, 16));
     return btn;
+}
+
+AccentToolButton* CardFrame::makeAccentToolButton(const QString& text, const QString& toolTip)
+{
+    auto* btn = new AccentToolButton(this);
+    btn->setText(text);
+    btn->setToolTip(toolTip);
+    return btn;
+}
+
+AccentToolButton::AccentToolButton(QWidget* parent)
+    : QToolButton(parent)
+{
+    setAutoRaise(true);
+    setIconSize(QSize(16, 16));
+    setAttribute(Qt::WA_Hover, true);
+}
+
+void AccentToolButton::setAccented(bool accented)
+{
+    if (m_accented == accented)
+        return;
+    m_accented = accented;
+    update();
+}
+
+void AccentToolButton::setThemedIconResource(const QString& resourcePath)
+{
+    m_iconResource = resourcePath;
+    m_cachedAccentFg = QColor();
+    m_cachedAccentIcon = QIcon();
+    setIcon(resourcePath.isEmpty() ? QIcon() : CardFrame::themedIcon(resourcePath));
+}
+
+void AccentToolButton::paintEvent(QPaintEvent* event)
+{
+    if (!m_accented || !isEnabled()) {
+        QToolButton::paintEvent(event);
+        return;
+    }
+
+    QStyleOptionToolButton opt;
+    initStyleOption(&opt);
+
+    const bool hovered = opt.state.testFlag(QStyle::State_MouseOver);
+    const bool pressed = opt.state.testFlag(QStyle::State_Sunken)
+        || opt.state.testFlag(QStyle::State_On);
+
+    const QPalette pal = palette();
+    const QColor accent = pal.color(QPalette::Highlight);
+    const QColor fg = pal.color(QPalette::HighlightedText);
+    const bool isDarkBg = pal.color(QPalette::Window).lightness() < 128;
+
+    QColor fill;
+    QColor border;
+    if (pressed) {
+        fill = accent.darker(120);
+        border = isDarkBg ? accent.lighter(110) : accent.darker(150);
+    } else if (hovered) {
+        fill = accent.lighter(114);
+        border = isDarkBg ? accent.lighter(145) : accent.darker(140);
+    } else {
+        fill = accent;
+        border = isDarkBg ? accent.lighter(120) : accent.darker(120);
+    }
+
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF r = QRectF(opt.rect).adjusted(0.5, 0.5, -0.5, -0.5);
+    p.setPen(QPen(border, 1.0));
+    p.setBrush(fill);
+    p.drawRoundedRect(r, 3.0, 3.0);
+
+    if (opt.state.testFlag(QStyle::State_HasFocus)) {
+        p.setPen(QPen(fg, 1.0, Qt::DotLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(r.adjusted(2.0, 2.0, -2.0, -2.0), 2.0, 2.0);
+    }
+
+    QStyleOptionToolButton labelOpt = opt;
+    labelOpt.rect = style()->subControlRect(QStyle::CC_ToolButton, &opt, QStyle::SC_ToolButton, this);
+    labelOpt.palette.setColor(QPalette::ButtonText, fg);
+    labelOpt.palette.setColor(QPalette::WindowText, fg);
+    labelOpt.palette.setColor(QPalette::Text, fg);
+    if (!m_iconResource.isEmpty()) {
+        if (m_cachedAccentFg != fg || m_cachedAccentIcon.isNull()) {
+            m_cachedAccentFg = fg;
+            m_cachedAccentIcon = CardFrame::tintedIcon(m_iconResource, fg);
+        }
+        labelOpt.icon = m_cachedAccentIcon;
+    }
+    p.setRenderHint(QPainter::Antialiasing, false);
+    style()->drawControl(QStyle::CE_ToolButtonLabel, &labelOpt, &p, this);
 }
 
 void CardFrame::tintToolButton(QToolButton* button, bool hasContent) const

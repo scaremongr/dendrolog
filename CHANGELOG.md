@@ -71,11 +71,14 @@ All notable changes to DendroLog are documented here. The format follows
   on continuation lines while keeping the selected line in place on screen).
 
 - **Unapplied-changes indicator in Text Filters & Row Highlighters** (U-74).
-  Editing, toggling, adding, or removing rules or row markers now
-  highlights the panel's **Apply** button in the accent colour and
-  prepends a hint to its tooltip until you click **Apply**, **Reset**,
-  or switch tabs (`FilterPanelWidget` `Mode::Filter` and
-  `MarkerPanelWidget`; the **Search** panel is unaffected).
+  Whenever active rules or row markers in a panel differ from what is
+  currently applied to the active open tab (including initial rule input,
+  edits/toggles, after **Reset**, or when switching to a tab with different or
+  no filters), the panel's **Apply** button (`AccentToolButton`) fills with
+  the palette accent (`QPalette::Highlight`) and prepends a hint to its tooltip
+  while preserving native hover and press feedback (`FilterPanelWidget`
+  `Mode::Filter` and `MarkerPanelWidget`; inactive with no open tab and
+  unaffected in **Search**).
 
 - **One-click schema suggestion for unfamiliar logs** (F-28). When
   opening a plain-text log leaves a tab without a matching schema from

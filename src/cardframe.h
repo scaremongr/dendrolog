@@ -6,9 +6,36 @@
 #include <QIcon>
 #include <QLabel>
 #include <QScrollArea>
+#include <QToolButton>
 
-class QToolButton;
 class QVBoxLayout;
+
+// ============================================================
+// AccentToolButton — плоская кнопка-инструмент с опциональной
+// акцентной заливкой без setStyleSheet (чтобы в обычном состоянии
+// полностью сохранять нативные hover/press анимации стиля, а в
+// акцентном — чётко выделяться цветом QPalette::Highlight).
+// ============================================================
+class AccentToolButton : public QToolButton
+{
+    Q_OBJECT
+public:
+    explicit AccentToolButton(QWidget* parent = nullptr);
+
+    void setAccented(bool accented);
+    bool isAccented() const { return m_accented; }
+
+    void setThemedIconResource(const QString& resourcePath);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+
+private:
+    bool    m_accented = false;
+    QString m_iconResource;
+    QColor  m_cachedAccentFg;
+    QIcon   m_cachedAccentIcon;
+};
 
 // ============================================================
 // CardFrame — общий визуальный контейнер «блока» с рамкой.
@@ -46,6 +73,7 @@ public:
 
     /// Плоская кнопка-инструмент карточки в едином стиле.
     QToolButton* makeToolButton(const QString& text, const QString& toolTip);
+    AccentToolButton* makeAccentToolButton(const QString& text, const QString& toolTip);
 
     /// Тонирует кнопку цветом акцента (hasContent = true) или сбрасывает
     /// стиль — подсказка «внутри ⚙ есть настройки».

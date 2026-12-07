@@ -1,5 +1,4 @@
 #include "markerpanelwidget.h"
-#include "apptheme.h"
 #include "highlightpalette.h"
 
 #include <QApplication>
@@ -178,9 +177,9 @@ MarkerPanelWidget::MarkerPanelWidget(QWidget* parent)
     connect(m_resetButton, &QToolButton::clicked, this, &MarkerPanelWidget::resetRequested);
     controlsLayout->addWidget(m_resetButton);
 
-    m_applyButton = headerCard->makeToolButton(tr("Apply"),
+    m_applyButton = headerCard->makeAccentToolButton(tr("Apply"),
         tr("Apply the markers to the CURRENT document"));
-    m_applyButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/play.svg")));
+    m_applyButton->setThemedIconResource(QStringLiteral(":/icons/play.svg"));
     m_applyButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_applyButton, &QToolButton::clicked, this, &MarkerPanelWidget::applyRequested);
     controlsLayout->addWidget(m_applyButton);
@@ -221,53 +220,43 @@ MarkerPanelWidget::normalizeActive(const QVector<HighlightPattern>& list)
     return out;
 }
 
-void MarkerPanelWidget::setAppliedMarkers(const QVector<HighlightPattern>& applied, bool resetBaseline)
+void MarkerPanelWidget::setAppliedMarkers(const QVector<HighlightPattern>& applied, bool hasActiveTab)
 {
-    m_tabAppliedMarkers = normalizeActive(applied);
-    if (resetBaseline)
-        m_baselineMarkers = normalizeActive(markers());
+    m_hasActiveTab = hasActiveTab;
+    m_tabAppliedMarkers = hasActiveTab ? normalizeActive(applied) : QVector<ActiveMarkerSnapshot>{};
     updateApplyAppearance();
 }
 
 bool MarkerPanelWidget::hasUnappliedChanges() const
 {
-    const QVector<ActiveMarkerSnapshot> current = normalizeActive(markers());
-    return current != m_baselineMarkers && current != m_tabAppliedMarkers;
+    if (!m_hasActiveTab)
+        return false;
+    return normalizeActive(markers()) != m_tabAppliedMarkers;
 }
 
 void MarkerPanelWidget::onCardsEdited()
 {
-    const QVector<ActiveMarkerSnapshot> current = normalizeActive(markers());
-    if (current == m_tabAppliedMarkers)
-        m_baselineMarkers = m_tabAppliedMarkers;
     updateApplyAppearance();
     emit markersEdited();
 }
 
 void MarkerPanelWidget::updateApplyAppearance()
 {
+    if (!m_applyButton)
+        return;
     const QString baseTip = tr("Apply the markers to the CURRENT document");
-    if (hasUnappliedChanges()) {
-        const QColor accent = AppTheme::instance().logInfo;
-        m_applyButton->setIcon(CardFrame::tintedIcon(QStringLiteral(":/icons/play.svg"), accent));
-        m_applyButton->setStyleSheet(QStringLiteral(
-            "QToolButton { background-color: rgba(%1,%2,%3,70); border-radius: 3px; }")
-                .arg(accent.red()).arg(accent.green()).arg(accent.blue()));
-        m_applyButton->setToolTip(
-            tr("Unapplied changes — click Apply to update the current tab.\n\n") + baseTip);
-    } else {
-        m_applyButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/play.svg")));
-        m_applyButton->setStyleSheet(
-            QStringLiteral("QToolButton { background-color: transparent; border-radius: 3px; }"));
-        m_applyButton->setToolTip(baseTip);
-    }
+    const bool dirty = hasUnappliedChanges();
+    m_applyButton->setAccented(dirty);
+    m_applyButton->setToolTip(dirty
+        ? tr("Unapplied changes — click Apply to update the current tab.\n\n") + baseTip
+        : baseTip);
 }
 
 void MarkerPanelWidget::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
     if (event->type() == QEvent::PaletteChange && m_applyButton)
-        updateApplyAppearance();
+        m_applyButton->update();
 }
 
 QVector<HighlightPattern> MarkerPanelWidget::markers() const

@@ -1269,7 +1269,7 @@ void MainWindow::resetAllFiltersOnActiveView()
     if (!model->hiddenFiles().isEmpty())
         model->setHiddenFiles({});   // фильтр по файлу (U-23) — тоже
     updateFilterStatusButtons();
-    syncPanelAppliedState(true);
+    syncPanelAppliedState();
     m_statusLabel->setText(tr("Level, time, text and file filters of this tab are off."));
 }
 
@@ -1717,7 +1717,7 @@ void MainWindow::loadSettings()
     // К документам ничего не применяется: фильтрация пер-вкладочная,
     // пользователь применяет правила к нужному документу сам.
     updateFilterPanelFieldNames();
-    syncPanelAppliedState(true);
+    syncPanelAppliedState();
 
     s.beginGroup("RecentFiles");
     m_recentFiles.setPaths(s.value("files").toStringList());
@@ -2469,7 +2469,7 @@ SchemaEditorWindow::FieldUses MainWindow::schemaFieldUses()
             if (current.renameField(field, to) > 0)
                 p->setRuleSet(current);
         }
-        syncPanelAppliedState(false);
+        syncPanelAppliedState();
     };
     return uses;
 }
@@ -2522,6 +2522,7 @@ LogViewWidget* MainWindow::createLogViewWidget()
         if (!offered && view == m_activeLogView) { // «Restore Filters»: кнопки уровней и поля времени
             updateLogLevelFilterButtons();
             seedTimeFilterEditors();
+            syncPanelAppliedState();
         }
     });
     // Показ полного лога (R-3) начался или кончился: кнопки уровней, поля
@@ -2532,7 +2533,7 @@ LogViewWidget* MainWindow::createLogViewWidget()
         updateLogLevelFilterButtons();
         updateFilterInputsFromModel();
         updateFilterStatusButtons();
-        syncPanelAppliedState(false);
+        syncPanelAppliedState();
         refreshMainViewHighlights(view);
         if (shown)
             m_statusLabel->setText(tr("Full log: the filters of this tab are paused"));
@@ -3520,7 +3521,7 @@ void MainWindow::onCurrentTabChanged(int index)
     updateLogLevelFilterButtons();
     updateFilterInputsFromModel();
     updateFilterStatusButtons();
-    syncPanelAppliedState(true);
+    syncPanelAppliedState();
 }
 
 // =============================================================================
@@ -4465,13 +4466,14 @@ void MainWindow::applyQuickTimeFilter(const QDateTime& from, const QDateTime& to
     updateFilterStatusButtons();
 }
 
-void MainWindow::syncPanelAppliedState(bool resetBaseline)
+void MainWindow::syncPanelAppliedState()
 {
     LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+    const bool hasTab = (model != nullptr);
     if (m_filterPanel)
-        m_filterPanel->setAppliedRuleSet(model ? model->filterRules() : FilterRuleSet{}, resetBaseline);
+        m_filterPanel->setAppliedRuleSet(hasTab ? model->filterRules() : FilterRuleSet{}, hasTab);
     if (m_markerPanel)
-        m_markerPanel->setAppliedMarkers(model ? model->rowMarkers() : QVector<HighlightPattern>{}, resetBaseline);
+        m_markerPanel->setAppliedMarkers(hasTab ? model->rowMarkers() : QVector<HighlightPattern>{}, hasTab);
 }
 
 void MainWindow::onApplyAllTextFiltersClicked()
@@ -4490,7 +4492,7 @@ void MainWindow::onResetTextFiltersClicked()
     if (m_activeLogView->model())
         m_activeLogView->model()->setFilterRules(FilterRuleSet{});
     refreshMainViewHighlights(m_activeLogView);
-    syncPanelAppliedState(true);
+    syncPanelAppliedState();
 }
 
 void MainWindow::onApplyRowMarkersClicked()
@@ -4499,7 +4501,7 @@ void MainWindow::onApplyRowMarkersClicked()
     // Маркеры не перефильтровывают модель (modelFiltered не придёт) —
     // кнопку-индикатор обновляем явно.
     updateFilterStatusButtons();
-    syncPanelAppliedState(true);
+    syncPanelAppliedState();
 }
 
 void MainWindow::onResetRowMarkersClicked()
@@ -4509,7 +4511,7 @@ void MainWindow::onResetRowMarkersClicked()
     if (m_activeLogView && m_activeLogView->model())
         m_activeLogView->model()->setRowMarkers({});
     updateFilterStatusButtons();
-    syncPanelAppliedState(true);
+    syncPanelAppliedState();
 }
 
 void MainWindow::applyTextFiltersToActiveView()
@@ -4526,7 +4528,7 @@ void MainWindow::applyTextFiltersToActiveView()
         m_activeLogView->model()->setFilterRules(rules);
     // Подсветка совпадений в основном view — по галочке Highlight.
     refreshMainViewHighlights(m_activeLogView);
-    syncPanelAppliedState(true);
+    syncPanelAppliedState();
 }
 
 void MainWindow::onSearchRequested()
@@ -4836,6 +4838,7 @@ void MainWindow::handleModelFiltered()
     // Любая перефильтрация (Apply/Reset из панелей, зум таймлайна, уровни)
     // могла изменить состояние фильтров — обновить кнопки-индикаторы.
     updateFilterStatusButtons();
+    syncPanelAppliedState();
     // Панель результатов за видимым набором следит сама (контроллер поиска
     // слушает модель вкладки): здесь её не трогаем — modelFiltered приходит и
     // после каждой дописанной порции, и полный поиск заново на него свёл бы
@@ -5149,6 +5152,7 @@ void MainWindow::showSessionResult(const SessionController::OpenResult& result, 
         updateTabLabel(view);
     if (result.active)
         ui->tabWidget->setCurrentWidget(result.active);
+    syncPanelAppliedState();
     // Модальных окон нет: проблемы — ссылкой на отчёт в строке состояния.
     const QString summary = SessionController::summary(result, origin);
     if (result.hasProblems() || result.relocated) {
@@ -5642,7 +5646,7 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
         markers.append(m_markerPanel->markers().constLast());
         model->setRowMarkers(markers);
         updateFilterStatusButtons();
-        syncPanelAppliedState(true);
+        syncPanelAppliedState();
         m_markerDockWidget->show();
         m_markerDockWidget->raise();
         break;
@@ -5694,7 +5698,7 @@ void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString
         FieldSchemaController::bindRules(m_activeLogView, rules);
         model->setFilterRules(rules);
         refreshMainViewHighlights(m_activeLogView);
-        syncPanelAppliedState(false);
+        syncPanelAppliedState();
         m_statusLabel->setText(tr("Filter added to this tab. The Text Filters panel "
                                   "holds other rules and was left as is; "
                                   "Reset there turns this filter off."));

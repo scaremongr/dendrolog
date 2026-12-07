@@ -73,8 +73,9 @@ public:
     void setMarkers(const QVector<HighlightPattern>& markers);
 
     // Снимок маркеров, применённых к активной вкладке (U-74): при расхождении
-    // кнопка Apply подсвечивается акцентным цветом.
-    void setAppliedMarkers(const QVector<HighlightPattern>& applied, bool resetBaseline = true);
+    // кнопка Apply подсвечивается акцентным цветом. Без активной вкладки
+    // всегда false.
+    void setAppliedMarkers(const QVector<HighlightPattern>& applied, bool hasActiveTab = true);
     bool hasUnappliedChanges() const;
 
     // Маркер из контекстного меню лога («подсветить строки с текстом»):
@@ -116,11 +117,11 @@ private:
     QVBoxLayout* m_rowsLayout;
     QVector<MarkerCard*> m_cards;
     QToolButton* m_addButton;
-    QToolButton* m_applyButton;
+    AccentToolButton* m_applyButton;
     QToolButton* m_resetButton;
 
     QVector<ActiveMarkerSnapshot> m_tabAppliedMarkers;
-    QVector<ActiveMarkerSnapshot> m_baselineMarkers;
+    bool m_hasActiveTab = true;
     bool m_rebuildingCards = false;
 };
 

@@ -543,11 +543,11 @@ FilterPanelWidget::FilterPanelWidget(Mode mode, QWidget* parent)
     connect(m_resetButton, &QToolButton::clicked, this, &FilterPanelWidget::resetRequested);
     actionRow->addWidget(m_resetButton);
 
-    m_applyButton = m_settingsCard->makeToolButton(
+    m_applyButton = m_settingsCard->makeAccentToolButton(
         search ? tr("Search") : tr("Apply"),
         search ? tr("Find the matching lines of the CURRENT tab (Enter in a rule does the same)")
                : tr("Filter the CURRENT tab by the rules (Enter in a rule does the same)"));
-    m_applyButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/play.svg")));
+    m_applyButton->setThemedIconResource(QStringLiteral(":/icons/play.svg"));
     m_applyButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_applyButton, &QToolButton::clicked, this, &FilterPanelWidget::applyRequested);
     actionRow->addWidget(m_applyButton);
@@ -607,29 +607,22 @@ FilterPanelWidget::normalizeActive(const FilterRuleSet& set)
     return out;
 }
 
-void FilterPanelWidget::setAppliedRuleSet(const FilterRuleSet& applied, bool resetBaseline)
+void FilterPanelWidget::setAppliedRuleSet(const FilterRuleSet& applied, bool hasActiveTab)
 {
-    m_tabAppliedRules = normalizeActive(applied);
-    if (resetBaseline)
-        m_baselineRules = normalizeActive(ruleSet());
+    m_hasActiveTab = hasActiveTab;
+    m_tabAppliedRules = hasActiveTab ? normalizeActive(applied) : QVector<ActiveRuleSnapshot>{};
     updateApplyAppearance();
 }
 
 bool FilterPanelWidget::hasUnappliedChanges() const
 {
-    if (m_mode == Mode::Search)
+    if (m_mode == Mode::Search || !m_hasActiveTab)
         return false;
-    const QVector<ActiveRuleSnapshot> current = normalizeActive(ruleSet());
-    return current != m_baselineRules && current != m_tabAppliedRules;
+    return normalizeActive(ruleSet()) != m_tabAppliedRules;
 }
 
 void FilterPanelWidget::onCardsEdited()
 {
-    if (m_mode == Mode::Filter) {
-        const QVector<ActiveRuleSnapshot> current = normalizeActive(ruleSet());
-        if (current == m_tabAppliedRules)
-            m_baselineRules = m_tabAppliedRules;
-    }
     updateApplyAppearance();
     emit rulesEdited();
 }
@@ -639,27 +632,18 @@ void FilterPanelWidget::updateApplyAppearance()
     if (!m_applyButton || m_mode != Mode::Filter)
         return;
     const QString baseTip = tr("Filter the CURRENT tab by the rules (Enter in a rule does the same)");
-    if (hasUnappliedChanges()) {
-        const QColor accent = AppTheme::instance().logInfo;
-        m_applyButton->setIcon(CardFrame::tintedIcon(QStringLiteral(":/icons/play.svg"), accent));
-        m_applyButton->setStyleSheet(QStringLiteral(
-            "QToolButton { background-color: rgba(%1,%2,%3,70); border-radius: 3px; }")
-                .arg(accent.red()).arg(accent.green()).arg(accent.blue()));
-        m_applyButton->setToolTip(
-            tr("Unapplied changes — click Apply to update the current tab.\n\n") + baseTip);
-    } else {
-        m_applyButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/play.svg")));
-        m_applyButton->setStyleSheet(
-            QStringLiteral("QToolButton { background-color: transparent; border-radius: 3px; }"));
-        m_applyButton->setToolTip(baseTip);
-    }
+    const bool dirty = hasUnappliedChanges();
+    m_applyButton->setAccented(dirty);
+    m_applyButton->setToolTip(dirty
+        ? tr("Unapplied changes — click Apply to update the current tab.\n\n") + baseTip
+        : baseTip);
 }
 
 void FilterPanelWidget::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
     if (event->type() == QEvent::PaletteChange && m_applyButton)
-        updateApplyAppearance();
+        m_applyButton->update();
 }
 
 bool FilterPanelWidget::highlightInMainView() const

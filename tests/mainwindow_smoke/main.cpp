@@ -6816,15 +6816,19 @@ void scenarioUnappliedIndicator(MainWindow& win, const Fixtures& fx)
     auto* filterPanel = textDock ? textDock->findChild<FilterPanelWidget*>() : nullptr;
     QAbstractButton* filterApply = textDock ? buttonEndingWith(textDock, QStringLiteral("Apply")) : nullptr;
     QAbstractButton* filterReset = textDock ? buttonEndingWith(textDock, QStringLiteral("Reset")) : nullptr;
-    check(filterPanel && filterApply && filterReset, QStringLiteral("U-74: Text Filters controls exist"));
-    if (filterPanel && filterApply && filterReset && tabA && tabA->model()) {
+    auto* filterAccentBtn = qobject_cast<AccentToolButton*>(filterApply);
+    check(filterPanel && filterApply && filterReset && filterAccentBtn,
+          QStringLiteral("U-74: Text Filters controls exist and Apply is AccentToolButton"));
+    if (filterPanel && filterApply && filterReset && filterAccentBtn && tabA && tabA->model()) {
         filterPanel->setRuleSet(FilterRuleSet());
         if (tabA->model()->filterRules().isActive()) {
             filterReset->click();
             check(testdocs::settle(*tabA->model()), QStringLiteral("U-74: initial tab filter cleared"));
         }
         QApplication::processEvents();
-        check(!filterPanel->hasUnappliedChanges(), QStringLiteral("U-74: Text Filters starts clean"));
+        check(!filterPanel->hasUnappliedChanges() && !filterAccentBtn->isAccented()
+                  && filterAccentBtn->styleSheet().isEmpty(),
+              QStringLiteral("U-74: Text Filters starts clean without QSS"));
         check(!filterApply->toolTip().startsWith(QLatin1String("Unapplied changes")),
               QStringLiteral("U-74: clean Apply tooltip has no prefix"));
         const QSize applySizeBefore = filterApply->size();
@@ -6838,48 +6842,66 @@ void scenarioUnappliedIndicator(MainWindow& win, const Fixtures& fx)
         QCheckBox* enabledCheck = card ? card->findChild<QCheckBox*>() : nullptr;
         check(edit && card && enabledCheck, QStringLiteral("U-74: first FilterRuleCard controls found"));
         if (edit && card && enabledCheck) {
+            // First input immediately lights up Apply; clearing turns it back off.
             edit->setText(QStringLiteral("timeout"));
             QApplication::processEvents();
-            check(editedSignals > 0 && filterPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: typing rule marks Text Filters dirty"));
+            check(editedSignals > 0 && filterPanel->hasUnappliedChanges() && filterAccentBtn->isAccented(),
+                  QStringLiteral("U-74: first input marks Text Filters dirty and accented"));
+            check(filterAccentBtn->styleSheet().isEmpty(),
+                  QStringLiteral("U-74: dirty Text Filters Apply keeps empty QSS"));
             check(filterApply->toolTip().startsWith(QLatin1String("Unapplied changes")),
                   QStringLiteral("U-74: dirty Apply tooltip explains unapplied state"));
             check(filterApply->size() == applySizeBefore,
                   QStringLiteral("U-74: Filter Apply size does not change when dirty"));
 
+            edit->clear();
+            QApplication::processEvents();
+            check(!filterPanel->hasUnappliedChanges() && !filterAccentBtn->isAccented(),
+                  QStringLiteral("U-74: clearing first Filter rule returns Apply to clean"));
+
+            edit->setText(QStringLiteral("timeout"));
+            QApplication::processEvents();
+            check(filterPanel->hasUnappliedChanges() && filterAccentBtn->isAccented(),
+                  QStringLiteral("U-74: typing rule marks Text Filters dirty again"));
+
             filterApply->click();
             check(testdocs::settle(*tabA->model()), QStringLiteral("U-74: Filter Apply settles"));
-            check(!filterPanel->hasUnappliedChanges(),
+            check(!filterPanel->hasUnappliedChanges() && !filterAccentBtn->isAccented(),
                   QStringLiteral("U-74: Filter Apply clears dirty indicator"));
             check(!filterApply->toolTip().startsWith(QLatin1String("Unapplied changes")),
                   QStringLiteral("U-74: clean tooltip restored after Filter Apply"));
 
             enabledCheck->setChecked(false);
             QApplication::processEvents();
-            check(filterPanel->hasUnappliedChanges(),
+            check(filterPanel->hasUnappliedChanges() && filterAccentBtn->isAccented(),
                   QStringLiteral("U-74: unchecking active rule marks Text Filters dirty"));
             enabledCheck->setChecked(true);
             QApplication::processEvents();
-            check(!filterPanel->hasUnappliedChanges(),
+            check(!filterPanel->hasUnappliedChanges() && !filterAccentBtn->isAccented(),
                   QStringLiteral("U-74: reverting rule toggle clears Text Filters dirty"));
 
-            edit->setText(QStringLiteral("Disk"));
-            QApplication::processEvents();
-            check(filterPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: editing text again marks dirty"));
-            filterReset->click();
-            check(testdocs::settle(*tabA->model()), QStringLiteral("U-74: Filter Reset settles"));
-            check(!filterPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: Filter Reset clears dirty indicator"));
-
-            edit->setText(QStringLiteral("Retry"));
-            QApplication::processEvents();
-            check(filterPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: edit before tab switch is dirty"));
+            // Switching to unfiltered tab B turns Apply ON (rules aren't applied to tab B);
+            // switching back to filtered tab A turns it OFF again.
             tabs(win)->setCurrentIndex(idxB);
             QApplication::processEvents();
-            check(!filterPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: switching tabs clears Text Filters dirty indicator"));
+            check(filterPanel->hasUnappliedChanges() && filterAccentBtn->isAccented(),
+                  QStringLiteral("U-74: switching to unfiltered tab B lights up Filter Apply"));
+            tabs(win)->setCurrentIndex(idxA);
+            QApplication::processEvents();
+            check(!filterPanel->hasUnappliedChanges() && !filterAccentBtn->isAccented(),
+                  QStringLiteral("U-74: switching back to filtered tab A clears Filter Apply"));
+
+            // Reset removes filter from tab A, leaving rules in panel -> Apply stays ON until rules are cleared.
+            filterReset->click();
+            check(testdocs::settle(*tabA->model()), QStringLiteral("U-74: Filter Reset settles"));
+            QApplication::processEvents();
+            check(filterPanel->hasUnappliedChanges() && filterAccentBtn->isAccented(),
+                  QStringLiteral("U-74: Filter Reset leaves rules in panel so Apply lights up"));
+
+            edit->clear();
+            QApplication::processEvents();
+            check(!filterPanel->hasUnappliedChanges() && !filterAccentBtn->isAccented(),
+                  QStringLiteral("U-74: clearing panel rules on clean tab clears Filter Apply"));
         }
         tabs(win)->setCurrentIndex(idxA);
         QApplication::processEvents();
@@ -6896,15 +6918,19 @@ void scenarioUnappliedIndicator(MainWindow& win, const Fixtures& fx)
     QAbstractButton* markerAdd = markerDock ? buttonEndingWith(markerDock, QStringLiteral("Add marker")) : nullptr;
     QAbstractButton* markerApply = markerDock ? buttonEndingWith(markerDock, QStringLiteral("Apply")) : nullptr;
     QAbstractButton* markerReset = markerDock ? buttonEndingWith(markerDock, QStringLiteral("Reset")) : nullptr;
-    check(markerPanel && markerAdd && markerApply && markerReset, QStringLiteral("U-74: Row Highlighters controls exist"));
-    if (markerPanel && markerAdd && markerApply && markerReset && tabA && tabA->model()) {
+    auto* markerAccentBtn = qobject_cast<AccentToolButton*>(markerApply);
+    check(markerPanel && markerAdd && markerApply && markerReset && markerAccentBtn,
+          QStringLiteral("U-74: Row Highlighters controls exist and Apply is AccentToolButton"));
+    if (markerPanel && markerAdd && markerApply && markerReset && markerAccentBtn && tabA && tabA->model()) {
         markerPanel->setMarkers({});
         if (!tabA->model()->rowMarkers().isEmpty()) {
             markerReset->click();
             waitFor([&]() { return tabA->model()->rowMarkers().isEmpty(); }, 5000);
         }
         QApplication::processEvents();
-        check(!markerPanel->hasUnappliedChanges(), QStringLiteral("U-74: Row Highlighters starts clean"));
+        check(!markerPanel->hasUnappliedChanges() && !markerAccentBtn->isAccented()
+                  && markerAccentBtn->styleSheet().isEmpty(),
+              QStringLiteral("U-74: Row Highlighters starts clean without QSS"));
         const QSize markerApplySizeBefore = markerApply->size();
 
         int markerEditedSignals = 0;
@@ -6923,48 +6949,60 @@ void scenarioUnappliedIndicator(MainWindow& win, const Fixtures& fx)
         if (card && edit && enabledCheck) {
             edit->setText(QStringLiteral("ERROR"));
             QApplication::processEvents();
-            check(markerEditedSignals > 0 && markerPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: typing marker marks Row Highlighters dirty"));
+            check(markerEditedSignals > 0 && markerPanel->hasUnappliedChanges() && markerAccentBtn->isAccented(),
+                  QStringLiteral("U-74: typing marker marks Row Highlighters dirty and accented"));
+            check(markerAccentBtn->styleSheet().isEmpty(),
+                  QStringLiteral("U-74: dirty Marker Apply keeps empty QSS"));
             check(markerApply->toolTip().startsWith(QLatin1String("Unapplied changes")),
                   QStringLiteral("U-74: dirty Marker Apply tooltip explains unapplied state"));
             check(markerApply->size() == markerApplySizeBefore,
                   QStringLiteral("U-74: Marker Apply size does not change when dirty"));
 
+            edit->clear();
+            QApplication::processEvents();
+            check(!markerPanel->hasUnappliedChanges() && !markerAccentBtn->isAccented(),
+                  QStringLiteral("U-74: clearing first marker text clears Marker Apply"));
+
+            edit->setText(QStringLiteral("ERROR"));
+            QApplication::processEvents();
             markerApply->click();
             check(waitFor([&]() { return !tabA->model()->rowMarkers().isEmpty(); }, 5000),
                   QStringLiteral("U-74: Marker Apply applies markers to tab"));
             QApplication::processEvents();
-            check(!markerPanel->hasUnappliedChanges(),
+            check(!markerPanel->hasUnappliedChanges() && !markerAccentBtn->isAccented(),
                   QStringLiteral("U-74: Marker Apply clears dirty indicator"));
 
             enabledCheck->setChecked(false);
             QApplication::processEvents();
-            check(markerPanel->hasUnappliedChanges(),
+            check(markerPanel->hasUnappliedChanges() && markerAccentBtn->isAccented(),
                   QStringLiteral("U-74: unchecking active marker marks Row Highlighters dirty"));
             enabledCheck->setChecked(true);
             QApplication::processEvents();
-            check(!markerPanel->hasUnappliedChanges(),
+            check(!markerPanel->hasUnappliedChanges() && !markerAccentBtn->isAccented(),
                   QStringLiteral("U-74: reverting marker toggle clears Row Highlighters dirty"));
 
-            edit->setText(QStringLiteral("WARN"));
+            // Switching to unmarked tab B turns Marker Apply ON; back to tab A turns it OFF.
+            tabs(win)->setCurrentIndex(idxB);
             QApplication::processEvents();
-            check(markerPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: editing marker text marks dirty"));
+            check(markerPanel->hasUnappliedChanges() && markerAccentBtn->isAccented(),
+                  QStringLiteral("U-74: switching to unmarked tab B lights up Marker Apply"));
+            tabs(win)->setCurrentIndex(idxA);
+            QApplication::processEvents();
+            check(!markerPanel->hasUnappliedChanges() && !markerAccentBtn->isAccented(),
+                  QStringLiteral("U-74: switching back to marked tab A clears Marker Apply"));
+
+            // Reset clears markers on tab A while leaving them in panel -> Apply lights up.
             markerReset->click();
             check(waitFor([&]() { return tabA->model()->rowMarkers().isEmpty(); }, 5000),
                   QStringLiteral("U-74: Marker Reset clears tab markers"));
             QApplication::processEvents();
-            check(!markerPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: Marker Reset clears dirty indicator"));
+            check(markerPanel->hasUnappliedChanges() && markerAccentBtn->isAccented(),
+                  QStringLiteral("U-74: Marker Reset leaves markers in panel so Apply lights up"));
 
-            edit->setText(QStringLiteral("INFO"));
+            markerPanel->setMarkers({});
             QApplication::processEvents();
-            check(markerPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: edit before tab switch is dirty for markers"));
-            tabs(win)->setCurrentIndex(idxB);
-            QApplication::processEvents();
-            check(!markerPanel->hasUnappliedChanges(),
-                  QStringLiteral("U-74: switching tabs clears Row Highlighters dirty indicator"));
+            check(!markerPanel->hasUnappliedChanges() && !markerAccentBtn->isAccented(),
+                  QStringLiteral("U-74: clearing panel markers returns Marker Apply to clean"));
         }
         tabs(win)->setCurrentIndex(idxA);
         QApplication::processEvents();
@@ -6974,6 +7012,65 @@ void scenarioUnappliedIndicator(MainWindow& win, const Fixtures& fx)
         check(!markerPanel->hasUnappliedChanges(), QStringLiteral("U-74: Row Highlighters cleanup ends clean"));
     }
     showDock(win, markerDock, false);
+
+    // Empty-window flow: 0 tabs -> type rule -> open file -> Apply -> close tab.
+    {
+        const QString iniPath = AppSettings::iniFilePath();
+        const QByteArray savedIni = [&]() {
+            QFile f(iniPath);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        }();
+        MainWindow emptyWin;
+        showWindow(emptyWin);
+        emptyWin.startUp(OpenRouting::parseCommandLine({QStringLiteral("--new-instance")}), /*primary=*/false);
+        check(tabs(emptyWin)->count() == 0, QStringLiteral("U-74: empty window starts with 0 tabs"));
+
+        auto* emptyDock = dock(emptyWin, "textFilterDockWidget");
+        showDock(emptyWin, emptyDock, true);
+        auto* emptyPanel = emptyDock ? emptyDock->findChild<FilterPanelWidget*>() : nullptr;
+        QAbstractButton* emptyApply = emptyDock ? buttonEndingWith(emptyDock, QStringLiteral("Apply")) : nullptr;
+        auto* emptyAccentBtn = qobject_cast<AccentToolButton*>(emptyApply);
+        auto* emptyCard = emptyPanel ? liveCard(emptyPanel) : nullptr;
+        auto* emptyEdit = emptyCard ? emptyCard->findChild<QLineEdit*>(QStringLiteral("filterRuleText")) : nullptr;
+        check(emptyPanel && emptyApply && emptyAccentBtn && emptyEdit,
+              QStringLiteral("U-74: empty window Text Filters controls found"));
+        if (emptyPanel && emptyApply && emptyAccentBtn && emptyEdit) {
+            emptyEdit->setText(QStringLiteral("ERROR"));
+            QApplication::processEvents();
+            check(!emptyPanel->hasUnappliedChanges() && !emptyAccentBtn->isAccented(),
+                  QStringLiteral("U-74: typing rule with 0 tabs keeps Apply unaccented"));
+
+            emptyWin.openFilesFromCommandLine({fx.a});
+            check(waitFor([&]() { return tabs(emptyWin)->count() == 1; }) && waitAllLoaded(emptyWin),
+                  QStringLiteral("U-74: empty window opens tab"));
+            QApplication::processEvents();
+            check(emptyPanel->hasUnappliedChanges() && emptyAccentBtn->isAccented(),
+                  QStringLiteral("U-74: opening a tab lights up pending rule on Apply"));
+
+            emptyApply->click();
+            if (LogViewWidget* t = currentTab(emptyWin); t && t->model())
+                check(testdocs::settle(*t->model()), QStringLiteral("U-74: empty window Apply settles"));
+            QApplication::processEvents();
+            check(!emptyPanel->hasUnappliedChanges() && !emptyAccentBtn->isAccented(),
+                  QStringLiteral("U-74: clicking Apply clears indicator in newly opened tab"));
+
+            command(emptyWin, QStringLiteral("closeTab"))->trigger();
+            check(waitFor([&]() { return tabs(emptyWin)->count() == 0; }),
+                  QStringLiteral("U-74: closing tab leaves 0 tabs"));
+            QApplication::processEvents();
+            check(!emptyPanel->hasUnappliedChanges() && !emptyAccentBtn->isAccented(),
+                  QStringLiteral("U-74: closing last tab turns Apply unaccented even with rule in panel"));
+
+            emptyPanel->setRuleSet(FilterRuleSet());
+        }
+        showDock(emptyWin, emptyDock, false);
+        emptyWin.close();
+        if (!savedIni.isEmpty()) {
+            QFile f(iniPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(savedIni);
+        }
+    }
 }
 
 void scenarioQuickTimeIntervals(MainWindow& win, const QDir& dir, bool indexed)
