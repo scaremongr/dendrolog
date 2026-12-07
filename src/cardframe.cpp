@@ -3,44 +3,178 @@
 #include <QApplication>
 
 #include <QEvent>
+#include <QFile>
 #include <QHBoxLayout>
+#include <QIconEngine>
 #include <QLabel>
-#include <QPointer>
-#include <QScrollBar>
-#include <QTimer>
 #include <QPainter>
 #include <QPixmap>
+#include <QPixmapCache>
+#include <QPointer>
+#include <QScrollBar>
 #include <QSvgRenderer>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
-// Рендерит SVG и заливает непрозрачные пиксели цветом `color`. Через
-// QSvgRenderer (Qt Svg слинкован), а не QPixmap — чтобы не зависеть от
-// разворачивания плагина формата SVG.
+static void initIconResources()
+{
+    Q_INIT_RESOURCE(icons);
+}
+
+namespace {
+
+class SvgTintedIconEngine final : public QIconEngine
+{
+public:
+    SvgTintedIconEngine(QString resourcePath, QByteArray svgBytes, QSize defaultSize,
+                        const QColor& fixedColor, bool useThemePalette)
+        : m_resourcePath(std::move(resourcePath))
+        , m_svgBytes(std::move(svgBytes))
+        , m_defaultSize(defaultSize)
+        , m_fixedColor(fixedColor)
+        , m_useThemePalette(useThemePalette)
+    {
+    }
+
+    QIconEngine* clone() const override
+    {
+        return new SvgTintedIconEngine(m_resourcePath, m_svgBytes, m_defaultSize,
+                                       m_fixedColor, m_useThemePalette);
+    }
+
+    QSize actualSize(const QSize& size, QIcon::Mode, QIcon::State) override
+    {
+        if (!size.isValid() || size.isEmpty())
+            return QSize();
+        const QSize base = (m_defaultSize.isValid() && !m_defaultSize.isEmpty())
+            ? m_defaultSize : QSize(24, 24);
+        return base.scaled(size, Qt::KeepAspectRatio);
+    }
+
+    QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override
+    {
+        return scaledPixmap(size, mode, state, 1.0);
+    }
+
+    QPixmap scaledPixmap(const QSize& size, QIcon::Mode mode, QIcon::State state,
+                         qreal scale) override
+    {
+        const QSize logical = actualSize(size, mode, state);
+        if (logical.isEmpty())
+            return QPixmap();
+
+        const qreal effectiveScale = scale > 0.0 ? scale : 1.0;
+        const QSize pxSize(qMax(1, qRound(logical.width() * effectiveScale)),
+                           qMax(1, qRound(logical.height() * effectiveScale)));
+        const QColor color = resolveColor(mode);
+        const QString key = QStringLiteral("dendrolog_svg:%1:%2x%3:%4:%5")
+                                .arg(m_resourcePath)
+                                .arg(pxSize.width())
+                                .arg(pxSize.height())
+                                .arg(color.isValid() ? QString::number(color.rgba(), 16)
+                                                     : QStringLiteral("orig"))
+                                .arg(effectiveScale, 0, 'f', 3);
+        QPixmap pm;
+        if (QPixmapCache::find(key, &pm)) {
+            pm.setDevicePixelRatio(effectiveScale);
+            return pm;
+        }
+
+        pm = QPixmap(pxSize);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            QSvgRenderer renderer(m_svgBytes);
+            renderer.render(&p, QRectF(0, 0, pxSize.width(), pxSize.height()));
+            if (color.isValid()) {
+                p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+                p.fillRect(pm.rect(), color);
+            }
+        }
+        pm.setDevicePixelRatio(effectiveScale);
+        QPixmapCache::insert(key, pm);
+        return pm;
+    }
+
+    void paint(QPainter* painter, const QRect& rect, QIcon::Mode mode, QIcon::State state) override
+    {
+        if (!painter || rect.isEmpty())
+            return;
+        const qreal dpr = painter->device()
+            ? qMax<qreal>(1.0, painter->device()->devicePixelRatioF()) : 1.0;
+        const QPixmap pm = scaledPixmap(rect.size(), mode, state, dpr);
+        if (pm.isNull())
+            return;
+        const QSize logical = actualSize(rect.size(), mode, state);
+        const QPoint topLeft(rect.x() + (rect.width() - logical.width()) / 2,
+                             rect.y() + (rect.height() - logical.height()) / 2);
+        painter->drawPixmap(QRect(topLeft, logical), pm);
+    }
+
+private:
+    QColor resolveColor(QIcon::Mode mode) const
+    {
+        if (m_useThemePalette) {
+            const QPalette pal = QApplication::palette();
+            return pal.color(mode == QIcon::Disabled ? QPalette::Disabled : QPalette::Active,
+                             QPalette::ButtonText);
+        }
+        QColor c = m_fixedColor;
+        if (mode == QIcon::Disabled && c.isValid())
+            c.setAlphaF(c.alphaF() * 0.45);
+        return c;
+    }
+
+    QString m_resourcePath;
+    QByteArray m_svgBytes;
+    QSize m_defaultSize;
+    QColor m_fixedColor;
+    bool m_useThemePalette = false;
+};
+
+QIcon makeVectorIcon(const QString& resourcePath, const QColor& fixedColor, bool useThemePalette)
+{
+    CardFrame::ensureIconResources();
+    QFile file(resourcePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return QIcon(resourcePath);
+    const QByteArray bytes = file.readAll();
+    QSvgRenderer probe(bytes);
+    if (!probe.isValid())
+        return QIcon(resourcePath);
+    return QIcon(new SvgTintedIconEngine(resourcePath, bytes, probe.defaultSize(),
+                                         fixedColor, useThemePalette));
+}
+
+} // namespace
+
+void CardFrame::ensureIconResources()
+{
+    static const bool initialized = []() {
+        initIconResources();
+        return true;
+    }();
+    Q_UNUSED(initialized);
+}
+
+// Рендерит SVG напрямую в size * devicePixelRatio через QIconEngine и
+// заливает цветом `color` (или цветом палитры при paint). Через QSvgRenderer
+// (Qt Svg слинкован), а не QPixmap — чтобы не зависеть от плагина SVG.
 QIcon CardFrame::tintedIcon(const QString& resourcePath, const QColor& color)
 {
-    QSvgRenderer renderer(resourcePath);
-    if (!renderer.isValid())
-        return QIcon(resourcePath);
+    return makeVectorIcon(resourcePath, color, /*useThemePalette=*/false);
+}
 
-    QSize size = renderer.defaultSize();
-    if (!size.isValid() || size.isEmpty())
-        size = QSize(64, 64);
-    size.scale(64, 64, Qt::KeepAspectRatio);
-
-    QPixmap result(size);
-    result.fill(Qt::transparent);
-    QPainter p(&result);
-    renderer.render(&p);
-    p.setCompositionMode(QPainter::CompositionMode_SourceIn);
-    p.fillRect(result.rect(), color);
-    p.end();
-    return QIcon(result);
+QIcon CardFrame::themedIcon(const QString& resourcePath)
+{
+    return makeVectorIcon(resourcePath, QColor(), /*useThemePalette=*/true);
 }
 
 CardFrame::CardFrame(QWidget* parent)
     : QFrame(parent)
 {
+    ensureIconResources();
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     auto* outer = new QHBoxLayout(this);
@@ -79,6 +213,7 @@ QToolButton* CardFrame::makeToolButton(const QString& text, const QString& toolT
     btn->setText(text);
     btn->setToolTip(toolTip);
     btn->setAutoRaise(true);
+    btn->setIconSize(QSize(16, 16));
     return btn;
 }
 

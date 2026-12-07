@@ -107,8 +107,8 @@ Two panels work with text, and they differ in **what happens to the log**:
 | | **Text Filters** | **Search** |
 |---|---|---|
 | What it does | **hides** the lines that do not match | **lists** the matching lines; the log stays complete |
-| Main button | **▶ Apply** (or `Enter` in a rule) | **▶ Search** (or `Enter` in a rule) |
-| Undo button | **⟲ Reset** — the tab shows all lines again | **✕ Clear** — the results list empties |
+| Main button | **Apply** (or `Enter` in a rule) | **Search** (or `Enter` in a rule) |
+| Undo button | **Reset** — the tab shows all lines again | **Clear** — the results list empties |
 | Where the result is | in the log itself | in the list inside the Search panel; a click jumps to the line in the log |
 | Scope | the active tab; each tab keeps its own filter | the visible lines of the active tab |
 

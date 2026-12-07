@@ -39,8 +39,9 @@ BookmarkCard::BookmarkCard(const Bookmark& bookmark, QWidget* parent)
     headerRow->addWidget(m_statusLabel);
     headerRow->addStretch(1);
 
-    m_removeButton = makeToolButton(QStringLiteral("✕"), tr("Remove this bookmark"));
+    m_removeButton = makeToolButton(QString(), tr("Remove this bookmark"));
     m_removeButton->setObjectName(QStringLiteral("bookmarkRemove"));
+    m_removeButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/close.svg")));
     headerRow->addWidget(m_removeButton);
     connect(m_removeButton, &QToolButton::clicked, this, [this]() { emit removeRequested(m_id); });
 
@@ -149,9 +150,11 @@ BookmarkPanelWidget::BookmarkPanelWidget(QWidget* parent)
     m_countLabel->setObjectName(QStringLiteral("bookmarkCount"));
     controls->addWidget(m_countLabel);
     controls->addStretch(1);
-    m_clearButton = headerCard->makeToolButton(tr("✕ Clear All"),
+    m_clearButton = headerCard->makeToolButton(tr("Clear All"),
         tr("Remove every bookmark of the CURRENT tab"));
     m_clearButton->setObjectName(QStringLiteral("bookmarkClearAll"));
+    m_clearButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/close.svg")));
+    m_clearButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_clearButton, &QToolButton::clicked, this, [this]() {
         if (!m_logView || m_logView->bookmarks().isEmpty())
             return;

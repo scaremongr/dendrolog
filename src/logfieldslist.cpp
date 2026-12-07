@@ -128,7 +128,8 @@ public:
         row->addWidget(value, 1);
         more = new QToolButton(this);
         more->setObjectName(QStringLiteral("logFieldMore%1").arg(column));
-        more->setText(QString(QChar(0x22EF)));   // ⋯
+        more->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/more.svg")));
+        more->setIconSize(QSize(16, 16));
         more->setAutoRaise(true);
         more->setFocusPolicy(Qt::TabFocus);
         more->setToolTip(LogFieldsList::tr("Filter, highlight or copy the value of this field; see all its values"));

@@ -228,7 +228,8 @@ void SettingsDialog::buildShortcutsTab()
         // с командой, которая его держит).
         auto* restore = new QToolButton(cell);
         restore->setObjectName(QStringLiteral("restoreShortcut_") + cmd.id);
-        restore->setText(QStringLiteral("\u21BA"));
+        restore->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/reset.svg")));
+        restore->setIconSize(QSize(16, 16));
         restore->setAutoRaise(true);
         const QString id = cmd.id;
         connect(restore, &QToolButton::clicked, this, [this, id]() { restoreShortcutDefault(id); });

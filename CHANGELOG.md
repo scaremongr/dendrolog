@@ -132,6 +132,14 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Changed
 
+- **Vector HiDPI icons and unified icon set** (U-11). Toolbar and button SVG
+  icons (and level dots) now render directly into physical device pixels
+  (`size * devicePixelRatio`) via `QIconEngine` instead of downscaling a
+  fixed-size bitmap, so they stay sharp on 125%–300% HiDPI/4K displays and
+  automatically adapt to Light and Dark palettes. Main toolbar icons scale
+  to 18 DIP (compact card buttons remain 16 DIP), and legacy style pixmaps
+  and Unicode glyphs (`⚙`, `✕`, `＋`, `⟲`, `▶`, `⋯`, `⟳`, `↺`) across
+  dock panels and dialogs are replaced with a unified monochrome SVG set.
 - **The schema editor answers faster on a large sample** (S-36). After each
   edit (Make Field, where a field ends, a rename) the editor no longer colours
   all sample lines and measures a thousand table rows at once: it colours the

@@ -6,6 +6,7 @@
 
 #include <QAction>
 #include <QFontMetrics>
+#include <QIconEngine>
 #include <QLocale>
 #include <QPainter>
 #include <QPalette>
@@ -78,18 +79,85 @@ QString toolTipNote(const QString& name, qint64 count)
         .arg(c.toString(count), name);
 }
 
+namespace {
+
+class DotIconEngine final : public QIconEngine
+{
+public:
+    DotIconEngine(const QColor& color, bool muted)
+        : m_color(color)
+        , m_muted(muted)
+    {
+    }
+
+    QIconEngine* clone() const override
+    {
+        return new DotIconEngine(m_color, m_muted);
+    }
+
+    QSize actualSize(const QSize& size, QIcon::Mode, QIcon::State) override
+    {
+        if (!size.isValid() || size.isEmpty())
+            return QSize();
+        const int side = qMin(size.width(), size.height());
+        return QSize(side, side);
+    }
+
+    QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override
+    {
+        return scaledPixmap(size, mode, state, 1.0);
+    }
+
+    QPixmap scaledPixmap(const QSize& size, QIcon::Mode mode, QIcon::State state,
+                         qreal scale) override
+    {
+        const QSize logical = actualSize(size, mode, state);
+        if (logical.isEmpty())
+            return QPixmap();
+        const qreal effectiveScale = scale > 0.0 ? scale : 1.0;
+        const QSize pxSize(qMax(1, qRound(logical.width() * effectiveScale)),
+                           qMax(1, qRound(logical.height() * effectiveScale)));
+        QPixmap pm(pxSize);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.scale(pxSize.width() / 20.0, pxSize.height() / 20.0);
+            if (m_muted || mode == QIcon::Disabled)
+                p.setOpacity(0.35);
+            p.setPen(QPen(m_color.darker(135), 1.5));
+            p.setBrush(m_color);
+            p.drawEllipse(QRectF(2.5, 2.5, 15.0, 15.0));
+        }
+        pm.setDevicePixelRatio(effectiveScale);
+        return pm;
+    }
+
+    void paint(QPainter* painter, const QRect& rect, QIcon::Mode mode, QIcon::State state) override
+    {
+        if (!painter || rect.isEmpty())
+            return;
+        const qreal dpr = painter->device()
+            ? qMax<qreal>(1.0, painter->device()->devicePixelRatioF()) : 1.0;
+        const QPixmap pm = scaledPixmap(rect.size(), mode, state, dpr);
+        if (pm.isNull())
+            return;
+        const QSize logical = actualSize(rect.size(), mode, state);
+        const QPoint topLeft(rect.x() + (rect.width() - logical.width()) / 2,
+                             rect.y() + (rect.height() - logical.height()) / 2);
+        painter->drawPixmap(QRect(topLeft, logical), pm);
+    }
+
+private:
+    QColor m_color;
+    bool m_muted = false;
+};
+
+} // namespace
+
 QIcon dotIcon(const QColor& color, bool muted)
 {
-    QPixmap pm(20, 20);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing);
-    if (muted)
-        p.setOpacity(0.35);
-    p.setPen(QPen(color.darker(135), 1.5));
-    p.setBrush(color);
-    p.drawEllipse(QRectF(2.5, 2.5, 15.0, 15.0));
-    return QIcon(pm);
+    return QIcon(new DotIconEngine(color, muted));
 }
 
 int stableWidth(const QToolButton* button, const QString& text)

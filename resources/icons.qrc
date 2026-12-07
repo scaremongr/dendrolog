@@ -1,0 +1,21 @@
+<RCC>
+    <qresource>
+        <file>icons/arrow-left.svg</file>
+        <file>icons/autoreload.svg</file>
+        <file>icons/chevron-down.svg</file>
+        <file>icons/chevron-up.svg</file>
+        <file>icons/close.svg</file>
+        <file>icons/dendrolog.svg</file>
+        <file>icons/file-extensions.svg</file>
+        <file>icons/folder-scan.svg</file>
+        <file>icons/followtail.svg</file>
+        <file>icons/more.svg</file>
+        <file>icons/open.svg</file>
+        <file>icons/play.svg</file>
+        <file>icons/plus.svg</file>
+        <file>icons/reload.svg</file>
+        <file>icons/reset.svg</file>
+        <file>icons/settings.svg</file>
+        <file>icons/wordwrap.svg</file>
+    </qresource>
+</RCC>

@@ -90,7 +90,7 @@ void DirectoryScannerPanel::buildUi()
     m_scanButton = card->makeToolButton(QString(),
         tr("Choose a folder and scan it for log files"));
     m_scanButton->setObjectName(QStringLiteral("scannerScanButton"));
-    m_scanButton->setIcon(style()->standardIcon(QStyle::SP_DirOpenIcon));
+    m_scanButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/folder-scan.svg")));
     m_scanButton->setFixedSize(squareBtn);
     headerRow->addWidget(m_scanButton);
 
@@ -105,7 +105,7 @@ void DirectoryScannerPanel::buildUi()
     m_backButton = card->makeToolButton(QString(),
         tr("Leave the archive and return to the folder shown before it"));
     m_backButton->setObjectName(QStringLiteral("scannerBackButton"));
-    m_backButton->setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
+    m_backButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/arrow-left.svg")));
     m_backButton->setFixedSize(squareBtn);
     m_backButton->setVisible(false);
     headerRow->addWidget(m_backButton);
@@ -117,9 +117,10 @@ void DirectoryScannerPanel::buildUi()
     m_pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     headerRow->addWidget(m_pathLabel, 1);
 
-    m_settingsToggle = card->makeToolButton(QStringLiteral("⚙"),
+    m_settingsToggle = card->makeToolButton(QString(),
         tr("Show/hide content and date filters"));
     m_settingsToggle->setObjectName(QStringLiteral("scannerFiltersToggle"));
+    m_settingsToggle->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/settings.svg")));
     m_settingsToggle->setCheckable(true);
     m_settingsToggle->setFixedSize(squareBtn);
     headerRow->addWidget(m_settingsToggle);
@@ -127,7 +128,7 @@ void DirectoryScannerPanel::buildUi()
     m_extsButton = card->makeToolButton(QString(),
         tr("Configure which file extensions are scanned (e.g. log, txt)"));
     m_extsButton->setObjectName(QStringLiteral("scannerExtensionsButton"));
-    m_extsButton->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+    m_extsButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/file-extensions.svg")));
     m_extsButton->setFixedSize(squareBtn);
     headerRow->addWidget(m_extsButton);
     rows->addLayout(headerRow);
@@ -190,8 +191,11 @@ void DirectoryScannerPanel::buildUi()
     m_dateTo->setToolTip(tr("Keep files whose entries start at this end time or earlier"));
     dateRow->addWidget(m_dateTo, 1);
 
-    m_dateResetButton = card->makeToolButton(QStringLiteral("⟳"),
+    m_dateResetButton = card->makeToolButton(QString(),
         tr("Reset the range to the full span of the scanned files"));
+    m_dateResetButton->setObjectName(QStringLiteral("scannerDateResetButton"));
+    m_dateResetButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/reset.svg")));
+    m_dateResetButton->setIconSize(QSize(16, 16));
     dateRow->addWidget(m_dateResetButton);
     filterLayout->addLayout(dateRow);
 

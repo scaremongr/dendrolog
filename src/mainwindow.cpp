@@ -1,4 +1,4 @@
-﻿#include "mainwindow.h"
+#include "mainwindow.h"
 #include "debughooks.h"
 #include "filememorystore.h"
 #include "scrollbarmarks.h"
@@ -1751,7 +1751,8 @@ void MainWindow::setupFieldVisibilityDock()
     connect(manageAction, &QAction::triggered, this, &MainWindow::onManagePatterns);
     auto* moreBtn = new QToolButton(m_schemaRow);
     moreBtn->setObjectName(QStringLiteral("schemaMoreButton"));
-    moreBtn->setText(QStringLiteral("⋯"));
+    moreBtn->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/more.svg")));
+    moreBtn->setIconSize(QSize(16, 16));
     moreBtn->setToolTip(tr("More: detect the schema, apply it to all tabs, find or manage schemas"));
     moreBtn->setPopupMode(QToolButton::InstantPopup);
     auto* moreMenu = new QMenu(moreBtn);

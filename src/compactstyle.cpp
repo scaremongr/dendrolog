@@ -1,5 +1,7 @@
 #include "compactstyle.h"
 
+#include "cardframe.h"
+
 #include <QStyleOptionButton>
 #include <QWidget>
 
@@ -14,6 +16,7 @@ constexpr int kMinTextButtonWidth = 60; // Fusion: 80
 CompactStyle::CompactStyle(QStyle* base)
     : QProxyStyle(base)
 {
+    CardFrame::ensureIconResources();
 }
 
 int CompactStyle::pixelMetric(PixelMetric metric, const QStyleOption* option,

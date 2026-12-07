@@ -94,8 +94,9 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
     m_fieldCombo->setFocusPolicy(Qt::StrongFocus);
     headerRow->addWidget(m_fieldCombo, /*stretch=*/1);
 
-    m_gearButton = makeToolButton(QStringLiteral("⚙"),
+    m_gearButton = makeToolButton(QString(),
         tr("Advanced: case sensitivity, regular-expression mode and whole entry."));
+    m_gearButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/settings.svg")));
     m_gearButton->setCheckable(true);
     headerRow->addWidget(m_gearButton);
 
@@ -108,7 +109,8 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
     m_colorButton->setContextMenuPolicy(Qt::CustomContextMenu);
     headerRow->addWidget(m_colorButton);
 
-    m_removeButton = makeToolButton(QStringLiteral("✕"), tr("Remove this rule"));
+    m_removeButton = makeToolButton(QString(), tr("Remove this rule"));
+    m_removeButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/close.svg")));
     headerRow->addWidget(m_removeButton);
 
     // ---- Строка 2: текст правила на всю ширину ------------------------ //
@@ -487,8 +489,9 @@ FilterPanelWidget::FilterPanelWidget(Mode mode, QWidget* parent)
     connect(m_profileCombo, QOverload<int>::of(&QComboBox::activated),
             this, &FilterPanelWidget::onProfileSelected);
     profileRow->addWidget(m_profileCombo, /*stretch=*/1);
-    m_profileMenuButton = m_settingsCard->makeToolButton(QStringLiteral("⋯"),
+    m_profileMenuButton = m_settingsCard->makeToolButton(QString(),
         tr("Profile actions: save, save as new, rename, delete"));
+    m_profileMenuButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/more.svg")));
     m_profileMenuButton->setPopupMode(QToolButton::InstantPopup);
     buildProfileMenu();
     profileRow->addWidget(m_profileMenuButton);
@@ -496,8 +499,10 @@ FilterPanelWidget::FilterPanelWidget(Mode mode, QWidget* parent)
 
     // ---- Ряд 3: добавить правило | подсветка, сброс, запуск ------------ //
     auto* actionRow = new QHBoxLayout();
-    m_addButton = m_settingsCard->makeToolButton(QStringLiteral("＋ ") + tr("Add rule"),
+    m_addButton = m_settingsCard->makeToolButton(tr("Add rule"),
         search ? tr("Add a search rule") : tr("Add a filter rule"));
+    m_addButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/plus.svg")));
+    m_addButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_addButton, &QToolButton::clicked, this, &FilterPanelWidget::onAddRuleClicked);
     actionRow->addWidget(m_addButton);
     actionRow->addStretch(1);
@@ -513,17 +518,22 @@ FilterPanelWidget::FilterPanelWidget(Mode mode, QWidget* parent)
     actionRow->addWidget(m_highlightMainCheckBox);
 
     m_resetButton = m_settingsCard->makeToolButton(
-        search ? QStringLiteral("✕ ") + tr("Clear") : QStringLiteral("⟲ ") + tr("Reset"),
+        search ? tr("Clear") : tr("Reset"),
         search ? tr("Clear the results. The rules stay here for the next search.")
                : tr("Remove the filter from the CURRENT tab.\n"
                     "The rules stay here for re-applying."));
+    m_resetButton->setIcon(CardFrame::themedIcon(search ? QStringLiteral(":/icons/close.svg")
+                                                        : QStringLiteral(":/icons/reset.svg")));
+    m_resetButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_resetButton, &QToolButton::clicked, this, &FilterPanelWidget::resetRequested);
     actionRow->addWidget(m_resetButton);
 
     m_applyButton = m_settingsCard->makeToolButton(
-        QStringLiteral("▶ ") + (search ? tr("Search") : tr("Apply")),
+        search ? tr("Search") : tr("Apply"),
         search ? tr("Find the matching lines of the CURRENT tab (Enter in a rule does the same)")
                : tr("Filter the CURRENT tab by the rules (Enter in a rule does the same)"));
+    m_applyButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/play.svg")));
+    m_applyButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_applyButton, &QToolButton::clicked, this, &FilterPanelWidget::applyRequested);
     actionRow->addWidget(m_applyButton);
     cardRows->addLayout(actionRow);

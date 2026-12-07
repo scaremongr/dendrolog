@@ -56,9 +56,16 @@ public:
     // весь неяркий «хром» (рамки, глифы-связки, подписи) смешивается из
     // WindowText и Window в коде. t = доля второго цвета (0 → a, 1 → b).
 
+    /// Инициализирует ресурс иконок `icons.qrc` из статической библиотеки.
+    static void ensureIconResources();
+
     /// Монохромная SVG-иконка из ресурсов, перекрашенная в заданный цвет:
-    /// один и тот же глиф остаётся видимым и на светлой, и на тёмной палитре.
+    /// рендерится напрямую в size * devicePixelRatio через QIconEngine.
     static QIcon tintedIcon(const QString& resourcePath, const QColor& color);
+
+    /// Монохромная SVG-иконка, автоматически берущая цвет текста кнопки
+    /// (`QPalette::ButtonText`) текущей палитры приложения при каждой отрисовке.
+    static QIcon themedIcon(const QString& resourcePath);
 
     static QColor mixedColor(const QColor& a, const QColor& b, qreal t);
     /// Рамки и разделители: 35% текста / 65% фона.

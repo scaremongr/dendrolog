@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "appsettings.h"
+#include "cardframe.h"
 #include "colorschemecontroller.h"
 #include "compactstyle.h"
 #include "singleinstance.h"
@@ -56,6 +57,7 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("DendroLog"));
     QApplication::setApplicationName(QStringLiteral("DendroLog"));
     QApplication::setApplicationVersion(QStringLiteral(DENDROLOG_VERSION));
+    CardFrame::ensureIconResources();
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/dendrolog.svg")));
 
     // Разбираем аргументы (OpenRouting::parseCommandLine): файлы логов,

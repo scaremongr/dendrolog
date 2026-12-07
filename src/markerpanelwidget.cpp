@@ -39,8 +39,9 @@ MarkerCard::MarkerCard(const HighlightPattern& pattern, QWidget* parent)
     m_textEdit->setClearButtonEnabled(true);
     headerRow->addWidget(m_textEdit, /*stretch=*/1);
 
-    m_gearButton = makeToolButton(QStringLiteral("⚙"),
+    m_gearButton = makeToolButton(QString(),
         tr("Advanced: case sensitivity and regular-expression mode."));
+    m_gearButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/settings.svg")));
     m_gearButton->setCheckable(true);
     headerRow->addWidget(m_gearButton);
 
@@ -49,7 +50,8 @@ MarkerCard::MarkerCard(const HighlightPattern& pattern, QWidget* parent)
     m_colorButton->setAutoRaise(false);
     headerRow->addWidget(m_colorButton);
 
-    m_removeButton = makeToolButton(QStringLiteral("✕"), tr("Remove this marker"));
+    m_removeButton = makeToolButton(QString(), tr("Remove this marker"));
+    m_removeButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/close.svg")));
     headerRow->addWidget(m_removeButton);
 
     // ---- Строка 2 (⚙): опции поиска ------------------------------------ //
@@ -148,21 +150,27 @@ MarkerPanelWidget::MarkerPanelWidget(QWidget* parent)
     auto* headerCard = new CardFrame(this);
     headerCard->setAccentColor(palette().color(QPalette::Mid)); // нейтральный акцент
     auto* controlsLayout = new QHBoxLayout();
-    m_addButton = headerCard->makeToolButton(tr("＋ Add marker"),
+    m_addButton = headerCard->makeToolButton(tr("Add marker"),
         tr("Mark rows containing a keyword with a colour.\n"
            "Rows are NOT filtered out — the rest of the log stays visible."));
+    m_addButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/plus.svg")));
+    m_addButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_addButton, &QToolButton::clicked, this, &MarkerPanelWidget::onAddMarkerClicked);
     controlsLayout->addWidget(m_addButton);
     controlsLayout->addStretch(1);
 
-    m_resetButton = headerCard->makeToolButton(tr("⟲ Reset"),
+    m_resetButton = headerCard->makeToolButton(tr("Reset"),
         tr("Remove all row markers from the CURRENT document.\n"
            "The markers stay in the panel for re-applying."));
+    m_resetButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/reset.svg")));
+    m_resetButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_resetButton, &QToolButton::clicked, this, &MarkerPanelWidget::resetRequested);
     controlsLayout->addWidget(m_resetButton);
 
-    m_applyButton = headerCard->makeToolButton(tr("▶ Apply"),
+    m_applyButton = headerCard->makeToolButton(tr("Apply"),
         tr("Apply the markers to the CURRENT document"));
+    m_applyButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/play.svg")));
+    m_applyButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(m_applyButton, &QToolButton::clicked, this, &MarkerPanelWidget::applyRequested);
     controlsLayout->addWidget(m_applyButton);
     headerCard->rowsLayout()->addLayout(controlsLayout);

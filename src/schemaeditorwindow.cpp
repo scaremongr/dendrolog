@@ -365,7 +365,8 @@ SchemaEditorWindow::SchemaEditorWindow(FieldSchemaController* schemas, QWidget* 
     m_newButton->setMenu(newMenu);
     m_moreButton = new QToolButton(left);
     m_moreButton->setObjectName(QStringLiteral("schemaMenuBtn"));
-    m_moreButton->setText(QStringLiteral("⋯"));
+    m_moreButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/more.svg")));
+    m_moreButton->setIconSize(QSize(16, 16));
     m_moreButton->setPopupMode(QToolButton::InstantPopup);
     auto* moreMenu = new QMenu(m_moreButton);
     QAction* deleteAction = moreMenu->addAction(tr("Delete Schema…"));

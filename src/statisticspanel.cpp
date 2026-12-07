@@ -3,6 +3,7 @@
 #include "messagetemplates.h"
 #include "appsettings.h"
 #include "apptheme.h"
+#include "cardframe.h"
 #include "logmodel.h"
 #include "timegaps.h"
 #include "toggleswitch.h"
@@ -558,7 +559,9 @@ StatisticsPanel::StatisticsPanel(QWidget* parent)
     topLayout->setContentsMargins(4, 2, 4, 2);
 
     m_refreshButton = new QToolButton(topBar);
-    m_refreshButton->setText(QStringLiteral("⟳"));
+    m_refreshButton->setObjectName(QStringLiteral("statisticsRefreshButton"));
+    m_refreshButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/reload.svg")));
+    m_refreshButton->setIconSize(QSize(16, 16));
     m_refreshButton->setAutoRaise(true);
     m_refreshButton->setToolTip(tr("Recalculate statistics"));
     connect(m_refreshButton, &QToolButton::clicked,

@@ -262,6 +262,7 @@ set(DENDROLOG_WIDGETS_SOURCES
     src/toggleswitch.h
     src/toggleswitch.cpp
     src/highlightpalette.h
+    resources/icons.qrc
 
     # Панели и стартовый экран: в библиотеке ради tests/theme_mode
     # (перекраска при смене темы).

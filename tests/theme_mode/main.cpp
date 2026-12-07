@@ -33,6 +33,7 @@
 #include "apptheme.h"
 #include "cardframe.h"
 #include "colorschemecontroller.h"
+#include "compactstyle.h"
 #include "newlinesindicator.h"
 #include "directoryscannerpanel.h"
 #include "entrydetailspanel.h"
@@ -2261,6 +2262,102 @@ static void checkTimelineBookmarks(const QDir& dir)
     s.setThemeMode(ThemeMode::System);
 }
 
+static void checkHiDpiAndUnifiedIcons()
+{
+    CHECK(CompactStyle::kToolIconSize == 18,
+          QStringLiteral("U-11: main toolbar logical icon size is 18 DIP (got %1)")
+              .arg(CompactStyle::kToolIconSize));
+
+    // HiDPI rasterization: SVG renders directly into size * devicePixelRatio.
+    const QIcon open2x = CardFrame::tintedIcon(QStringLiteral(":/icons/open.svg"), Qt::white);
+    const QPixmap pm2x = open2x.pixmap(QSize(18, 18), 2.0);
+    CHECK(!pm2x.isNull() && pm2x.size() == QSize(36, 36) && qFuzzyCompare(pm2x.devicePixelRatio(), 2.0),
+          QStringLiteral("U-11: open.svg @2x expected 36x36 dpr 2.0, got %1x%2 dpr %3")
+              .arg(pm2x.width()).arg(pm2x.height()).arg(pm2x.devicePixelRatio()));
+
+    const QIcon gear15x = CardFrame::tintedIcon(QStringLiteral(":/icons/settings.svg"), Qt::black);
+    const QPixmap pm15x = gear15x.pixmap(QSize(16, 16), 1.5);
+    CHECK(!pm15x.isNull() && pm15x.size() == QSize(24, 24) && qFuzzyCompare(pm15x.devicePixelRatio(), 1.5),
+          QStringLiteral("U-11: settings.svg @1.5x expected 24x24 dpr 1.5, got %1x%2 dpr %3")
+              .arg(pm15x.width()).arg(pm15x.height()).arg(pm15x.devicePixelRatio()));
+
+    const QIcon dot = LevelButtons::dotIcon(QColor(220, 60, 60), false);
+    const QPixmap dot2x = dot.pixmap(QSize(10, 10), 2.0);
+    CHECK(!dot2x.isNull() && dot2x.size() == QSize(20, 20) && qFuzzyCompare(dot2x.devicePixelRatio(), 2.0),
+          QStringLiteral("U-11: level dot @2x expected 20x20 dpr 2.0, got %1x%2 dpr %3")
+              .arg(dot2x.width()).arg(dot2x.height()).arg(dot2x.devicePixelRatio()));
+
+    // Palette-reactive themedIcon switches glyph color automatically on Light <-> Dark.
+    AppSettings& s = AppSettings::instance();
+    ColorSchemeController controller;
+    controller.setSystemSchemeSource([]() { return Qt::ColorScheme::Light; });
+    const QIcon themedGear = CardFrame::themedIcon(QStringLiteral(":/icons/settings.svg"));
+
+    auto opaqueSampleColor = [](const QPixmap& pm) -> QColor {
+        const QImage img = pm.toImage().convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor c = img.pixelColor(x, y);
+                if (c.alpha() == 255)
+                    return c;
+            }
+        }
+        return QColor();
+    };
+
+    s.setThemeMode(ThemeMode::Light);
+    const QColor expectedLight = QApplication::palette().color(QPalette::Active, QPalette::ButtonText);
+    const QColor actualLight = opaqueSampleColor(themedGear.pixmap(QSize(24, 24), 2.0));
+    CHECK(actualLight.isValid() && actualLight.rgb() == expectedLight.rgb(),
+          QStringLiteral("U-11: themedIcon Light tint mismatch"));
+
+    s.setThemeMode(ThemeMode::Dark);
+    const QColor expectedDark = QApplication::palette().color(QPalette::Active, QPalette::ButtonText);
+    const QColor actualDark = opaqueSampleColor(themedGear.pixmap(QSize(24, 24), 2.0));
+    CHECK(actualDark.isValid() && actualDark.rgb() == expectedDark.rgb() && expectedDark != expectedLight,
+          QStringLiteral("U-11: themedIcon Dark tint mismatch"));
+
+    s.setThemeMode(ThemeMode::System);
+
+    // No legacy Unicode glyph buttons left in panels; SVG icons present instead.
+    const QString legacyGlyphs = QStringLiteral("⚙✕⟲▶＋⋯⟳↺");
+    auto checkPanelButtons = [&](QWidget& w, const char* name) {
+        const auto buttons = w.findChildren<QToolButton*>();
+        CHECK(!buttons.isEmpty(), QStringLiteral("U-11: %1 has tool buttons").arg(QLatin1String(name)));
+        for (const QToolButton* btn : buttons) {
+            for (const QChar ch : btn->text()) {
+                CHECK(!legacyGlyphs.contains(ch),
+                      QStringLiteral("U-11: %1 button '%2' still uses Unicode glyph '%3'")
+                          .arg(QLatin1String(name), btn->objectName(), ch));
+            }
+        }
+    };
+
+    DirectoryScannerPanel scanner;
+    FilterPanelWidget filterPanel(FilterPanelWidget::Mode::Filter);
+    MarkerPanelWidget markerPanel;
+    BookmarkPanelWidget bookmarkPanel;
+    PatternsPanel patternsPanel;
+    StatisticsPanel statsPanel;
+
+    checkPanelButtons(scanner, "DirectoryScannerPanel");
+    checkPanelButtons(filterPanel, "FilterPanelWidget");
+    checkPanelButtons(markerPanel, "MarkerPanelWidget");
+    checkPanelButtons(bookmarkPanel, "BookmarkPanelWidget");
+    checkPanelButtons(patternsPanel, "PatternsPanel");
+    checkPanelButtons(statsPanel, "StatisticsPanel");
+
+    for (const char* obj : { "scannerScanButton", "scannerBackButton", "scannerFiltersToggle",
+                             "scannerExtensionsButton", "scannerDateResetButton" }) {
+        auto* btn = scanner.findChild<QToolButton*>(QLatin1String(obj));
+        CHECK(btn && !btn->icon().isNull(), QStringLiteral("U-11: scanner %1 has vector icon").arg(QLatin1String(obj)));
+    }
+    auto* patternsRefresh = patternsPanel.findChild<QToolButton*>(QStringLiteral("patternsRefresh"));
+    CHECK(patternsRefresh && !patternsRefresh->icon().isNull(), QStringLiteral("U-11: patternsRefresh has icon"));
+    auto* statsRefresh = statsPanel.findChild<QToolButton*>(QStringLiteral("statisticsRefreshButton"));
+    CHECK(statsRefresh && !statsRefresh->icon().isNull(), QStringLiteral("U-11: statisticsRefresh has icon"));
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -2289,6 +2386,7 @@ int main(int argc, char** argv)
     checkTimelineBookmarks(QDir(temporary.path()));
     checkMutedLabelInSplitter();
     checkTabActivityMarks();
+    checkHiDpiAndUnifiedIcons();
 
     QFile::remove(AppSettings::iniFilePath());
     if (failures) {

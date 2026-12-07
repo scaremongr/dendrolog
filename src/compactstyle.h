@@ -35,7 +35,7 @@ public:
     static constexpr int kChildMargin    = 4;  // поля раскладки виджета/панели
     static constexpr int kWindowMargin   = 8;  // поля раскладки окна/диалога
     static constexpr int kSpacing        = 4;  // промежуток между элементами
-    static constexpr int kToolIconSize   = 16; // иконки тулбаров и кнопок-инструментов
+    static constexpr int kToolIconSize   = 18; // иконки тулбаров (DIP) и кнопок-инструментов
 
     int pixelMetric(PixelMetric metric, const QStyleOption* option = nullptr,
                     const QWidget* widget = nullptr) const override;

@@ -53,7 +53,8 @@ WelcomeWidget::WelcomeWidget(QWidget* parent)
     col->setSpacing(4);
 
     auto* icon = new QLabel(column);
-    icon->setPixmap(QIcon(QStringLiteral(":/icons/dendrolog.svg")).pixmap(64, 64));
+    CardFrame::ensureIconResources();
+    icon->setPixmap(QIcon(QStringLiteral(":/icons/dendrolog.svg")).pixmap(QSize(64, 64), devicePixelRatioF()));
     col->addWidget(icon, 0, Qt::AlignHCenter);
 
     auto* title = new QLabel(QStringLiteral("DendroLog"), column);

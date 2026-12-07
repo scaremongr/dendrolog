@@ -542,7 +542,8 @@ PatternsPanel::PatternsPanel(QWidget* parent)
     top->addWidget(m_sortCombo);
     m_refreshButton = new QToolButton(this);
     m_refreshButton->setObjectName(QStringLiteral("patternsRefresh"));
-    m_refreshButton->setText(QString(QChar(0x27F3)));   // ⟳
+    m_refreshButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/reload.svg")));
+    m_refreshButton->setIconSize(QSize(16, 16));
     m_refreshButton->setAutoRaise(true);
     m_refreshButton->setToolTip(tr("Collect the patterns again"));
     top->addWidget(m_refreshButton);
