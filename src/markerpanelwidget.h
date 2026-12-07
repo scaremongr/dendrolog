@@ -33,6 +33,7 @@ public:
 signals:
     void removeRequested();
     void applyShortcutPressed(); // Enter в поле ключевого слова
+    void changed();
 
 private:
     void chooseColor();
@@ -71,6 +72,11 @@ public:
     QVector<HighlightPattern> markers() const;
     void setMarkers(const QVector<HighlightPattern>& markers);
 
+    // Снимок маркеров, применённых к активной вкладке (U-74): при расхождении
+    // кнопка Apply подсвечивается акцентным цветом.
+    void setAppliedMarkers(const QVector<HighlightPattern>& applied, bool resetBaseline = true);
+    bool hasUnappliedChanges() const;
+
     // Маркер из контекстного меню лога («подсветить строки с текстом»):
     // включённый, следующего свободного цвета. Применяет его окно.
     // regex — text это регулярное выражение (с учётом регистра).
@@ -81,8 +87,26 @@ signals:
     void applyRequested();
     // Пользователь нажал Reset — снять окраску с активного документа.
     void resetRequested();
+    // Маркеры в панели изменены (добавлены, удалены, отредактированы).
+    void markersEdited();
+
+protected:
+    void changeEvent(QEvent* event) override;
 
 private:
+    struct ActiveMarkerSnapshot {
+        QString             text;
+        QColor              color;
+        Qt::CaseSensitivity caseSensitivity = Qt::CaseInsensitive;
+        bool                isRegex = false;
+
+        bool operator==(const ActiveMarkerSnapshot& other) const;
+    };
+
+    static QVector<ActiveMarkerSnapshot> normalizeActive(const QVector<HighlightPattern>& list);
+    void onCardsEdited();
+    void updateApplyAppearance();
+
     void addMarker(const HighlightPattern& pattern);
     void onAddMarkerClicked();
     void removeCard(MarkerCard* card);
@@ -94,6 +118,10 @@ private:
     QToolButton* m_addButton;
     QToolButton* m_applyButton;
     QToolButton* m_resetButton;
+
+    QVector<ActiveMarkerSnapshot> m_tabAppliedMarkers;
+    QVector<ActiveMarkerSnapshot> m_baselineMarkers;
+    bool m_rebuildingCards = false;
 };
 
 #endif // MARKERPANELWIDGET_H

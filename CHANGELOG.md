@@ -8,6 +8,13 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Unapplied-changes indicator in Text Filters & Row Highlighters** (U-74).
+  Editing, toggling, adding, or removing rules or row markers now
+  highlights the panel's **Apply** button in the accent colour and
+  prepends a hint to its tooltip until you click **Apply**, **Reset**,
+  or switch tabs (`FilterPanelWidget` `Mode::Filter` and
+  `MarkerPanelWidget`; the **Search** panel is unaffected).
+
 - **One-click schema suggestion for unfamiliar logs** (F-28). When
   opening a plain-text log leaves a tab without a matching schema from
   the catalogue, `Log Fields` runs structure inference in the background

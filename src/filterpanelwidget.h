@@ -57,6 +57,7 @@ public:
 signals:
     void removeRequested();
     void applyShortcutPressed(); // Enter в поле текста
+    void changed();
 
 private:
     void chooseColor();
@@ -134,6 +135,11 @@ public:
     // Перестроить UI из набора (загрузка настроек).
     void setRuleSet(const FilterRuleSet& set);
 
+    // Снимок правил, применённых к активной вкладке (U-74): при расхождении
+    // кнопка Apply подсвечивается акцентным цветом. В режиме Search всегда false.
+    void setAppliedRuleSet(const FilterRuleSet& applied, bool resetBaseline = true);
+    bool hasUnappliedChanges() const;
+
     // Обновить список колонок в комбобоксах правил (от показа полей не
     // зависит: правило по полю ищет в поле всегда, F-17, шаг 3).
     void setFieldNames(const QStringList& fieldNames);
@@ -178,12 +184,36 @@ signals:
     void applyRequested();
     // Пользователь нажал Reset (фильтр) / Clear (поиск).
     void resetRequested();
+    // Правила в панели изменены (добавлены, удалены, отредактированы).
+    void rulesEdited();
     // Пользователь переключил галочку подсветки в основном view.
     void highlightInMainViewChanged(bool on);
     // Список/содержимое профилей изменились (save/new/rename/delete/switch).
     void profilesChanged();
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private:
+    struct ActiveRuleSnapshot {
+        FilterRule::Action    action = FilterRule::Action::Include;
+        FilterRule::Connector connector = FilterRule::Connector::And;
+        QString   text;
+        QString   fieldName;
+        bool      caseSensitive = false;
+        bool      isRegex = false;
+        bool      wholeEntry = false;
+        QColor    highlightColor;
+        bool      highlightEnabled = true;
+        QString   label;
+
+        bool operator==(const ActiveRuleSnapshot& other) const;
+    };
+
+    static QVector<ActiveRuleSnapshot> normalizeActive(const FilterRuleSet& set);
+    void onCardsEdited();
+    void updateApplyAppearance();
+
     void addRule(const FilterRule& rule);
     void onAddRuleClicked();
     void removeCard(FilterRuleCard* card);
@@ -221,6 +251,10 @@ private:
 
     QVector<Profile> m_profiles;
     int m_activeProfileIndex = 0;
+
+    QVector<ActiveRuleSnapshot> m_tabAppliedRules;
+    QVector<ActiveRuleSnapshot> m_baselineRules;
+    bool m_rebuildingCards = false;
 
     QStringList m_fieldNames;
 };

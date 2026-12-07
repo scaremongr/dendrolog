@@ -1230,6 +1230,7 @@ void MainWindow::resetAllFiltersOnActiveView()
     if (!model->hiddenFiles().isEmpty())
         model->setHiddenFiles({});   // фильтр по файлу (U-23) — тоже
     updateFilterStatusButtons();
+    syncPanelAppliedState(true);
     m_statusLabel->setText(tr("Level, time, text and file filters of this tab are off."));
 }
 
@@ -1669,6 +1670,7 @@ void MainWindow::loadSettings()
     // К документам ничего не применяется: фильтрация пер-вкладочная,
     // пользователь применяет правила к нужному документу сам.
     updateFilterPanelFieldNames();
+    syncPanelAppliedState(true);
 
     s.beginGroup("RecentFiles");
     m_recentFiles.setPaths(s.value("files").toStringList());
@@ -2396,7 +2398,7 @@ SchemaEditorWindow::FieldUses MainWindow::schemaFieldUses()
             n += FilterRuleSet::countFieldInJson(p->profilesToJson(), field);
         return n;
     };
-    uses.rename = [panels, tabsWith](const QString& field, const QString& to, const QString& schema) {
+    uses.rename = [this, panels, tabsWith](const QString& field, const QString& to, const QString& schema) {
         for (LogViewWidget* view : tabsWith(schema)) {
             view->fullLog().renameSuspendedField(field, to);
             FilterRuleSet rules = view->model()->filterRules();
@@ -2413,6 +2415,7 @@ SchemaEditorWindow::FieldUses MainWindow::schemaFieldUses()
             if (current.renameField(field, to) > 0)
                 p->setRuleSet(current);
         }
+        syncPanelAppliedState(false);
     };
     return uses;
 }
@@ -2474,6 +2477,7 @@ LogViewWidget* MainWindow::createLogViewWidget()
         updateLogLevelFilterButtons();
         updateFilterInputsFromModel();
         updateFilterStatusButtons();
+        syncPanelAppliedState(false);
         refreshMainViewHighlights(view);
         if (shown)
             m_statusLabel->setText(tr("Full log: the filters of this tab are paused"));
@@ -3414,6 +3418,7 @@ void MainWindow::onCurrentTabChanged(int index)
     updateLogLevelFilterButtons();
     updateFilterInputsFromModel();
     updateFilterStatusButtons();
+    syncPanelAppliedState(true);
 }
 
 // =============================================================================
@@ -4300,6 +4305,15 @@ void MainWindow::onTimelineRangeSelected(const QDateTime& from, const QDateTime&
     seedTimeFilterEditors();
 }
 
+void MainWindow::syncPanelAppliedState(bool resetBaseline)
+{
+    LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+    if (m_filterPanel)
+        m_filterPanel->setAppliedRuleSet(model ? model->filterRules() : FilterRuleSet{}, resetBaseline);
+    if (m_markerPanel)
+        m_markerPanel->setAppliedMarkers(model ? model->rowMarkers() : QVector<HighlightPattern>{}, resetBaseline);
+}
+
 void MainWindow::onApplyAllTextFiltersClicked()
 {
     applyTextFiltersToActiveView();
@@ -4316,6 +4330,7 @@ void MainWindow::onResetTextFiltersClicked()
     if (m_activeLogView->model())
         m_activeLogView->model()->setFilterRules(FilterRuleSet{});
     refreshMainViewHighlights(m_activeLogView);
+    syncPanelAppliedState(true);
 }
 
 void MainWindow::onApplyRowMarkersClicked()
@@ -4324,6 +4339,7 @@ void MainWindow::onApplyRowMarkersClicked()
     // Маркеры не перефильтровывают модель (modelFiltered не придёт) —
     // кнопку-индикатор обновляем явно.
     updateFilterStatusButtons();
+    syncPanelAppliedState(true);
 }
 
 void MainWindow::onResetRowMarkersClicked()
@@ -4333,6 +4349,7 @@ void MainWindow::onResetRowMarkersClicked()
     if (m_activeLogView && m_activeLogView->model())
         m_activeLogView->model()->setRowMarkers({});
     updateFilterStatusButtons();
+    syncPanelAppliedState(true);
 }
 
 void MainWindow::applyTextFiltersToActiveView()
@@ -4349,6 +4366,7 @@ void MainWindow::applyTextFiltersToActiveView()
         m_activeLogView->model()->setFilterRules(rules);
     // Подсветка совпадений в основном view — по галочке Highlight.
     refreshMainViewHighlights(m_activeLogView);
+    syncPanelAppliedState(true);
 }
 
 void MainWindow::onSearchRequested()
@@ -5193,6 +5211,7 @@ void MainWindow::onViewTextAction(LogListView::TextAction action, const QString&
         markers.append(m_markerPanel->markers().constLast());
         model->setRowMarkers(markers);
         updateFilterStatusButtons();
+        syncPanelAppliedState(true);
         m_markerDockWidget->show();
         m_markerDockWidget->raise();
         break;
@@ -5244,6 +5263,7 @@ void MainWindow::addQuickFilter(const QString& text, bool exclude, const QString
         FieldSchemaController::bindRules(m_activeLogView, rules);
         model->setFilterRules(rules);
         refreshMainViewHighlights(m_activeLogView);
+        syncPanelAppliedState(false);
         m_statusLabel->setText(tr("Filter added to this tab. The Text Filters panel "
                                   "holds other rules and was left as is; "
                                   "Reset there turns this filter off."));

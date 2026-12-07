@@ -486,6 +486,7 @@ private:
     // либо весь диапазон её лога (а не «вчера–сегодня»).
     void seedTimeFilterEditors();
     void updateTimeFilterInfo();
+    void syncPanelAppliedState(bool resetBaseline = true);
     // Подпись списка результатов панели Search: статус контроллера + как
     // начать поиск.
     void updateSearchResultsStatus();

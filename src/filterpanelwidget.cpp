@@ -7,6 +7,7 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -190,6 +191,9 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
     rows->addWidget(m_regexErrorLabel);
 
     // ---- Сигналы ------------------------------------------------------ //
+    connect(m_enabledCheckBox, &QCheckBox::toggled, this, &FilterRuleCard::changed);
+    connect(m_actionCombo, &QComboBox::currentIndexChanged, this, &FilterRuleCard::changed);
+    connect(m_connectorCombo, &QComboBox::currentIndexChanged, this, &FilterRuleCard::changed);
     connect(m_textEdit, &QLineEdit::returnPressed, this, &FilterRuleCard::applyShortcutPressed);
     connect(m_textEdit, &QLineEdit::textChanged, this, [this]() {
         // Подпись — того текста, к которому её поставили (FilterRule::label):
@@ -199,16 +203,20 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
             updateLabelRow();
         }
         updateRegexValidity();
+        emit changed();
     });
     connect(m_editAsRegexButton, &QToolButton::clicked, this, &FilterRuleCard::editAsRegex);
     connect(m_fieldCombo, &QComboBox::currentIndexChanged, this, [this]() {
         updateWholeEntry();
         updateRegexValidity();
+        emit changed();
     });
     connect(m_wholeEntryCheckBox, &QCheckBox::toggled, this, [this](bool on) {
         if (m_wholeEntryCheckBox->isEnabled())
             m_wholeEntryChoice = on;
         updateGearHighlight();
+        if (m_wholeEntryCheckBox->isEnabled())
+            emit changed();
     });
     connect(m_gearButton, &QToolButton::toggled, this, [this](bool on) {
         m_advancedRow->setVisible(on);
@@ -217,7 +225,10 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
     connect(m_colorButton, &QToolButton::customContextMenuRequested,
             this, [this]() { toggleHighlightEnabled(); });
     connect(m_removeButton, &QToolButton::clicked, this, &FilterRuleCard::removeRequested);
-    connect(m_caseSensitiveCheckBox, &QCheckBox::toggled, this, [this]() { updateGearHighlight(); });
+    connect(m_caseSensitiveCheckBox, &QCheckBox::toggled, this, [this]() {
+        updateGearHighlight();
+        emit changed();
+    });
     connect(m_regexCheckBox, &QCheckBox::toggled, this, [this](bool on) {
         // Регекс выключен — правило ищет текст выражения буквально: подпись
         // больше не про него (FilterRule::label).
@@ -227,6 +238,7 @@ FilterRuleCard::FilterRuleCard(const FilterRule& rule, QWidget* parent)
         }
         updateGearHighlight();
         updateRegexValidity();
+        emit changed();
     });
 
     // Восстанавливаем привязку к колонке: пока схема не передана через
@@ -257,6 +269,7 @@ void FilterRuleCard::editAsRegex()
     m_label.clear();
     updateLabelRow();
     m_textEdit->setFocus(Qt::OtherFocusReason);
+    emit changed();
 }
 
 void FilterRuleCard::updateLabelRow()
@@ -401,6 +414,7 @@ void FilterRuleCard::chooseColor()
         setAccentColor(m_color);
         updateColorButton();
         updateGearHighlight();
+        emit changed();
     }
 }
 
@@ -408,6 +422,7 @@ void FilterRuleCard::toggleHighlightEnabled()
 {
     m_highlightEnabled = !m_highlightEnabled;
     updateColorButton();
+    emit changed();
 }
 
 void FilterRuleCard::updateColorButton()
@@ -551,6 +566,100 @@ FilterPanelWidget::FilterPanelWidget(Mode mode, QWidget* parent)
     ensureAtLeastOneProfile();
     refreshProfileCombo();
     addRule(FilterRule{});
+    updateApplyAppearance();
+}
+
+bool FilterPanelWidget::ActiveRuleSnapshot::operator==(const ActiveRuleSnapshot& other) const
+{
+    return action == other.action
+        && connector == other.connector
+        && text == other.text
+        && fieldName == other.fieldName
+        && caseSensitive == other.caseSensitive
+        && isRegex == other.isRegex
+        && wholeEntry == other.wholeEntry
+        && highlightColor == other.highlightColor
+        && highlightEnabled == other.highlightEnabled
+        && label == other.label;
+}
+
+QVector<FilterPanelWidget::ActiveRuleSnapshot>
+FilterPanelWidget::normalizeActive(const FilterRuleSet& set)
+{
+    QVector<ActiveRuleSnapshot> out;
+    out.reserve(set.rules.size());
+    for (const FilterRule& rule : set.rules) {
+        if (!rule.isActive())
+            continue;
+        ActiveRuleSnapshot snap;
+        snap.action           = rule.action;
+        snap.connector        = out.isEmpty() ? FilterRule::Connector::And : rule.connector;
+        snap.text             = rule.text;
+        snap.fieldName        = rule.fieldName;
+        snap.caseSensitive    = rule.caseSensitive;
+        snap.isRegex          = rule.isRegex;
+        snap.wholeEntry       = rule.fieldName.isEmpty() ? rule.wholeEntry : false;
+        snap.highlightColor   = rule.highlightColor;
+        snap.highlightEnabled = rule.highlightEnabled;
+        snap.label            = rule.label();
+        out.append(snap);
+    }
+    return out;
+}
+
+void FilterPanelWidget::setAppliedRuleSet(const FilterRuleSet& applied, bool resetBaseline)
+{
+    m_tabAppliedRules = normalizeActive(applied);
+    if (resetBaseline)
+        m_baselineRules = normalizeActive(ruleSet());
+    updateApplyAppearance();
+}
+
+bool FilterPanelWidget::hasUnappliedChanges() const
+{
+    if (m_mode == Mode::Search)
+        return false;
+    const QVector<ActiveRuleSnapshot> current = normalizeActive(ruleSet());
+    return current != m_baselineRules && current != m_tabAppliedRules;
+}
+
+void FilterPanelWidget::onCardsEdited()
+{
+    if (m_mode == Mode::Filter) {
+        const QVector<ActiveRuleSnapshot> current = normalizeActive(ruleSet());
+        if (current == m_tabAppliedRules)
+            m_baselineRules = m_tabAppliedRules;
+    }
+    updateApplyAppearance();
+    emit rulesEdited();
+}
+
+void FilterPanelWidget::updateApplyAppearance()
+{
+    if (!m_applyButton || m_mode != Mode::Filter)
+        return;
+    const QString baseTip = tr("Filter the CURRENT tab by the rules (Enter in a rule does the same)");
+    if (hasUnappliedChanges()) {
+        const QColor accent = AppTheme::instance().logInfo;
+        m_applyButton->setIcon(CardFrame::tintedIcon(QStringLiteral(":/icons/play.svg"), accent));
+        m_applyButton->setStyleSheet(QStringLiteral(
+            "QToolButton { background-color: rgba(%1,%2,%3,70); border-radius: 3px; }")
+                .arg(accent.red()).arg(accent.green()).arg(accent.blue()));
+        m_applyButton->setToolTip(
+            tr("Unapplied changes — click Apply to update the current tab.\n\n") + baseTip);
+    } else {
+        m_applyButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/play.svg")));
+        m_applyButton->setStyleSheet(
+            QStringLiteral("QToolButton { background-color: transparent; border-radius: 3px; }"));
+        m_applyButton->setToolTip(baseTip);
+    }
+}
+
+void FilterPanelWidget::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && m_applyButton)
+        updateApplyAppearance();
 }
 
 bool FilterPanelWidget::highlightInMainView() const
@@ -575,12 +684,17 @@ void FilterPanelWidget::focusFirstRule()
 
 void FilterPanelWidget::setSingleRule(const TextQuery& query)
 {
+    const bool wasRebuilding = m_rebuildingCards;
+    m_rebuildingCards = true;
     while (!m_cards.isEmpty())
         removeCard(m_cards.last());
     FilterRule rule = quickRule(query.patternText(), /*exclude=*/false);
     rule.caseSensitive = query.caseSensitive;
     rule.isRegex = query.needsRegex();
     addRule(rule);
+    m_rebuildingCards = wasRebuilding;
+    if (!m_rebuildingCards)
+        onCardsEdited();
 }
 
 FilterRuleSet FilterPanelWidget::ruleSet() const
@@ -594,6 +708,8 @@ FilterRuleSet FilterPanelWidget::ruleSet() const
 
 void FilterPanelWidget::setRuleSet(const FilterRuleSet& set)
 {
+    const bool wasRebuilding = m_rebuildingCards;
+    m_rebuildingCards = true;
     while (!m_cards.isEmpty())
         removeCard(m_cards.last());
 
@@ -602,6 +718,9 @@ void FilterPanelWidget::setRuleSet(const FilterRuleSet& set)
 
     if (m_cards.isEmpty())
         addRule(FilterRule{});
+    m_rebuildingCards = wasRebuilding;
+    if (!m_rebuildingCards)
+        onCardsEdited();
 }
 
 void FilterPanelWidget::setFieldNames(const QStringList& fieldNames)
@@ -830,9 +949,14 @@ void FilterPanelWidget::addQuickRule(const QString& text, bool exclude, const QS
 {
     const FilterRule rule = quickRule(text, exclude, fieldName, regex, wholeEntry, label);
     // Одинокая пустая стартовая карточка — заменить, а не копить пустые правила.
+    const bool wasRebuilding = m_rebuildingCards;
+    m_rebuildingCards = true;
     if (m_cards.size() == 1 && m_cards.first()->rule().text.isEmpty())
         removeCard(m_cards.first());
     addRule(rule);
+    m_rebuildingCards = wasRebuilding;
+    if (!m_rebuildingCards)
+        onCardsEdited();
     m_rulesArea->revealLater(m_cards.last());
 }
 
@@ -847,10 +971,19 @@ void FilterPanelWidget::addRule(const FilterRule& rule)
     card->setTextPlaceholder(m_mode == Mode::Search ? tr("Text to find...")
                                                     : tr("Text to filter by..."));
 
+    connect(card, &FilterRuleCard::changed, this, [this]() {
+        if (!m_rebuildingCards)
+            onCardsEdited();
+    });
     connect(card, &FilterRuleCard::removeRequested, this, [this, card]() {
+        const bool wasRebuilding = m_rebuildingCards;
+        m_rebuildingCards = true;
         removeCard(card);
         if (m_cards.isEmpty())
             addRule(FilterRule{});
+        m_rebuildingCards = wasRebuilding;
+        if (!m_rebuildingCards)
+            onCardsEdited();
     });
     connect(card, &FilterRuleCard::applyShortcutPressed,
             this, &FilterPanelWidget::applyRequested);
@@ -859,6 +992,8 @@ void FilterPanelWidget::addRule(const FilterRule& rule)
     m_cards.append(card);
     renumberRows();
     m_rulesArea->cardsChanged();
+    if (!m_rebuildingCards)
+        onCardsEdited();
 }
 
 void FilterPanelWidget::removeCard(FilterRuleCard* card)
@@ -870,6 +1005,8 @@ void FilterPanelWidget::removeCard(FilterRuleCard* card)
     card->deleteLater();
     renumberRows();
     m_rulesArea->cardsChanged();
+    if (!m_rebuildingCards)
+        onCardsEdited();
 }
 
 void FilterPanelWidget::renumberRows()

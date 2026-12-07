@@ -672,8 +672,8 @@ static void checkOpenPanels(const QDir& dir)
 
     // Цвета правил и маркеров — данные пользователя, от темы не зависят;
     // задаём их явно, чтобы сравнивать только «хром» панели.
-    const auto filterPanel = [](FilterPanelWidget::Mode mode) {
-        return [mode]() -> std::unique_ptr<QWidget> {
+    const auto filterPanel = [](FilterPanelWidget::Mode mode, bool applied) {
+        return [mode, applied]() -> std::unique_ptr<QWidget> {
             auto panel = std::make_unique<FilterPanelWidget>(mode);
             FilterRuleSet set;
             FilterRule shown;
@@ -695,11 +695,14 @@ static void checkOpenPanels(const QDir& dir)
             pattern.setLabel(QStringLiteral("[main] ERROR Failed to reserve stock #"));
             set.rules = {shown, hollow, broken, pattern};
             panel->setRuleSet(set);
+            if (applied)
+                panel->setAppliedRuleSet(set);
             return panel;
         };
     };
-    checkRepaintsOnThemeChange("Text Filters", filterPanel(FilterPanelWidget::Mode::Filter));
-    checkRepaintsOnThemeChange("Search query", filterPanel(FilterPanelWidget::Mode::Search));
+    checkRepaintsOnThemeChange("Text Filters", filterPanel(FilterPanelWidget::Mode::Filter, false));
+    checkRepaintsOnThemeChange("Text Filters, applied", filterPanel(FilterPanelWidget::Mode::Filter, true));
+    checkRepaintsOnThemeChange("Search query", filterPanel(FilterPanelWidget::Mode::Search, false));
     // Пустая панель Text Filters не сравнивается: в ней заготовка правила, а
     // её цвет подсветки — данные правила, выбранные по теме в момент создания.
 
@@ -709,6 +712,15 @@ static void checkOpenPanels(const QDir& dir)
         marker.text = QStringLiteral("ERROR");
         marker.color = QColor(0x99, 0x33, 0x66);
         panel->setMarkers({marker});
+        return panel;
+    });
+    checkRepaintsOnThemeChange("Row Highlighters, applied", []() -> std::unique_ptr<QWidget> {
+        auto panel = std::make_unique<MarkerPanelWidget>();
+        HighlightPattern marker;
+        marker.text = QStringLiteral("ERROR");
+        marker.color = QColor(0x99, 0x33, 0x66);
+        panel->setMarkers({marker});
+        panel->setAppliedMarkers({marker});
         return panel;
     });
     checkRepaintsOnThemeChange("Row Highlighters, empty", []() -> std::unique_ptr<QWidget> {
@@ -2358,6 +2370,98 @@ static void checkHiDpiAndUnifiedIcons()
     CHECK(statsRefresh && !statsRefresh->icon().isNull(), QStringLiteral("U-11: statisticsRefresh has icon"));
 }
 
+static void checkUnappliedIndicator()
+{
+    const auto findApply = [](QWidget& panel, const char* label) -> QToolButton* {
+        for (QToolButton* btn : panel.findChildren<QToolButton*>())
+            if (btn->text() == QLatin1String(label))
+                return btn;
+        return nullptr;
+    };
+
+    {
+        FilterPanelWidget panel(FilterPanelWidget::Mode::Filter);
+        panel.resize(360, 420);
+        panel.show();
+        QApplication::processEvents();
+        QToolButton* applyBtn = findApply(panel, "Apply");
+        CHECK(applyBtn != nullptr, QStringLiteral("U-74: FilterPanelWidget has Apply button"));
+        CHECK(!panel.hasUnappliedChanges(), QStringLiteral("U-74: empty FilterPanelWidget starts clean"));
+        if (applyBtn) {
+            const QSize cleanHint = applyBtn->sizeHint();
+            const QSize cleanSize = applyBtn->size();
+            const QString cleanTip = applyBtn->toolTip();
+            CHECK(!cleanTip.startsWith(QLatin1String("Unapplied changes")),
+                  QStringLiteral("U-74: clean Filter Apply tooltip has no dirty prefix"));
+
+            FilterRule r;
+            r.text = QStringLiteral("ERROR");
+            FilterRuleSet set;
+            set.rules.append(r);
+            panel.setRuleSet(set);
+            QApplication::processEvents();
+            CHECK(panel.hasUnappliedChanges(), QStringLiteral("U-74: editing rule marks FilterPanelWidget dirty"));
+            CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
+                  QStringLiteral("U-74: Filter Apply geometry invariant on dirty"));
+            CHECK(applyBtn->toolTip().startsWith(QLatin1String("Unapplied changes")),
+                  QStringLiteral("U-74: dirty Filter Apply tooltip notes unapplied changes"));
+
+            panel.setAppliedRuleSet(set);
+            QApplication::processEvents();
+            CHECK(!panel.hasUnappliedChanges(), QStringLiteral("U-74: setAppliedRuleSet clears FilterPanelWidget"));
+            CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
+                  QStringLiteral("U-74: Filter Apply geometry invariant on clean"));
+            CHECK(applyBtn->toolTip() == cleanTip,
+                  QStringLiteral("U-74: clean Filter Apply tooltip restored"));
+        }
+    }
+
+    {
+        FilterPanelWidget searchPanel(FilterPanelWidget::Mode::Search);
+        FilterRule r;
+        r.text = QStringLiteral("needle");
+        FilterRuleSet set;
+        set.rules.append(r);
+        searchPanel.setRuleSet(set);
+        CHECK(!searchPanel.hasUnappliedChanges(),
+              QStringLiteral("U-74: Search mode never reports unapplied filter changes"));
+    }
+
+    {
+        MarkerPanelWidget panel;
+        panel.resize(360, 380);
+        panel.show();
+        QApplication::processEvents();
+        QToolButton* applyBtn = findApply(panel, "Apply");
+        CHECK(applyBtn != nullptr, QStringLiteral("U-74: MarkerPanelWidget has Apply button"));
+        CHECK(!panel.hasUnappliedChanges(), QStringLiteral("U-74: empty MarkerPanelWidget starts clean"));
+        if (applyBtn) {
+            const QSize cleanHint = applyBtn->sizeHint();
+            const QSize cleanSize = applyBtn->size();
+            const QString cleanTip = applyBtn->toolTip();
+
+            HighlightPattern p;
+            p.text = QStringLiteral("WARN");
+            p.color = QColor(0x99, 0x33, 0x66);
+            panel.setMarkers({p});
+            QApplication::processEvents();
+            CHECK(panel.hasUnappliedChanges(), QStringLiteral("U-74: adding marker marks MarkerPanelWidget dirty"));
+            CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
+                  QStringLiteral("U-74: Marker Apply geometry invariant on dirty"));
+            CHECK(applyBtn->toolTip().startsWith(QLatin1String("Unapplied changes")),
+                  QStringLiteral("U-74: dirty Marker Apply tooltip notes unapplied changes"));
+
+            panel.setAppliedMarkers({p});
+            QApplication::processEvents();
+            CHECK(!panel.hasUnappliedChanges(), QStringLiteral("U-74: setAppliedMarkers clears MarkerPanelWidget"));
+            CHECK(applyBtn->sizeHint() == cleanHint && applyBtn->size() == cleanSize,
+                  QStringLiteral("U-74: Marker Apply geometry invariant on clean"));
+            CHECK(applyBtn->toolTip() == cleanTip,
+                  QStringLiteral("U-74: clean Marker Apply tooltip restored"));
+        }
+    }
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -2387,6 +2491,7 @@ int main(int argc, char** argv)
     checkMutedLabelInSplitter();
     checkTabActivityMarks();
     checkHiDpiAndUnifiedIcons();
+    checkUnappliedIndicator();
 
     QFile::remove(AppSettings::iniFilePath());
     if (failures) {

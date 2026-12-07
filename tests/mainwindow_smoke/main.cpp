@@ -6660,6 +6660,199 @@ void scenarioStdin(const Fixtures& fx)
     (void)fx;
 }
 
+void scenarioUnappliedIndicator(MainWindow& win, const Fixtures& fx)
+{
+    section(QStringLiteral("unapplied indicator (U-74)"));
+    const int idxA = tabIndexForFile(win, fx.a);
+    const int idxB = tabIndexForFile(win, fx.b);
+    check(idxA >= 0 && idxB >= 0, QStringLiteral("U-74: two tabs are open"));
+    if (idxA < 0 || idxB < 0)
+        return;
+
+    tabs(win)->setCurrentIndex(idxA);
+    QApplication::processEvents();
+    LogViewWidget* tabA = currentTab(win);
+
+    // Search panel never reports unapplied changes.
+    if (auto* searchDock = dock(win, "searchResultsDockWidget")) {
+        if (auto* searchPanel = searchDock->findChild<FilterPanelWidget*>())
+            check(!searchPanel->hasUnappliedChanges(), QStringLiteral("U-74: Search panel starts clean"));
+    }
+
+    const auto liveCard = [](QWidget* parent) -> FilterRuleCard* {
+        FilterRuleCard* last = nullptr;
+        for (FilterRuleCard* c : parent->findChildren<FilterRuleCard*>())
+            if (!c->isHidden())
+                last = c;
+        return last;
+    };
+
+    // Text Filters (Mode::Filter)
+    auto* textDock = dock(win, "textFilterDockWidget");
+    showDock(win, textDock, true);
+    auto* filterPanel = textDock ? textDock->findChild<FilterPanelWidget*>() : nullptr;
+    QAbstractButton* filterApply = textDock ? buttonEndingWith(textDock, QStringLiteral("Apply")) : nullptr;
+    QAbstractButton* filterReset = textDock ? buttonEndingWith(textDock, QStringLiteral("Reset")) : nullptr;
+    check(filterPanel && filterApply && filterReset, QStringLiteral("U-74: Text Filters controls exist"));
+    if (filterPanel && filterApply && filterReset && tabA && tabA->model()) {
+        filterPanel->setRuleSet(FilterRuleSet());
+        if (tabA->model()->filterRules().isActive()) {
+            filterReset->click();
+            check(testdocs::settle(*tabA->model()), QStringLiteral("U-74: initial tab filter cleared"));
+        }
+        QApplication::processEvents();
+        check(!filterPanel->hasUnappliedChanges(), QStringLiteral("U-74: Text Filters starts clean"));
+        check(!filterApply->toolTip().startsWith(QLatin1String("Unapplied changes")),
+              QStringLiteral("U-74: clean Apply tooltip has no prefix"));
+        const QSize applySizeBefore = filterApply->size();
+
+        int editedSignals = 0;
+        QObject spy;
+        QObject::connect(filterPanel, &FilterPanelWidget::rulesEdited, &spy, [&]() { ++editedSignals; });
+
+        auto* card = liveCard(filterPanel);
+        auto* edit = card ? card->findChild<QLineEdit*>(QStringLiteral("filterRuleText")) : nullptr;
+        QCheckBox* enabledCheck = card ? card->findChild<QCheckBox*>() : nullptr;
+        check(edit && card && enabledCheck, QStringLiteral("U-74: first FilterRuleCard controls found"));
+        if (edit && card && enabledCheck) {
+            edit->setText(QStringLiteral("timeout"));
+            QApplication::processEvents();
+            check(editedSignals > 0 && filterPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: typing rule marks Text Filters dirty"));
+            check(filterApply->toolTip().startsWith(QLatin1String("Unapplied changes")),
+                  QStringLiteral("U-74: dirty Apply tooltip explains unapplied state"));
+            check(filterApply->size() == applySizeBefore,
+                  QStringLiteral("U-74: Filter Apply size does not change when dirty"));
+
+            filterApply->click();
+            check(testdocs::settle(*tabA->model()), QStringLiteral("U-74: Filter Apply settles"));
+            check(!filterPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: Filter Apply clears dirty indicator"));
+            check(!filterApply->toolTip().startsWith(QLatin1String("Unapplied changes")),
+                  QStringLiteral("U-74: clean tooltip restored after Filter Apply"));
+
+            enabledCheck->setChecked(false);
+            QApplication::processEvents();
+            check(filterPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: unchecking active rule marks Text Filters dirty"));
+            enabledCheck->setChecked(true);
+            QApplication::processEvents();
+            check(!filterPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: reverting rule toggle clears Text Filters dirty"));
+
+            edit->setText(QStringLiteral("Disk"));
+            QApplication::processEvents();
+            check(filterPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: editing text again marks dirty"));
+            filterReset->click();
+            check(testdocs::settle(*tabA->model()), QStringLiteral("U-74: Filter Reset settles"));
+            check(!filterPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: Filter Reset clears dirty indicator"));
+
+            edit->setText(QStringLiteral("Retry"));
+            QApplication::processEvents();
+            check(filterPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: edit before tab switch is dirty"));
+            tabs(win)->setCurrentIndex(idxB);
+            QApplication::processEvents();
+            check(!filterPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: switching tabs clears Text Filters dirty indicator"));
+        }
+        tabs(win)->setCurrentIndex(idxA);
+        QApplication::processEvents();
+        filterPanel->setRuleSet(FilterRuleSet());
+        filterReset->click();
+        check(testdocs::settle(*tabA->model()), QStringLiteral("U-74: Text Filters cleanup settles"));
+    }
+    showDock(win, textDock, false);
+
+    // Row Highlighters (MarkerPanelWidget)
+    auto* markerDock = dock(win, "rowMarkerDockWidget");
+    showDock(win, markerDock, true);
+    auto* markerPanel = markerDock ? markerDock->findChild<MarkerPanelWidget*>() : nullptr;
+    QAbstractButton* markerAdd = markerDock ? buttonEndingWith(markerDock, QStringLiteral("Add marker")) : nullptr;
+    QAbstractButton* markerApply = markerDock ? buttonEndingWith(markerDock, QStringLiteral("Apply")) : nullptr;
+    QAbstractButton* markerReset = markerDock ? buttonEndingWith(markerDock, QStringLiteral("Reset")) : nullptr;
+    check(markerPanel && markerAdd && markerApply && markerReset, QStringLiteral("U-74: Row Highlighters controls exist"));
+    if (markerPanel && markerAdd && markerApply && markerReset && tabA && tabA->model()) {
+        markerPanel->setMarkers({});
+        if (!tabA->model()->rowMarkers().isEmpty()) {
+            markerReset->click();
+            waitFor([&]() { return tabA->model()->rowMarkers().isEmpty(); }, 5000);
+        }
+        QApplication::processEvents();
+        check(!markerPanel->hasUnappliedChanges(), QStringLiteral("U-74: Row Highlighters starts clean"));
+        const QSize markerApplySizeBefore = markerApply->size();
+
+        int markerEditedSignals = 0;
+        QObject spy;
+        QObject::connect(markerPanel, &MarkerPanelWidget::markersEdited, &spy, [&]() { ++markerEditedSignals; });
+
+        markerAdd->click();
+        QApplication::processEvents();
+        MarkerCard* card = nullptr;
+        for (MarkerCard* c : markerPanel->findChildren<MarkerCard*>())
+            if (!c->isHidden())
+                card = c;
+        auto* edit = card ? card->findChild<QLineEdit*>() : nullptr;
+        auto* enabledCheck = card ? card->findChild<QCheckBox*>() : nullptr;
+        check(card && edit && enabledCheck, QStringLiteral("U-74: MarkerCard controls found"));
+        if (card && edit && enabledCheck) {
+            edit->setText(QStringLiteral("ERROR"));
+            QApplication::processEvents();
+            check(markerEditedSignals > 0 && markerPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: typing marker marks Row Highlighters dirty"));
+            check(markerApply->toolTip().startsWith(QLatin1String("Unapplied changes")),
+                  QStringLiteral("U-74: dirty Marker Apply tooltip explains unapplied state"));
+            check(markerApply->size() == markerApplySizeBefore,
+                  QStringLiteral("U-74: Marker Apply size does not change when dirty"));
+
+            markerApply->click();
+            check(waitFor([&]() { return !tabA->model()->rowMarkers().isEmpty(); }, 5000),
+                  QStringLiteral("U-74: Marker Apply applies markers to tab"));
+            QApplication::processEvents();
+            check(!markerPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: Marker Apply clears dirty indicator"));
+
+            enabledCheck->setChecked(false);
+            QApplication::processEvents();
+            check(markerPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: unchecking active marker marks Row Highlighters dirty"));
+            enabledCheck->setChecked(true);
+            QApplication::processEvents();
+            check(!markerPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: reverting marker toggle clears Row Highlighters dirty"));
+
+            edit->setText(QStringLiteral("WARN"));
+            QApplication::processEvents();
+            check(markerPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: editing marker text marks dirty"));
+            markerReset->click();
+            check(waitFor([&]() { return tabA->model()->rowMarkers().isEmpty(); }, 5000),
+                  QStringLiteral("U-74: Marker Reset clears tab markers"));
+            QApplication::processEvents();
+            check(!markerPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: Marker Reset clears dirty indicator"));
+
+            edit->setText(QStringLiteral("INFO"));
+            QApplication::processEvents();
+            check(markerPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: edit before tab switch is dirty for markers"));
+            tabs(win)->setCurrentIndex(idxB);
+            QApplication::processEvents();
+            check(!markerPanel->hasUnappliedChanges(),
+                  QStringLiteral("U-74: switching tabs clears Row Highlighters dirty indicator"));
+        }
+        tabs(win)->setCurrentIndex(idxA);
+        QApplication::processEvents();
+        markerReset->click();
+        waitFor([&]() { return tabA->model()->rowMarkers().isEmpty(); }, 5000);
+        markerPanel->setMarkers({});
+        check(!markerPanel->hasUnappliedChanges(), QStringLiteral("U-74: Row Highlighters cleanup ends clean"));
+    }
+    showDock(win, markerDock, false);
+}
+
 int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
 {
     const QString backend = indexed ? QStringLiteral("indexed") : QStringLiteral("resident");
@@ -6728,6 +6921,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         scenarioPanels(win, fx);
         scenarioSimilarLines(win, fx);
         scenarioFilterChips(win, fx);
+        scenarioUnappliedIndicator(win, fx);
         scenarioScannerPanel(win, fx);
         scenarioFieldSchemasDialog(win, fx);
         scenarioFindSchema(win, fx);

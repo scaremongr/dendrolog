@@ -112,7 +112,7 @@ Two panels work with text, and they differ in **what happens to the log**:
 | Where the result is | in the log itself | in the list inside the Search panel; a click jumps to the line in the log |
 | Scope | the active tab; each tab keeps its own filter | the visible lines of the active tab |
 
-Both panels use the same rules and can be used together: filter the log down, then search in what is left. **Highlight** in each panel also colours the matched text in the log. The rules stay in a panel after Reset / Clear, so you can apply them again.
+Both panels use the same rules and can be used together: filter the log down, then search in what is left. **Highlight** in each panel also colours the matched text in the log. When rules in *Text Filters* have unapplied edits for the active tab, the **Apply** button highlights in the accent colour and its tooltip notes the pending changes until you click **Apply**, **Reset**, or switch tabs. The rules stay in a panel after Reset / Clear, so you can apply them again.
 
 ### Rules
 
@@ -163,7 +163,7 @@ The **Profile** combo + **⋯** button save named rule sets (**Save**, **Save as
 
 ## Highlighting (Row Highlighters)
 
-- *Row Highlighters* panel — colour whole rows that match a pattern, non-destructively (rows are **not** hidden). Apply/Reset act on the active tab.
+- *Row Highlighters* panel — colour whole rows that match a pattern, non-destructively (rows are **not** hidden). Apply/Reset act on the active tab; **Apply** highlights in the accent colour whenever markers have unapplied edits for the active tab.
 
 ## Field schemas (Log Fields)
 

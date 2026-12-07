@@ -1,9 +1,11 @@
 #include "markerpanelwidget.h"
+#include "apptheme.h"
 #include "highlightpalette.h"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QColorDialog>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QPushButton>
@@ -76,10 +78,18 @@ MarkerCard::MarkerCard(const HighlightPattern& pattern, QWidget* parent)
 
     // ---- Сигналы -------------------------------------------------------- //
     // Применение явное (Apply/Reset на панели), поэтому правки контролов
-    // никуда не репортятся — панель читает состояние карточек по Apply.
+    // меняют индикатор неприменённых правок, но сами модель не трогают.
+    connect(m_enabledCheckBox, &QCheckBox::toggled, this, &MarkerCard::changed);
+    connect(m_textEdit, &QLineEdit::textChanged, this, &MarkerCard::changed);
     connect(m_textEdit, &QLineEdit::returnPressed, this, &MarkerCard::applyShortcutPressed);
-    connect(m_caseSensitiveCheckBox, &QCheckBox::toggled, this, [this]() { updateGearHighlight(); });
-    connect(m_regexCheckBox, &QCheckBox::toggled, this, [this]() { updateGearHighlight(); });
+    connect(m_caseSensitiveCheckBox, &QCheckBox::toggled, this, [this]() {
+        updateGearHighlight();
+        emit changed();
+    });
+    connect(m_regexCheckBox, &QCheckBox::toggled, this, [this]() {
+        updateGearHighlight();
+        emit changed();
+    });
     connect(m_gearButton, &QToolButton::toggled, this, [this](bool on) {
         m_advancedRow->setVisible(on);
     });
@@ -116,6 +126,7 @@ void MarkerCard::chooseColor()
         m_color = chosen;
         setAccentColor(m_color);
         updateColorButton();
+        emit changed();
     }
 }
 
@@ -186,6 +197,77 @@ MarkerPanelWidget::MarkerPanelWidget(QWidget* parent)
                                  "context menu."));
     m_rowsLayout = m_cardsArea->cardsLayout();
     rootLayout->addWidget(m_cardsArea, /*stretch=*/1);
+    updateApplyAppearance();
+}
+
+bool MarkerPanelWidget::ActiveMarkerSnapshot::operator==(const ActiveMarkerSnapshot& other) const
+{
+    return text == other.text
+        && color == other.color
+        && caseSensitivity == other.caseSensitivity
+        && isRegex == other.isRegex;
+}
+
+QVector<MarkerPanelWidget::ActiveMarkerSnapshot>
+MarkerPanelWidget::normalizeActive(const QVector<HighlightPattern>& list)
+{
+    QVector<ActiveMarkerSnapshot> out;
+    out.reserve(list.size());
+    for (const auto& p : list) {
+        if (!p.isActive())
+            continue;
+        out.append(ActiveMarkerSnapshot{p.text, p.color, p.caseSensitivity, p.isRegex});
+    }
+    return out;
+}
+
+void MarkerPanelWidget::setAppliedMarkers(const QVector<HighlightPattern>& applied, bool resetBaseline)
+{
+    m_tabAppliedMarkers = normalizeActive(applied);
+    if (resetBaseline)
+        m_baselineMarkers = normalizeActive(markers());
+    updateApplyAppearance();
+}
+
+bool MarkerPanelWidget::hasUnappliedChanges() const
+{
+    const QVector<ActiveMarkerSnapshot> current = normalizeActive(markers());
+    return current != m_baselineMarkers && current != m_tabAppliedMarkers;
+}
+
+void MarkerPanelWidget::onCardsEdited()
+{
+    const QVector<ActiveMarkerSnapshot> current = normalizeActive(markers());
+    if (current == m_tabAppliedMarkers)
+        m_baselineMarkers = m_tabAppliedMarkers;
+    updateApplyAppearance();
+    emit markersEdited();
+}
+
+void MarkerPanelWidget::updateApplyAppearance()
+{
+    const QString baseTip = tr("Apply the markers to the CURRENT document");
+    if (hasUnappliedChanges()) {
+        const QColor accent = AppTheme::instance().logInfo;
+        m_applyButton->setIcon(CardFrame::tintedIcon(QStringLiteral(":/icons/play.svg"), accent));
+        m_applyButton->setStyleSheet(QStringLiteral(
+            "QToolButton { background-color: rgba(%1,%2,%3,70); border-radius: 3px; }")
+                .arg(accent.red()).arg(accent.green()).arg(accent.blue()));
+        m_applyButton->setToolTip(
+            tr("Unapplied changes — click Apply to update the current tab.\n\n") + baseTip);
+    } else {
+        m_applyButton->setIcon(CardFrame::themedIcon(QStringLiteral(":/icons/play.svg")));
+        m_applyButton->setStyleSheet(
+            QStringLiteral("QToolButton { background-color: transparent; border-radius: 3px; }"));
+        m_applyButton->setToolTip(baseTip);
+    }
+}
+
+void MarkerPanelWidget::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && m_applyButton)
+        updateApplyAppearance();
 }
 
 QVector<HighlightPattern> MarkerPanelWidget::markers() const
@@ -199,10 +281,15 @@ QVector<HighlightPattern> MarkerPanelWidget::markers() const
 
 void MarkerPanelWidget::setMarkers(const QVector<HighlightPattern>& markers)
 {
+    const bool wasRebuilding = m_rebuildingCards;
+    m_rebuildingCards = true;
     while (!m_cards.isEmpty())
         removeCard(m_cards.last());
     for (const auto& marker : markers)
         addMarker(marker);
+    m_rebuildingCards = wasRebuilding;
+    if (!m_rebuildingCards)
+        onCardsEdited();
 }
 
 void MarkerPanelWidget::onAddMarkerClicked()
@@ -231,6 +318,10 @@ void MarkerPanelWidget::addMarker(const HighlightPattern& pattern)
 {
     auto* card = new MarkerCard(pattern, this);
 
+    connect(card, &MarkerCard::changed, this, [this]() {
+        if (!m_rebuildingCards)
+            onCardsEdited();
+    });
     connect(card, &MarkerCard::removeRequested, this, [this, card]() {
         removeCard(card);
     });
@@ -240,6 +331,8 @@ void MarkerPanelWidget::addMarker(const HighlightPattern& pattern)
     m_rowsLayout->addWidget(card);
     m_cards.append(card);
     m_cardsArea->cardsChanged();
+    if (!m_rebuildingCards)
+        onCardsEdited();
 }
 
 void MarkerPanelWidget::removeCard(MarkerCard* card)
@@ -250,6 +343,8 @@ void MarkerPanelWidget::removeCard(MarkerCard* card)
     card->hide();
     card->deleteLater();
     m_cardsArea->cardsChanged();
+    if (!m_rebuildingCards)
+        onCardsEdited();
 }
 
 QColor MarkerPanelWidget::nextFreeColor() const
