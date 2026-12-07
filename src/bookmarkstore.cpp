@@ -586,7 +586,9 @@ QString BookmarkStore::formatReport(ReportFormat format) const
 bool BookmarkStore::saveReport(const QString& filePath, const QString& content, QString* error)
 {
     QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+    // Без QIODevice::Text: отчёт пишется в точном UTF-8 с LF на всех ОС
+    // (на Windows Text подменяет \n на \r\n и ломает побайтовое совпадение).
+    if (!file.open(QIODevice::WriteOnly)) {
         if (error)
             *error = file.errorString();
         return false;
