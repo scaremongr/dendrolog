@@ -16,6 +16,7 @@
 #include "schemaeditorwindow.h"
 #include "fulllogcontroller.h"
 #include "gotodialog.h"
+#include "gotolocation.h"
 #include "directoryscanner.h"
 #include "directoryscannerpanel.h"
 #include "appsettings.h"
@@ -2646,6 +2647,36 @@ void MainWindow::setupTimeFilterDockContents()
     m_timeFilterErrorLabel->hide();
     timeFilterMainLayout->addWidget(m_timeFilterErrorLabel);
 
+    // Быстрые интервалы (U-66) от ПОСЛЕДНЕЙ метки лога (fullTimeRange).
+    QHBoxLayout* quickLayout = new QHBoxLayout();
+    quickLayout->setSpacing(CompactStyle::kSpacing);
+    m_timeQuickButtons.clear();
+    struct QuickBtnDef { qint64 ms; const char* label; const char* fullLabel; const char* objectName; };
+    static constexpr QuickBtnDef kQuickBtns[] = {
+        { 5LL * 60 * 1000,       "Last 5 min", "last 5 minutes",  "timeQuickLast5mButton" },
+        { 15LL * 60 * 1000,      "15 min",     "last 15 minutes", "timeQuickLast15mButton" },
+        { 60LL * 60 * 1000,      "1 h",        "last 1 hour",     "timeQuickLast1hButton" },
+        { 24LL * 60 * 60 * 1000, "24 h",       "last 24 hours",   "timeQuickLast24hButton" },
+    };
+    for (const QuickBtnDef& def : kQuickBtns) {
+        auto* btn = new QToolButton(this);
+        btn->setObjectName(QString::fromLatin1(def.objectName));
+        btn->setText(tr(def.label));
+        btn->setToolTip(tr("Show the %1 up to the last timestamp in this tab").arg(tr(def.fullLabel)));
+        btn->setEnabled(false);
+        connect(btn, &QToolButton::clicked, this, [this, ms = def.ms]() {
+            LogModel* model = m_activeLogView ? m_activeLogView->model() : nullptr;
+            if (!model)
+                return;
+            const auto win = GoToLocation::lastTimeWindow(model->fullTimeRange(), ms);
+            applyQuickTimeFilter(win.first, win.second);
+        });
+        quickLayout->addWidget(btn);
+        m_timeQuickButtons.append(btn);
+    }
+    quickLayout->addStretch(1);
+    timeFilterMainLayout->addLayout(quickLayout);
+
     auto* wholeLogButton = new QPushButton(tr("Whole Log"), this);
     wholeLogButton->setObjectName(QStringLiteral("timeFilterWholeLog"));
     wholeLogButton->setToolTip(tr("Put the first and last timestamps of the log into From / To\n"
@@ -2773,6 +2804,8 @@ void MainWindow::setupTimelineDock()
             this, &MainWindow::onTimelineTimeClicked);
     connect(m_timelinePanel, &TimelineHistogramWidget::timeRangeSelected,
             this, &MainWindow::onTimelineRangeSelected);
+    connect(m_timelinePanel, &TimelineHistogramWidget::quickRangeRequested,
+            this, &MainWindow::applyQuickTimeFilter);
     // «Reset Time Filter» из контекстного меню таймлайна — тот же сброс,
     // что и кнопка Reset в доке Time Filter.
     connect(m_timelinePanel, &TimelineHistogramWidget::resetRequested,
@@ -2851,6 +2884,8 @@ void MainWindow::setupSearchDock()
             this, &MainWindow::changeFontSize);
     connect(m_searchResultsView, &LogListView::timeFilterBoundRequested,
             this, &MainWindow::onTimeFilterBoundRequested);
+    connect(m_searchResultsView, &LogListView::timeRangeFilterRequested,
+            this, &MainWindow::applyQuickTimeFilter);
     // Закладки из выдачи (U-19): пункты меню строки — на строку источника.
     m_searchResultsView->setBookmarkActionsEnabled(true);
     connect(m_searchResultsView, &LogListView::bookmarkActionRequested, this,
@@ -3216,6 +3251,7 @@ void MainWindow::connectToLogView(LogViewWidget *logView)
     connect(logView, &LogViewWidget::levelJumpFinished, this, &MainWindow::onLevelJumpFinished);
     connect(logView, &LogViewWidget::bookmarkJumpFinished, this, &MainWindow::onBookmarkJumpFinished);
     connect(logView, &LogViewWidget::bookmarkNoteEditRequested, this, &MainWindow::editBookmarkNote);
+    connect(logView, &LogViewWidget::timeRangeFilterRequested, this, &MainWindow::applyQuickTimeFilter);
     connect(logView, &LogViewWidget::navHistoryChanged, this, &MainWindow::updateTabCommands);
     updateTabCommands();
     if (m_bookmarkPanel)
@@ -3326,6 +3362,7 @@ void MainWindow::disconnectFromLogView(LogViewWidget *logView)
     disconnect(logView, &LogViewWidget::levelJumpFinished, this, &MainWindow::onLevelJumpFinished);
     disconnect(logView, &LogViewWidget::bookmarkJumpFinished, this, &MainWindow::onBookmarkJumpFinished);
     disconnect(logView, &LogViewWidget::bookmarkNoteEditRequested, this, &MainWindow::editBookmarkNote);
+    disconnect(logView, &LogViewWidget::timeRangeFilterRequested, this, &MainWindow::applyQuickTimeFilter);
     disconnect(logView, &LogViewWidget::navHistoryChanged, this, &MainWindow::updateTabCommands);
     // Поиск ушедшей вкладки больше некому показывать.
     logView->cancelQuickSearch();
@@ -4197,6 +4234,8 @@ void MainWindow::updateTimeFilterInfo()
     m_applyTimeFilterButton->setEnabled(haveModel);
     m_resetTimeFilterButton->setEnabled(haveModel);
     if (!haveModel) {
+        for (QToolButton* b : std::as_const(m_timeQuickButtons))
+            b->setEnabled(false);
         m_timeFilterInfoLabel->setText(QString());
         return;
     }
@@ -4204,6 +4243,9 @@ void MainWindow::updateTimeFilterInfo()
     const QString fmt = QStringLiteral("yyyy-MM-dd HH:mm:ss");
     const QString muted = CardFrame::mutedTextColor(palette()).name();
     const auto range = model->fullTimeRange();
+    const bool haveRange = range.first.isValid() && range.second.isValid() && range.first <= range.second;
+    for (QToolButton* b : std::as_const(m_timeQuickButtons))
+        b->setEnabled(haveRange);
     const QString span = range.first.isValid()
         ? tr("The log spans %1 – %2.").arg(range.first.toString(fmt), range.second.toString(fmt))
         : tr("The log has no timestamps yet.");
@@ -4311,6 +4353,16 @@ void MainWindow::onTimelineRangeSelected(const QDateTime& from, const QDateTime&
     // Поля дока Time Filter показывают применённый интервал (сам док не
     // показываем и не поднимаем).
     seedTimeFilterEditors();
+}
+
+void MainWindow::applyQuickTimeFilter(const QDateTime& from, const QDateTime& to)
+{
+    if (!from.isValid() || !to.isValid() || from > to
+        || !m_activeLogView || !m_activeLogView->model())
+        return;
+    m_activeLogView->model()->setTimeRangeFilter(from, to);
+    seedTimeFilterEditors();
+    updateFilterStatusButtons();
 }
 
 void MainWindow::syncPanelAppliedState(bool resetBaseline)

@@ -745,6 +745,119 @@ static void checkGaps(const QDir& dir, const QString& schema)
     }
 }
 
+static void checkQuickTimeWindows()
+{
+    const QTimeZone utc = QTimeZone::UTC;
+    const QTimeZone plus3 = QTimeZone::fromSecondsAheadOfUtc(3 * 3600);
+
+    struct LastCase {
+        QDateTime from;
+        QDateTime to;
+        qint64 durationMs;
+        bool valid;
+        QDateTime expectedFrom;
+        QDateTime expectedTo;
+        const char* label;
+    };
+    const qint64 k5m = 5LL * 60 * 1000;
+    const qint64 k15m = 15LL * 60 * 1000;
+    const qint64 k1h = 60LL * 60 * 1000;
+    const qint64 k24h = 24LL * 60 * 60 * 1000;
+
+    const LastCase lastCases[] = {
+        { QDateTime(QDate(2026, 7, 16), QTime(8, 0, 0), utc),
+          QDateTime(QDate(2026, 7, 16), QTime(9, 0, 0), utc),
+          k5m, true,
+          QDateTime(QDate(2026, 7, 16), QTime(8, 55, 0), utc),
+          QDateTime(QDate(2026, 7, 16), QTime(9, 0, 0), utc),
+          "last 5 min within hour" },
+        { QDateTime(QDate(2026, 7, 15), QTime(22, 0, 0), utc),
+          QDateTime(QDate(2026, 7, 16), QTime(0, 3, 12, 500), utc),
+          k15m, true,
+          QDateTime(QDate(2026, 7, 15), QTime(23, 48, 12, 500), utc),
+          QDateTime(QDate(2026, 7, 16), QTime(0, 3, 12, 500), utc),
+          "last 15 min crosses midnight" },
+        { QDateTime(QDate(2026, 7, 15), QTime(10, 0, 0), plus3),
+          QDateTime(QDate(2026, 7, 16), QTime(0, 30, 0), plus3),
+          k1h, true,
+          QDateTime(QDate(2026, 7, 15), QTime(23, 30, 0), plus3),
+          QDateTime(QDate(2026, 7, 16), QTime(0, 30, 0), plus3),
+          "last 1 h preserves fixed offset across midnight" },
+        { QDateTime(QDate(1, 1, 1), QTime(0, 0, 1, 0), utc),
+          QDateTime(QDate(1, 1, 1), QTime(0, 0, 5, 0), utc),
+          k24h, true,
+          QDateTime(QDate(1, 1, 1), QTime(0, 0, 0, 0), utc),
+          QDateTime(QDate(1, 1, 1), QTime(0, 0, 5, 0), utc),
+          "last 24 h clamps lower bound to year 0001" },
+        { QDateTime(), QDateTime(), k5m, false, QDateTime(), QDateTime(), "empty log range" },
+        { QDateTime(QDate(2026, 7, 16), QTime(10, 0, 0), utc),
+          QDateTime(QDate(2026, 7, 16), QTime(9, 0, 0), utc),
+          k5m, false, QDateTime(), QDateTime(), "reversed range" },
+        { QDateTime(QDate(2026, 7, 16), QTime(9, 0, 0), utc),
+          QDateTime(QDate(2026, 7, 16), QTime(10, 0, 0), utc),
+          0, false, QDateTime(), QDateTime(), "zero duration" },
+    };
+    for (const LastCase& c : lastCases) {
+        const auto got = GoToLocation::lastTimeWindow({c.from, c.to}, c.durationMs);
+        CHECK(got.first.isValid() == c.valid && got.second.isValid() == c.valid,
+              QStringLiteral("lastTimeWindow %1: valid=%2").arg(QLatin1String(c.label)).arg(c.valid));
+        if (c.valid) {
+            CHECK(got.first == c.expectedFrom && got.second == c.expectedTo
+                      && got.first.timeRepresentation() == c.expectedFrom.timeRepresentation(),
+                  QStringLiteral("lastTimeWindow %1: exact bounds & zone").arg(QLatin1String(c.label)));
+        }
+    }
+
+    struct AroundCase {
+        QDateTime center;
+        qint64 radiusMs;
+        bool valid;
+        QDateTime expectedFrom;
+        QDateTime expectedTo;
+        const char* label;
+    };
+    const AroundCase aroundCases[] = {
+        { QDateTime(QDate(2026, 7, 16), QTime(0, 0, 5, 250), utc),
+          10LL * 1000, true,
+          QDateTime(QDate(2026, 7, 15), QTime(23, 59, 55, 250), utc),
+          QDateTime(QDate(2026, 7, 16), QTime(0, 0, 15, 250), utc),
+          "around +-10 s crosses midnight" },
+        { QDateTime(QDate(2026, 7, 16), QTime(12, 0, 0), plus3),
+          60LL * 1000, true,
+          QDateTime(QDate(2026, 7, 16), QTime(11, 59, 0), plus3),
+          QDateTime(QDate(2026, 7, 16), QTime(12, 1, 0), plus3),
+          "around +-1 min preserves offset" },
+        { QDateTime(QDate(1, 1, 1), QTime(0, 0, 5, 0), utc),
+          k5m, true,
+          QDateTime(QDate(1, 1, 1), QTime(0, 0, 0, 0), utc),
+          QDateTime(QDate(1, 1, 1), QTime(0, 5, 5, 0), utc),
+          "around +-5 min clamps at year 0001" },
+        { QDateTime(QDate(9999, 12, 31), QTime(23, 59, 55, 0), utc),
+          k5m, true,
+          QDateTime(QDate(9999, 12, 31), QTime(23, 54, 55, 0), utc),
+          QDateTime(QDate(9999, 12, 31), QTime(23, 59, 59, 999), utc),
+          "around +-5 min clamps at year 9999" },
+        { QDateTime(QDate(2026, 7, 16), QTime(12, 0, 0), utc),
+          0, true,
+          QDateTime(QDate(2026, 7, 16), QTime(12, 0, 0), utc),
+          QDateTime(QDate(2026, 7, 16), QTime(12, 0, 0), utc),
+          "around 0 radius gives exact point" },
+        { QDateTime(), 10LL * 1000, false, QDateTime(), QDateTime(), "invalid center" },
+        { QDateTime(QDate(2026, 7, 16), QTime(12, 0, 0), utc), -1, false,
+          QDateTime(), QDateTime(), "negative radius" },
+    };
+    for (const AroundCase& c : aroundCases) {
+        const auto got = GoToLocation::windowAroundTime(c.center, c.radiusMs);
+        CHECK(got.first.isValid() == c.valid && got.second.isValid() == c.valid,
+              QStringLiteral("windowAroundTime %1: valid=%2").arg(QLatin1String(c.label)).arg(c.valid));
+        if (c.valid) {
+            CHECK(got.first == c.expectedFrom && got.second == c.expectedTo
+                      && got.first.timeRepresentation() == c.expectedFrom.timeRepresentation(),
+                  QStringLiteral("windowAroundTime %1: exact bounds & zone").arg(QLatin1String(c.label)));
+        }
+    }
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -754,6 +867,7 @@ int main(int argc, char** argv)
     const QString schema = testdocs::buildSchema();
 
     checkParsing();
+    checkQuickTimeWindows();
     checkPre1970(dir, schema);
     checkGaps(dir, schema);
 

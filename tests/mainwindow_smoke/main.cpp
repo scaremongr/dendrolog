@@ -52,6 +52,7 @@
 #include "logtabbar.h"
 #include "logviewwidget.h"
 #include "mainwindow.h"
+#include "gotolocation.h"
 #include "lineformatindicator.h"
 #include "viewexport.h"
 #include "timedelta.h"
@@ -6853,6 +6854,206 @@ void scenarioUnappliedIndicator(MainWindow& win, const Fixtures& fx)
     showDock(win, markerDock, false);
 }
 
+void scenarioQuickTimeIntervals(MainWindow& win, const QDir& dir, bool indexed)
+{
+    section(QStringLiteral("quick time intervals (U-66)"));
+    const int tabsBefore = tabs(win)->count();
+    QWidget* prevCurrent = tabs(win)->currentWidget();
+
+    QByteArray timedBytes;
+    const QDateTime start(QDate(2026, 11, 26), QTime(10, 0, 0, 0));
+    for (int i = 0; i < 160; ++i) {
+        const QDateTime ts = start.addMSecs(i * 250);
+        timedBytes += ts.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")).toUtf8()
+                    + " [main] INFO - step #" + QByteArray::number(i) + "\n";
+        if (i == 80) {
+            timedBytes += "  at Service::process(service.cpp:42)\n"
+                          "  at Worker::run(worker.cpp:99)\n";
+        }
+    }
+    const QDateTime farLater = start.addSecs(1200);
+    timedBytes += farLater.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")).toUtf8()
+                + " [main] INFO - final burst record\n";
+    const QString timedPath = testdocs::writeFile(
+        dir, QStringLiteral("quick_time_%1.log").arg(indexed ? QLatin1String("idx") : QLatin1String("res")), timedBytes);
+    const QString plainPath = testdocs::writeFile(
+        dir, QStringLiteral("quick_plain_%1.log").arg(indexed ? QLatin1String("idx") : QLatin1String("res")),
+        QByteArrayLiteral("plain line alpha\nplain line beta\nplain line gamma\n"));
+
+    win.openCommandLine(OpenRouting::parseCommandLine({timedPath}));
+    const int timedTabIdx = tabIndexForFile(win, timedPath);
+    check(timedTabIdx >= 0 && waitAllLoaded(win), QStringLiteral("U-66: timed tab opens and loads"));
+    if (timedTabIdx < 0)
+        return;
+
+    tabs(win)->setCurrentIndex(timedTabIdx);
+    QApplication::processEvents();
+    LogViewWidget* tab = currentTab(win);
+    LogModel* model = tab ? tab->model() : nullptr;
+    LogListView* view = tab ? tab->view() : nullptr;
+    if (!model || !view)
+        return;
+
+    const int allRows = model->rowCount();
+    const auto fullRange = model->fullTimeRange();
+    check(fullRange.first.isValid() && fullRange.second == farLater && allRows == 163,
+          QStringLiteral("U-66: fullTimeRange ends at last timestamp (%1 rows)").arg(allRows));
+
+    auto* timeDock = dock(win, "timeFilterDockWidget");
+    showDock(win, timeDock, true);
+    auto* btn5m = timeDock ? timeDock->findChild<QToolButton*>(QStringLiteral("timeQuickLast5mButton")) : nullptr;
+    auto* btn15m = timeDock ? timeDock->findChild<QToolButton*>(QStringLiteral("timeQuickLast15mButton")) : nullptr;
+    auto* btn1h = timeDock ? timeDock->findChild<QToolButton*>(QStringLiteral("timeQuickLast1hButton")) : nullptr;
+    auto* btn24h = timeDock ? timeDock->findChild<QToolButton*>(QStringLiteral("timeQuickLast24hButton")) : nullptr;
+    check(btn5m && btn15m && btn1h && btn24h && btn5m->isEnabled() && btn15m->isEnabled(),
+          QStringLiteral("U-66: quick interval buttons enabled for timed log"));
+
+    FilterChipStrip* strip = filterChips(win);
+    if (btn5m) {
+        btn5m->click();
+        check(testdocs::settle(*model), QStringLiteral("U-66: Last 5 min settles"));
+        const QDateTime expectedFrom = GoToLocation::lastTimeWindow(fullRange, 5LL * 60 * 1000).first;
+        check(model->startTimeFilter() == expectedFrom && model->endTimeFilter() == fullRange.second
+                  && model->rowCount() == 1 && strip && strip->summary().chip(FilterSummary::Kind::Time).active,
+              QStringLiteral("U-66: Last 5 min filters relative to last timestamp (%1 rows)").arg(model->rowCount()));
+    }
+    pressCommand(win, QStringLiteral("resetFilters"));
+    check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("U-66: Reset after Last 5 min"));
+
+    if (btn24h) {
+        // Even though the log spans 20 minutes (< 24 h), Last 24 h still activates the Time chip.
+        btn24h->click();
+        check(testdocs::settle(*model), QStringLiteral("U-66: Last 24 h settles"));
+        check(model->startTimeFilter().isValid() && model->endTimeFilter() == fullRange.second
+                  && strip && strip->summary().chip(FilterSummary::Kind::Time).active,
+              QStringLiteral("U-66: Last 24 h applies explicit filter without auto-reset"));
+    }
+    pressCommand(win, QStringLiteral("resetFilters"));
+    check(testdocs::settle(*model), QStringLiteral("U-66: Reset after Last 24 h"));
+    showDock(win, timeDock, false);
+
+    // Timeline context menu quick interval (Last 15 min)
+    auto* tlDock = dock(win, "timelineDockWidget");
+    showDock(win, tlDock, true);
+    auto* timeline = tlDock ? tlDock->findChild<TimelineHistogramWidget*>() : nullptr;
+    check(timeline != nullptr, QStringLiteral("U-66: timeline widget present"));
+    if (timeline) {
+        std::unique_ptr<QMenu> menu(timeline->createContextMenu(QPoint(20, 20)));
+        auto* qa15m = menu ? menu->findChild<QAction*>(QStringLiteral("timelineQuickLast15m")) : nullptr;
+        check(qa15m && qa15m->isEnabled(), QStringLiteral("U-66: timeline Last 15 min enabled"));
+        if (qa15m) {
+            qa15m->trigger();
+            check(testdocs::settle(*model), QStringLiteral("U-66: timeline Last 15 min settles"));
+            const auto win15m = GoToLocation::lastTimeWindow(fullRange, 15LL * 60 * 1000);
+            check(model->startTimeFilter() == win15m.first && model->endTimeFilter() == win15m.second
+                      && model->rowCount() == 1,
+                  QStringLiteral("U-66: timeline Last 15 min sets exact window"));
+        }
+    }
+    pressCommand(win, QStringLiteral("resetFilters"));
+    check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("U-66: Reset after timeline"));
+    showDock(win, tlDock, false);
+
+    // Row context menu: Time Around This Line (± 10 s) on a middle timed row, keeping screen Y!
+    const int targetRow = 75;
+    view->goToRow(targetRow);
+    QApplication::processEvents();
+    check(waitFor([&]() {
+        const QRect r = view->visualRect(model->index(targetRow, 0));
+        return r.isValid() && r.top() > 30 && r.bottom() < view->viewport()->height() - 30;
+    }, 5000), QStringLiteral("U-66: target row positioned inside viewport"));
+    const QRect beforeRect = view->visualRect(model->index(targetRow, 0));
+    const RecordKey targetKey = model->keyAt(targetRow);
+    const QDateTime targetTs = model->visibleTimestampAt(targetRow);
+    {
+        std::unique_ptr<QMenu> rowMenu(view->createContextMenu(beforeRect.center()));
+        auto* aroundMenu = rowMenu ? rowMenu->findChild<QMenu*>(QStringLiteral("timeAroundLineMenu")) : nullptr;
+        auto* around10s = aroundMenu ? aroundMenu->findChild<QAction*>(QStringLiteral("timeAround10s")) : nullptr;
+        check(aroundMenu && aroundMenu->isEnabled() && around10s && around10s->isEnabled(),
+              QStringLiteral("U-66: Time Around This Line -> +-10 s enabled on timed row"));
+        if (around10s) {
+            around10s->trigger();
+            check(testdocs::settle(*model), QStringLiteral("U-66: +-10 s filter settles"));
+            QApplication::processEvents();
+            const auto expected = GoToLocation::windowAroundTime(targetTs, 10LL * 1000);
+            const int newRow = model->rowForKey(targetKey);
+            check(model->startTimeFilter() == expected.first && model->endTimeFilter() == expected.second
+                      && newRow >= 0 && model->rowCount() < allRows && model->rowCount() > 70,
+                  QStringLiteral("U-66: +-10 s sets window around line (%1 rows)").arg(model->rowCount()));
+            check(waitFor([&]() {
+                const QRect afterRect = view->visualRect(model->index(newRow, 0));
+                return afterRect.isValid() && qAbs(afterRect.top() - beforeRect.top()) <= 1;
+            }, 5000), QStringLiteral("U-66: selected row stays at same screen Y (before %1, after %2)")
+                         .arg(beforeRect.top())
+                         .arg(newRow >= 0 ? view->visualRect(model->index(newRow, 0)).top() : -999));
+        }
+    }
+    pressCommand(win, QStringLiteral("resetFilters"));
+    check(testdocs::settle(*model) && model->rowCount() == allRows, QStringLiteral("U-66: Reset after +-10 s"));
+
+    // Continuation line of row 80 stack trace (inherits parent record's timestamp).
+    const int contRow = 81;
+    const auto headEntry = model->entryAt(80);
+    const auto contEntry = model->entryAt(contRow);
+    check(headEntry && contEntry && contEntry->logicalEntryId() == headEntry->logicalEntryId()
+              && contEntry->message().contains(QLatin1String("Service::process")),
+          QStringLiteral("U-66: row %1 is a continuation line").arg(contRow));
+    view->goToRow(contRow);
+    QApplication::processEvents();
+    const QRect contRect = view->visualRect(model->index(contRow, 0));
+    {
+        std::unique_ptr<QMenu> contMenu(view->createContextMenu(contRect.center()));
+        auto* aroundMenu = contMenu ? contMenu->findChild<QMenu*>(QStringLiteral("timeAroundLineMenu")) : nullptr;
+        auto* around1m = aroundMenu ? aroundMenu->findChild<QAction*>(QStringLiteral("timeAround1m")) : nullptr;
+        check(aroundMenu && aroundMenu->isEnabled() && around1m && around1m->isEnabled(),
+              QStringLiteral("U-66: Time Around This Line enabled on continuation line"));
+        if (around1m) {
+            around1m->trigger();
+            check(testdocs::settle(*model), QStringLiteral("U-66: +-1 min from continuation settles"));
+            const auto expected = GoToLocation::windowAroundTime(model->visibleTimestampAt(80), 60LL * 1000);
+            check(model->startTimeFilter() == expected.first && model->endTimeFilter() == expected.second,
+                  QStringLiteral("U-66: continuation line uses parent record timestamp"));
+        }
+    }
+
+    // Plain-text untimed log: quick buttons, timeline items, and Time Around This Line are disabled.
+    win.openCommandLine(OpenRouting::parseCommandLine({plainPath}));
+    const int plainTabIdx = tabIndexForFile(win, plainPath);
+    check(plainTabIdx >= 0 && waitAllLoaded(win), QStringLiteral("U-66: untimed plain log opens"));
+    if (plainTabIdx >= 0) {
+        tabs(win)->setCurrentIndex(plainTabIdx);
+        QApplication::processEvents();
+        LogViewWidget* plainTab = currentTab(win);
+        LogListView* plainView = plainTab ? plainTab->view() : nullptr;
+        check(btn5m && !btn5m->isEnabled() && btn24h && !btn24h->isEnabled(),
+              QStringLiteral("U-66: dock quick buttons disabled on untimed log"));
+        if (timeline) {
+            std::unique_ptr<QMenu> menu(timeline->createContextMenu(QPoint(20, 20)));
+            auto* qa5m = menu ? menu->findChild<QAction*>(QStringLiteral("timelineQuickLast5m")) : nullptr;
+            check(qa5m && !qa5m->isEnabled(), QStringLiteral("U-66: timeline quick items disabled on untimed log"));
+        }
+        if (plainView && plainTab->model() && plainTab->model()->rowCount() > 0) {
+            const QRect r = plainView->visualRect(plainTab->model()->index(0, 0));
+            std::unique_ptr<QMenu> menu(plainView->createContextMenu(r.center()));
+            auto* aroundMenu = menu ? menu->findChild<QMenu*>(QStringLiteral("timeAroundLineMenu")) : nullptr;
+            check(aroundMenu && !aroundMenu->isEnabled(),
+                  QStringLiteral("U-66: Time Around This Line disabled on untimed log"));
+        }
+        tabs(win)->setCurrentIndex(plainTabIdx);
+        command(win, QStringLiteral("closeTab"))->trigger();
+    }
+    const int closeTimed = tabIndexForFile(win, timedPath);
+    if (closeTimed >= 0) {
+        tabs(win)->setCurrentIndex(closeTimed);
+        command(win, QStringLiteral("closeTab"))->trigger();
+    }
+    check(waitFor([&]() { return tabs(win)->count() == tabsBefore; }, 5000),
+          QStringLiteral("U-66: temporary tabs close"));
+    if (prevCurrent && tabs(win)->indexOf(prevCurrent) >= 0)
+        tabs(win)->setCurrentWidget(prevCurrent);
+    QApplication::processEvents();
+}
+
 int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
 {
     const QString backend = indexed ? QStringLiteral("indexed") : QStringLiteral("resident");
@@ -6944,6 +7145,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         scenarioTar(win, fx); // после сценариев, которым нужен alpha в Recent Files
         scenarioLineFormat(win, fx);
         scenarioFileSchemas(win, fx);
+        scenarioQuickTimeIntervals(win, dir, indexed);
         section(QStringLiteral("shortcuts: every one fires"));
         checkEveryShortcutFires(win, QStringLiteral("toolbars shown"));
         checkEveryShortcutFires(win, QStringLiteral("toolbars hidden"), /*hideToolBars=*/true);

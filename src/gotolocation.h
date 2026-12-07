@@ -67,6 +67,13 @@ QDateTime referenceTime(const LogModel& model, int currentRow);
 
 GoToResult resolve(const LogModel& model, const GoToTarget& target, const LogFile* file);
 
+// Быстрые интервалы фильтра времени (U-66): окно [to - durationMs, to] от
+// ПОСЛЕДНЕЙ метки лога (fullRange.second) и [center - radiusMs, center + radiusMs]
+// вокруг выбранного момента, с безопасным ограничением границами годов 0001–9999.
+QPair<QDateTime, QDateTime> lastTimeWindow(const QPair<QDateTime, QDateTime>& fullRange,
+                                           qint64 durationMs);
+QPair<QDateTime, QDateTime> windowAroundTime(const QDateTime& center, qint64 radiusMs);
+
 } // namespace GoToLocation
 
 #endif // GOTOLOCATION_H

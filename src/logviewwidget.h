@@ -535,6 +535,8 @@ signals: // Сигналы, которые LogViewWidget будет пробра
     // заметку спрашивает окно. created — закладку поставил сам этот пункт:
     // отказ от заметки её снимает.
     void bookmarkNoteEditRequested(int bookmarkId, bool created);
+    // Быстрый интервал времени вокруг строки (U-66): «Time Around This Line ▸».
+    void timeRangeFilterRequested(const QDateTime& from, const QDateTime& to);
 
 private slots:
     void handleEntriesParsed(const QVector<std::shared_ptr<LogEntry>>& entriesBatch, const LogFilePtr& parsedLogFile);

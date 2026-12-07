@@ -3,6 +3,7 @@
 #include "bookmarkstore.h"
 #include "appsettings.h"
 #include "filelabels.h"
+#include "gotolocation.h"
 #include "logmodel.h"
 #include "logscan.h"
 
@@ -1564,6 +1565,35 @@ QMenu* TimelineHistogramWidget::createContextMenu(const QPoint& pos)
     connect(compareFilter, &QAction::triggered, this, [this, filterFrom, filterTo]() {
         emit compareRequested(filterFrom, filterTo);
     });
+
+    // Быстрые интервалы (U-66): от ПОСЛЕДНЕЙ метки лога (fullTimeRange).
+    menu->addSeparator();
+    const auto fullRange = m_model ? m_model->fullTimeRange() : QPair<QDateTime, QDateTime>{};
+    const bool hasRange = fullRange.first.isValid() && fullRange.second.isValid()
+                        && fullRange.first <= fullRange.second;
+    struct QuickDef { qint64 ms; const char* text; const char* objectName; };
+    static constexpr QuickDef kQuickDefs[] = {
+        { 5LL * 60 * 1000,       "Last 5 min",  "timelineQuickLast5m" },
+        { 15LL * 60 * 1000,      "Last 15 min", "timelineQuickLast15m" },
+        { 60LL * 60 * 1000,      "Last 1 h",    "timelineQuickLast1h" },
+        { 24LL * 60 * 60 * 1000, "Last 24 h",   "timelineQuickLast24h" },
+    };
+    for (const QuickDef& def : kQuickDefs) {
+        QAction* qa = menu->addAction(tr(def.text));
+        qa->setObjectName(QString::fromLatin1(def.objectName));
+        qa->setEnabled(hasRange);
+        qa->setToolTip(hasRange
+            ? tr("Filter to the %1 before the last timestamp in this tab (%2)")
+                  .arg(tr(def.text).toLower(),
+                       fullRange.second.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")))
+            : tr("The log has no timestamps yet"));
+        if (hasRange) {
+            const auto win = GoToLocation::lastTimeWindow(fullRange, def.ms);
+            connect(qa, &QAction::triggered, this, [this, win]() {
+                emit quickRangeRequested(win.first, win.second);
+            });
+        }
+    }
 
     menu->addSeparator();
     QAction* reset = menu->addAction(tr("Reset Time Filter"));

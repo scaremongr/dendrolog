@@ -327,6 +327,9 @@ public:
     // свободного текста — сама строка. Пусто — строки нет. Одна строка с
     // диска на индексном бэкенде, без сканирования.
     QString patternSourceText(int row) const;
+    // Метка времени строки row или её логической записи (U-66); невалидна, если
+    // ни у строки, ни у начала записи нет метки.
+    QDateTime recordTimestampAt(int row) const;
     // Пункты колонок: File Labels ▸ Name / Color Only / Hidden, Line Numbers,
     // Time Delta — с отметками по AppSettings; выбор пишет AppSettings и ini.
     // Общие у view и легенды файлов (FileLegend).
@@ -567,6 +570,8 @@ signals:
     // из контекстного меню. isStart == true → нижняя граница (From), иначе верхняя (To).
     // Таймстамп — выделенный в тексте либо, без такого выделения, метка строки.
     void timeFilterBoundRequested(const QDateTime& dt, bool isStart);
+    // Быстрый интервал времени вокруг строки (U-66): «Time Around This Line ▸».
+    void timeRangeFilterRequested(const QDateTime& from, const QDateTime& to);
 
     // Пункт контекстного меню над выделенным текстом (см. TextAction).
     // label — подпись правила шаблона (Pattern*, U-68): шаблон на виду.

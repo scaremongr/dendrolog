@@ -4,6 +4,7 @@
 #include "apptheme.h"
 #include "appsettings.h"
 #include "highlightpalette.h"
+#include "gotolocation.h"
 #include "lineclassifier.h"
 #include "messagetemplates.h"
 #include "newlinesindicator.h"
@@ -4753,6 +4754,43 @@ QMenu* LogListView::createContextMenu(const QPoint& vpPos, bool keyboard)
         connect(asEnd, &QAction::triggered, this,
                 [this, boundTime]() { emit timeFilterBoundRequested(boundTime, false); });
     }
+    if (haveRow) {
+        auto* logModel = qobject_cast<LogModel*>(model());
+        if (logModel) {
+            const QDateTime rowRecordTs = recordTimestampAt(row);
+            const RecordKey rowKey = logModel->keyAt(row);
+            if (!boundTime.isValid())
+                menu.addSeparator();
+            QMenu* aroundMenu = menu.addMenu(tr("Time Around This Line"));
+            aroundMenu->setObjectName(QStringLiteral("timeAroundLineMenu"));
+            aroundMenu->setEnabled(rowRecordTs.isValid());
+            struct RadiusDef { qint64 ms; const char* text; const char* objectName; };
+            static constexpr RadiusDef kRadii[] = {
+                { 10LL * 1000,      "\u00B1 10 s",  "timeAround10s" },
+                { 60LL * 1000,      "\u00B1 1 min", "timeAround1m" },
+                { 5LL * 60 * 1000,  "\u00B1 5 min", "timeAround5m" },
+            };
+            for (const RadiusDef& def : kRadii) {
+                QAction* act = aroundMenu->addAction(QString::fromUtf8(def.text));
+                act->setObjectName(QString::fromLatin1(def.objectName));
+                act->setEnabled(rowRecordTs.isValid());
+                if (rowRecordTs.isValid()) {
+                    const auto win = GoToLocation::windowAroundTime(rowRecordTs, def.ms);
+                    connect(act, &QAction::triggered, this, [this, win, rowKey]() {
+                        if (auto* m = qobject_cast<LogModel*>(model())) {
+                            const int now = rowKey.isValid() ? m->rowForKey(rowKey) : -1;
+                            if (now >= 0) {
+                                const int savedScroll = verticalScrollBar()->value();
+                                selectAsUserChoice(now);
+                                verticalScrollBar()->setValue(savedScroll);
+                            }
+                        }
+                        emit timeRangeFilterRequested(win.first, win.second);
+                    });
+                }
+            }
+        }
+    }
 
     // Закладка на строке под курсором (R-2): поставить / снять и заметка.
     if (haveRow && model() && m_bookmarkActions) {
@@ -4824,6 +4862,25 @@ QString LogListView::patternSourceText(int row) const
         return head->message();
     const QVector<std::shared_ptr<LogEntry>> lines = logModel->logicalRecordLines(entry, 1);
     return lines.isEmpty() || !lines.constFirst() ? entry->message() : lines.constFirst()->message();
+}
+
+QDateTime LogListView::recordTimestampAt(int row) const
+{
+    auto* logModel = qobject_cast<LogModel*>(model());
+    if (!logModel || row < 0 || row >= logModel->rowCount())
+        return {};
+    const QDateTime direct = logModel->visibleTimestampAt(row);
+    if (direct.isValid())
+        return direct;
+    const std::shared_ptr<LogEntry> entry = logModel->entryAt(row);
+    if (!entry || entry->isPlainText())
+        return {};
+    if (const auto& head = entry->recordHead(); head && head->timestamp().isValid())
+        return head->timestamp();
+    const QVector<std::shared_ptr<LogEntry>> lines = logModel->logicalRecordLines(entry, 1);
+    if (!lines.isEmpty() && lines.constFirst() && !lines.constFirst()->isPlainText())
+        return lines.constFirst()->timestamp();
+    return {};
 }
 
 void LogListView::focusInEvent(QFocusEvent* event) {

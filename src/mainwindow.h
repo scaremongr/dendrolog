@@ -157,6 +157,9 @@ private slots:
     // Протяжка по таймлайну: применить выделенный интервал к фильтру по
     // времени (поля дока Time Filter синхронизируются, док не поднимается).
     void onTimelineRangeSelected(const QDateTime& from, const QDateTime& to);
+    // Быстрый интервал времени (U-66): кнопки дока Time Filter, меню таймлайна
+    // и «Time Around This Line» ставят фильтр напрямую (без авто-сброса).
+    void applyQuickTimeFilter(const QDateTime& from, const QDateTime& to);
     void onApplyAllTextFiltersClicked(); // Apply из конструктора фильтров (активная вкладка)
     void onResetTextFiltersClicked();    // Reset — снять фильтры с активной вкладки
     void onApplyRowMarkersClicked();     // Apply из панели маркеров (активная вкладка)
@@ -271,6 +274,7 @@ private:
     QDateTimeEdit* m_timeFilterTo;
     QPushButton* m_applyTimeFilterButton;
     QPushButton* m_resetTimeFilterButton; // Added
+    QVector<QToolButton*> m_timeQuickButtons; // быстрые интервалы (U-66)
     QLabel* m_timeFilterInfoLabel = nullptr;  // диапазон лога и состояние фильтра
     QLabel* m_timeFilterErrorLabel = nullptr; // «From позже To» и т.п.
     // Поля From/To правил пользователь: пока нет — они следуют за вкладкой

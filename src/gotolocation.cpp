@@ -4,6 +4,7 @@
 #include "logmodel.h"
 
 #include <QRegularExpression>
+#include <limits>
 
 namespace GoToLocation {
 
@@ -155,6 +156,52 @@ GoToResult resolve(const LogModel& model, const GoToTarget& target, const LogFil
         ? (entry->sourceFile().get() == file && result.line == target.line)
         : (result.time == target.time);
     return result;
+}
+
+namespace {
+
+QDateTime shiftClamped(const QDateTime& base, qint64 deltaMs)
+{
+    if (!base.isValid())
+        return {};
+    const auto rep = base.timeRepresentation();
+    const QDateTime minBound(QDate(1, 1, 1), QTime(0, 0, 0, 0), rep);
+    const QDateTime maxBound(QDate(9999, 12, 31), QTime(23, 59, 59, 999), rep);
+    if (deltaMs < 0) {
+        const qint64 dist = minBound.msecsTo(base);
+        // При переполнении отрицания min int64 или выходе за 0001-01-01 — край.
+        if (deltaMs == std::numeric_limits<qint64>::min() || dist <= -deltaMs)
+            return minBound;
+        return base.addMSecs(deltaMs);
+    }
+    if (deltaMs > 0) {
+        const qint64 dist = base.msecsTo(maxBound);
+        if (dist <= deltaMs)
+            return maxBound;
+        return base.addMSecs(deltaMs);
+    }
+    return base;
+}
+
+} // namespace
+
+QPair<QDateTime, QDateTime> lastTimeWindow(const QPair<QDateTime, QDateTime>& fullRange,
+                                           qint64 durationMs)
+{
+    if (!fullRange.first.isValid() || !fullRange.second.isValid()
+        || fullRange.first > fullRange.second || durationMs <= 0) {
+        return {};
+    }
+    const QDateTime& to = fullRange.second;
+    const QDateTime from = shiftClamped(to, -durationMs);
+    return { from, to };
+}
+
+QPair<QDateTime, QDateTime> windowAroundTime(const QDateTime& center, qint64 radiusMs)
+{
+    if (!center.isValid() || radiusMs < 0)
+        return {};
+    return { shiftClamped(center, -radiusMs), shiftClamped(center, radiusMs) };
 }
 
 } // namespace GoToLocation

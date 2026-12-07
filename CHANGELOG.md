@@ -17,6 +17,14 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Quick time intervals in Time Filter, Timeline, and row menu** (U-66).
+  Added one-click **Last 5 min**, **15 min**, **1 h**, and **24 h** buttons
+  to the *Time Range Filter* dock and matching actions to the *Timeline*
+  context menu (all measured back from the active tab's last timestamp
+  `fullTimeRange`), plus **Time Around This Line ▸ ± 10 s / ± 1 min / ± 5 min**
+  in the log row context menu (falling back to the parent record's timestamp
+  on continuation lines while keeping the selected line in place on screen).
+
 - **Unapplied-changes indicator in Text Filters & Row Highlighters** (U-74).
   Editing, toggling, adding, or removing rules or row markers now
   highlights the panel's **Apply** button in the accent colour and

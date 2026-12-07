@@ -53,6 +53,7 @@
 #include "logviewwidget.h"
 #include "statisticspanel.h"
 #include "timelinehistogramwidget.h"
+#include "gotolocation.h"
 #include "welcomewidget.h"
 #include "logtabwidget.h"
 #include "logtabbar.h"
@@ -1684,18 +1685,33 @@ static void checkTimelineBarActions(TimelineHistogramWidget& timeline, LogModel*
         auto* reset = menu->findChild<QAction*>(QStringLiteral("timelineResetTimeFilter"));
         auto* compare = menu->findChild<QAction*>(QStringLiteral("timelineCompareInterval"));
         auto* compareFilter = menu->findChild<QAction*>(QStringLiteral("timelineCompareFilter"));
-        CHECK(show && copy && reset && compare && compareFilter, QStringLiteral("timeline menu: the five actions"));
-        if (show && copy && reset && compare && compareFilter) {
+        auto* q5 = menu->findChild<QAction*>(QStringLiteral("timelineQuickLast5m"));
+        auto* q15 = menu->findChild<QAction*>(QStringLiteral("timelineQuickLast15m"));
+        auto* q1h = menu->findChild<QAction*>(QStringLiteral("timelineQuickLast1h"));
+        auto* q24h = menu->findChild<QAction*>(QStringLiteral("timelineQuickLast24h"));
+        CHECK(show && copy && reset && compare && compareFilter && q5 && q15 && q1h && q24h,
+              QStringLiteral("timeline menu: all nine actions"));
+        if (show && copy && reset && compare && compareFilter && q5 && q15 && q1h && q24h) {
             const QList<QAction*> order = menu->actions();
-            CHECK(order.size() == 7 && order[0] == show && order[1] == copy && order[2]->isSeparator()
+            CHECK(order.size() == 12 && order[0] == show && order[1] == copy && order[2]->isSeparator()
                       && order[3] == compare && order[4] == compareFilter && order[5]->isSeparator()
-                      && order[6] == reset,
-                  QStringLiteral("timeline menu: order Show, Copy, —, Compare, Compare Filter, —, Reset"));
+                      && order[6] == q5 && order[7] == q15 && order[8] == q1h && order[9] == q24h
+                      && order[10]->isSeparator() && order[11] == reset,
+                  QStringLiteral("timeline menu: order Show, Copy, —, Compare, Compare Filter, —, Quick 4, —, Reset"));
             CHECK(show->isEnabled() && copy->isEnabled() && !reset->isEnabled() && compare->isEnabled()
-                      && !compareFilter->isEnabled(),
-                  QStringLiteral("timeline menu without a time filter: show %1, copy %2, reset %3, compare %4/%5")
+                      && !compareFilter->isEnabled() && q5->isEnabled() && q15->isEnabled()
+                      && q1h->isEnabled() && q24h->isEnabled(),
+                  QStringLiteral("timeline menu without a time filter: show %1, copy %2, reset %3, compare %4/%5, quick %6")
                       .arg(show->isEnabled()).arg(copy->isEnabled()).arg(reset->isEnabled())
-                      .arg(compare->isEnabled()).arg(compareFilter->isEnabled()));
+                      .arg(compare->isEnabled()).arg(compareFilter->isEnabled()).arg(q15->isEnabled()));
+            QVector<QPair<QDateTime, QDateTime>> quickRanges;
+            QObject::connect(&timeline, &TimelineHistogramWidget::quickRangeRequested, menu.get(),
+                             [&](const QDateTime& from, const QDateTime& to) { quickRanges.append({from, to}); });
+            q15->trigger();
+            const auto expected15m = GoToLocation::lastTimeWindow(model->fullTimeRange(), 15LL * 60 * 1000);
+            CHECK(quickRanges.size() == 1 && quickRanges[0].first == expected15m.first
+                      && quickRanges[0].second == expected15m.second,
+                  QStringLiteral("timeline menu: Last 15 min emits exact quickRangeRequested"));
             // F-24: сравнение корзины — её границы.
             QVector<QPair<QDateTime, QDateTime>> compared;
             QObject::connect(&timeline, &TimelineHistogramWidget::compareRequested, menu.get(),
@@ -1770,7 +1786,7 @@ static void checkTimelineBarActions(TimelineHistogramWidget& timeline, LogModel*
         bool anyEnabled = false;
         for (QAction* a : actions)
             anyEnabled = anyEnabled || (!a->isSeparator() && a->isEnabled());
-        CHECK(actions.size() == 7 && !anyEnabled, QStringLiteral("timeline menu without a model has enabled actions"));
+        CHECK(actions.size() == 12 && !anyEnabled, QStringLiteral("timeline menu without a model has enabled actions"));
     }
 
     // Esc во время протяжки: фильтр не меняется, выделение исчезает.

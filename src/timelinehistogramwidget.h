@@ -176,6 +176,10 @@ signals:
     // закладке id вкладки (LogViewWidget::goToBookmarkId).
     void bookmarkActivated(int id);
 
+    // Быстрый интервал времени из меню таймлайна (U-66): применяется как есть
+    // без авто-сброса, даже если лог короче выбранной длительности.
+    void quickRangeRequested(const QDateTime& from, const QDateTime& to);
+
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
