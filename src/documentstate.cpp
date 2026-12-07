@@ -388,6 +388,8 @@ QJsonObject TabState::toJson() const
     QJsonObject json;
     json.insert(QStringLiteral("format"), QLatin1String(kFormatName));
     json.insert(QStringLiteral("version"), kFormatVersion);
+    if (!title.isEmpty())
+        json.insert(QStringLiteral("title"), title);
     QJsonArray list;
     for (const TabSource& s : sources)
         list.append(s.toJson());
@@ -408,6 +410,13 @@ std::optional<TabState> TabState::fromJson(const QJsonObject& json, QString* err
         return fail(error, QStringLiteral("unsupported tab state version"));
     TabState s;
     QString why;
+
+    const QJsonValue titleVal = json.value(QLatin1String("title"));
+    if (!titleVal.isUndefined()) {
+        if (!titleVal.isString())
+            return fail(error, QStringLiteral("bad title"));
+        s.title = titleVal.toString();
+    }
 
     const QJsonValue sources = json.value(QLatin1String("sources"));
     if (!sources.isArray())

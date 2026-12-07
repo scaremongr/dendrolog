@@ -15,6 +15,10 @@ LogTabWidget::LogTabWidget(QWidget* parent)
             this, &LogTabWidget::tabContextMenuRequested);
     connect(m_bar, &LogTabBar::mergeTabsRequested,
             this, &LogTabWidget::mergeTabsRequested);
+    connect(m_bar, &LogTabBar::tabRenameRequested,
+            this, &LogTabWidget::tabRenameRequested);
+    connect(m_bar, &LogTabBar::tabRenamed,
+            this, &LogTabWidget::tabRenamed);
 }
 
 void LogTabWidget::tabInserted(int index)

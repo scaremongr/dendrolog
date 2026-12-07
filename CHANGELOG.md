@@ -17,6 +17,14 @@ All notable changes to DendroLog are documented here. The format follows
 
 ### Added
 
+- **Custom tab names (inline rename)** (U-64). Double-clicking a tab label or
+  choosing **Rename Tab…** in its context menu opens an inline editor (`Enter`
+  or focus loss commits, `Esc` cancels, empty text reverts to the automatic
+  file-based title while keeping full file tooltips and U-50 activity dots
+  aligned). Custom tab names persist in `TabState` across sessions, previous
+  session restore, and **Reopen Closed Tab** (`Ctrl+Shift+T`), without being
+  written into per-file memory.
+
 - **Same time in another tab** (U-26). Added **Go → Same Time in Another Tab…**
   (registered in `ShortcutManager`) and the **Same Time in Tab ▸** row context
   submenu to jump to the first visible line at or after the selected line's

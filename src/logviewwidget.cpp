@@ -3014,9 +3014,22 @@ void LogViewWidget::handleQuickSearchFinished(int row)
 // Состояние вкладки вне вкладки (R-4, documentstate.h)
 // ---------------------------------------------------------------------------
 
+void LogViewWidget::setCustomTitle(const QString& title)
+{
+    QString clean = title;
+    clean.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    clean.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    clean = clean.trimmed();
+    if (m_customTitle == clean)
+        return;
+    m_customTitle = clean;
+    emit customTitleChanged(m_customTitle);
+}
+
 TabState LogViewWidget::captureState() const
 {
     TabState state;
+    state.title = m_customTitle;
     const RecordLocator& locator = m_model->recordLocator();
     QHash<QString, int> sourceIndex; // путь файла → индекс в state.sources
     for (const LogFilePtr& lf : m_loadedFiles) {
@@ -3132,8 +3145,10 @@ LogViewWidget::StateApplyReport LogViewWidget::applyState(const TabState& state,
 {
     StateApplyReport report;
     const ViewState& view = state.view;
-    if (!m_memoryApplying) // память файла — не снимок: вкладка с её файлом и так не пуста
+    if (!m_memoryApplying) { // память файла — не снимок: вкладка с её файлом и так не пуста
         m_fromState = true;
+        setCustomTitle(state.title);
+    }
 
     // Схема полей (F-5) — до фильтров: правила привязываются к схеме вкладки.
     // Ищет её в каталоге и ставит FieldSchemaController (синхронно).

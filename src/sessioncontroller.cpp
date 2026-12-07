@@ -112,12 +112,16 @@ SessionController::OpenResult SessionController::openTabs(SessionState state, co
             emit reportChanged();
         });
 
-        QStringList names;
-        for (const TabSource& s : tab.sources)
-            names << QFileInfo(s.source.path).fileName();
+        QString baseTitle = tab.title.trimmed();
+        if (baseTitle.isEmpty()) {
+            QStringList names;
+            for (const TabSource& s : tab.sources)
+                names << QFileInfo(s.source.path).fileName();
+            baseTitle = names.join(QStringLiteral(", "));
+        }
         const QString title = numbered
-            ? QStringLiteral("%1: %2").arg(i + 1).arg(names.join(QStringLiteral(", ")))
-            : names.join(QStringLiteral(", "));
+            ? QStringLiteral("%1: %2").arg(i + 1).arg(baseTitle)
+            : baseTitle;
 
         const LogViewWidget::StateApplyReport applied =
             view->applyState(tab, LogViewWidget::StateFilters::Apply);

@@ -20,6 +20,8 @@ public:
 signals:
     void tabContextMenuRequested(int index, const QPoint& globalPos);
     void mergeTabsRequested(int fromIndex, int toIndex);
+    void tabRenameRequested(int index);
+    void tabRenamed(int index, const QString& newTitle);
     // Вкладка добавлена или убрана (в т.ч. закрыта последняя) — окно
     // переключает стартовый экран и заглушку «нет вкладок».
     void tabCountChanged(int count);

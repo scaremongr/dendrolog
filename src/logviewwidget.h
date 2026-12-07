@@ -226,6 +226,9 @@ public:
     // Per-tab auto-reload. Default is taken from AppSettings at construction time.
     bool autoReload() const { return m_autoReload; }
     void setAutoReload(bool enabled);
+    // Своё имя вкладки (U-64); пусто — автоматическое имя по файлам.
+    QString customTitle() const { return m_customTitle; }
+    void setCustomTitle(const QString& title);
 
     // Идёт ли по вкладке фоновая загрузка данных: первичный разбор/индексация
     // либо дочитывание хвоста. Потребители (панель статистики) используют это,
@@ -547,6 +550,8 @@ signals: // Сигналы, которые LogViewWidget будет пробра
     void bookmarkNoteEditRequested(int bookmarkId, bool created);
     // Быстрый интервал времени вокруг строки (U-66): «Time Around This Line ▸».
     void timeRangeFilterRequested(const QDateTime& from, const QDateTime& to);
+    // Своё имя вкладки изменилось (U-64).
+    void customTitleChanged(const QString& title);
 
 private slots:
     void handleEntriesParsed(const QVector<std::shared_ptr<LogEntry>>& entriesBatch, const LogFilePtr& parsedLogFile);
@@ -1000,6 +1005,7 @@ private:
         quint64 userActions = 0;
     };
     HiddenTarget m_hiddenTarget;
+    QString m_customTitle;
 };
 
 #endif // LOGVIEWWIDGET_H

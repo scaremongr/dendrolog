@@ -166,6 +166,9 @@ struct TabState {
     static constexpr int kFormatVersion = 1;
     static constexpr char kFormatName[] = "dendrolog-tab-state";
 
+    // Своё имя вкладки (U-64); пусто — автоматическое имя по файлам.
+    // Необязательный ключ «title» (версия формата не растёт; в память файла не пишется).
+    QString title;
     QVector<TabSource> sources;     // в порядке файлов вкладки
     QVector<BookmarkState> bookmarks;
     ViewState view;

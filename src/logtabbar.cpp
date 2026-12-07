@@ -3,6 +3,9 @@
 #include "apptheme.h"
 
 #include <QApplication>
+#include <QFocusEvent>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QContextMenuEvent>
 #include <QPaintEvent>
@@ -109,8 +112,121 @@ void LogTabBar::resetDragState()
     m_insertIndex = -1;
 }
 
+QRect LogTabBar::renameEditorRect(int index) const
+{
+    const QRect tab = tabRect(index);
+    if (!tab.isValid())
+        return {};
+    QRect text = tabTextRect(index);
+    if (!text.isValid() || text.isEmpty())
+        text = tab.adjusted(6, 2, -6, -2);
+    const int hintH = m_renameEdit ? m_renameEdit->sizeHint().height() : tab.height() - 2;
+    const int h = qBound(18, hintH, qMax(18, tab.height() - 2));
+    const int y = tab.top() + (tab.height() - h) / 2;
+    const int left = qBound(2, text.left() - 2, qMax(2, width() - 40));
+    int right = qMin(width() - 2, qMax(text.right() + 8, left + 120));
+    if (QWidget* closeBtn = tabButton(index, QTabBar::RightSide); closeBtn && closeBtn->isVisible()) {
+        const int btnLeft = closeBtn->geometry().left() - 2;
+        if (btnLeft >= left + 80)
+            right = qMin(right, btnLeft);
+    }
+    if (right <= left + 20)
+        right = qMin(width() - 2, left + 80);
+    return QRect(left, y, qMax(20, right - left), h);
+}
+
+void LogTabBar::beginRenameTab(int index, const QString& initialText)
+{
+    if (m_renameEdit)
+        finishRename(false);
+    if (index < 0 || index >= count())
+        return;
+
+    auto* edit = new QLineEdit(this);
+    edit->setObjectName(QStringLiteral("tabRenameEdit"));
+    edit->setFrame(true);
+    edit->setPlaceholderText(tr("Auto name"));
+    edit->setText(initialText);
+    edit->selectAll();
+    m_renameEdit = edit;
+    m_renameIndex = index;
+    edit->setGeometry(renameEditorRect(index));
+    edit->installEventFilter(this);
+    edit->show();
+    edit->raise();
+    edit->setFocus(Qt::OtherFocusReason);
+}
+
+void LogTabBar::cancelRenameTab()
+{
+    finishRename(false);
+}
+
+void LogTabBar::finishRename(bool commit)
+{
+    if (m_finishingRename || !m_renameEdit)
+        return;
+    m_finishingRename = true;
+    QPointer<QLineEdit> edit = m_renameEdit;
+    const int idx = m_renameIndex;
+    const QString text = edit ? edit->text() : QString();
+    m_renameEdit.clear();
+    m_renameIndex = -1;
+    if (edit) {
+        edit->removeEventFilter(this);
+        edit->setObjectName(QString());
+        edit->hide();
+        edit->deleteLater();
+    }
+    m_finishingRename = false;
+    if (commit && idx >= 0 && idx < count())
+        emit tabRenamed(idx, text);
+}
+
+bool LogTabBar::eventFilter(QObject* obj, QEvent* event)
+{
+    if (obj && obj == m_renameEdit) {
+        if (event->type() == QEvent::KeyPress) {
+            auto* key = static_cast<QKeyEvent*>(event);
+            if (key->key() == Qt::Key_Escape) {
+                finishRename(false);
+                return true;
+            }
+            if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+                finishRename(true);
+                return true;
+            }
+        } else if (event->type() == QEvent::FocusOut) {
+            auto* focus = static_cast<QFocusEvent*>(event);
+            if (focus->reason() != Qt::PopupFocusReason)
+                finishRename(true);
+        }
+    }
+    return QTabBar::eventFilter(obj, event);
+}
+
+void LogTabBar::tabRemoved(int index)
+{
+    QTabBar::tabRemoved(index);
+    if (m_renameEdit)
+        finishRename(false);
+}
+
+void LogTabBar::tabLayoutChange()
+{
+    QTabBar::tabLayoutChange();
+    if (m_renameEdit) {
+        if (m_renameIndex >= 0 && m_renameIndex < count())
+            m_renameEdit->setGeometry(renameEditorRect(m_renameIndex));
+        else
+            finishRename(false);
+    }
+}
+
 void LogTabBar::mousePressEvent(QMouseEvent* event)
 {
+    if (m_renameEdit)
+        finishRename(true);
     if (event->button() == Qt::LeftButton) {
         m_pressIndex  = tabAt(event->pos());
         m_pressPos    = event->pos();
@@ -218,8 +334,32 @@ void LogTabBar::mouseReleaseEvent(QMouseEvent* event)
     QTabBar::mouseReleaseEvent(event);
 }
 
+void LogTabBar::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton) {
+        const int idx = tabAt(event->pos());
+        if (idx >= 0) {
+            for (QTabBar::ButtonPosition side : { QTabBar::LeftSide, QTabBar::RightSide }) {
+                if (QWidget* btn = tabButton(idx, side); btn && btn->isVisible()) {
+                    if (btn->geometry().contains(event->pos())) {
+                        QTabBar::mouseDoubleClickEvent(event);
+                        return;
+                    }
+                }
+            }
+            resetDragState();
+            emit tabRenameRequested(idx);
+            event->accept();
+            return;
+        }
+    }
+    QTabBar::mouseDoubleClickEvent(event);
+}
+
 void LogTabBar::contextMenuEvent(QContextMenuEvent* event)
 {
+    if (m_renameEdit)
+        finishRename(true);
     const int idx = tabAt(event->pos());
     if (idx >= 0) {
         emit tabContextMenuRequested(idx, event->globalPos());

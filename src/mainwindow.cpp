@@ -1027,6 +1027,10 @@ MainWindow::MainWindow(QWidget *parent)
                 this, &MainWindow::onTabContextMenu);
         connect(ui->tabWidget, &LogTabWidget::mergeTabsRequested,
                 this, &MainWindow::mergeTabs);
+        connect(ui->tabWidget, &LogTabWidget::tabRenameRequested,
+                this, &MainWindow::beginRenameTab);
+        connect(ui->tabWidget, &LogTabWidget::tabRenamed,
+                this, &MainWindow::onTabRenamed);
         // Нет вкладок — стартовый экран вместо пустой рамки.
         connect(ui->tabWidget, &LogTabWidget::tabCountChanged,
                 this, &MainWindow::updateWelcomeVisibility);
@@ -2480,6 +2484,7 @@ LogViewWidget* MainWindow::createLogViewWidget()
     // и флаг авто-обновления, который могла поставить память.
     view->setFileMemory(m_fileMemory.get());
     connect(view, &LogViewWidget::commandStateChanged, this, [this, view]() { updateTabLabel(view); });
+    connect(view, &LogViewWidget::customTitleChanged, this, [this, view]() { updateTabLabel(view); });
     // Отметка активности на ярлыке (U-50): копится, пока вкладка не
     // активна; активной её делает onCurrentTabChanged.
     view->setActivityWatched(false);
@@ -3615,6 +3620,11 @@ void MainWindow::updateTabLabel(LogViewWidget* view)
     } else {
         text = tr("Logs");
     }
+    if (!view->customTitle().isEmpty()) {
+        text = view->customTitle();
+        if (isStream && !view->commands().isEmpty() && !view->commands().first()->isRunning())
+            text += QStringLiteral(" \u25A0");
+    }
     if (view->autoReload())
         tip += QStringLiteral("\n\n") + tr("Auto-reload is on for this tab.");
     // Дописано, пока вкладку не видели (U-50): строка подсказки и точка.
@@ -3629,14 +3639,14 @@ void MainWindow::updateTabLabel(LogViewWidget* view)
         tip += QStringLiteral("\n\n") + line;
         mark = activity.errors > 0 ? LogTabBar::Activity::Errors : LogTabBar::Activity::Lines;
     }
-    if (auto* bar = ui->tabWidget->logTabBar())
-        bar->setTabActivity(idx, mark);
     ui->tabWidget->setTabText(idx, text);
     ui->tabWidget->setTabToolTip(idx, tip);
     // Вкладки с авто-обновлением отмечены значком — видно, какие логи «живые».
     ui->tabWidget->setTabIcon(idx, view->autoReload()
         ? tintedIcon(QStringLiteral(":/icons/autoreload.svg"), AppTheme::instance().logInfo)
         : QIcon());
+    if (auto* bar = ui->tabWidget->logTabBar())
+        bar->setTabActivity(idx, mark);
 }
 
 void MainWindow::mergeTabs(int fromIndex, int toIndex)
@@ -3730,6 +3740,7 @@ void MainWindow::onTabContextMenu(int index, const QPoint& globalPos)
 
     const int total = ui->tabWidget->count();
     auto* view = qobject_cast<LogViewWidget*>(ui->tabWidget->widget(index));
+    QPointer<LogViewWidget> viewGuard(view);
     const bool hasFile = view && !view->loadedFiles().isEmpty();
 
     QMenu menu(this);
@@ -3737,6 +3748,9 @@ void MainWindow::onTabContextMenu(int index, const QPoint& globalPos)
     QAction* actCloseOthers = menu.addAction(tr("Close Others"));
     QAction* actCloseRight  = menu.addAction(tr("Close Tabs to the Right"));
     QAction* actCloseAll    = menu.addAction(tr("Close All"));
+    menu.addSeparator();
+    QAction* actRename      = menu.addAction(tr("Rename Tab…"));
+    actRename->setObjectName(QStringLiteral("tabRenameAction"));
     menu.addSeparator();
     QAction* actReveal      = menu.addAction(tr("Open Containing Folder"));
     QAction* actCopyPath    = menu.addAction(tr("Copy Full Path"));
@@ -3758,9 +3772,43 @@ void MainWindow::onTabContextMenu(int index, const QPoint& globalPos)
     else if (chosen == actCloseOthers)               closeOtherTabs(index);
     else if (chosen == actCloseRight)                closeTabsToRight(index);
     else if (chosen == actCloseAll)                  closeAllTabs();
+    else if (chosen == actRename) {
+        const int liveIdx = viewGuard ? ui->tabWidget->indexOf(viewGuard.data()) : -1;
+        if (liveIdx >= 0)
+            beginRenameTab(liveIdx);
+    }
     else if (chosen == actReveal)                    revealTabFile(index);
     else if (chosen == actCopyPath)                  copyTabPath(index);
     else if (actMergeAll && chosen == actMergeAll)   mergeAllTabsInto(index);
+}
+
+void MainWindow::beginRenameTab(int index)
+{
+    if (!ui->tabWidget || index < 0 || index >= ui->tabWidget->count())
+        return;
+    auto* view = qobject_cast<LogViewWidget*>(ui->tabWidget->widget(index));
+    auto* bar = ui->tabWidget->logTabBar();
+    if (!view || !bar)
+        return;
+    const QString initial = view->customTitle().isEmpty()
+        ? ui->tabWidget->tabText(index) : view->customTitle();
+    bar->beginRenameTab(index, initial);
+}
+
+void MainWindow::onTabRenamed(int index, const QString& newTitle)
+{
+    if (!ui->tabWidget || index < 0 || index >= ui->tabWidget->count())
+        return;
+    auto* view = qobject_cast<LogViewWidget*>(ui->tabWidget->widget(index));
+    if (!view)
+        return;
+    QString clean = newTitle;
+    clean.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    clean.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    clean = clean.trimmed();
+    if (view->customTitle().isEmpty() && clean == ui->tabWidget->tabText(index))
+        return;
+    view->setCustomTitle(clean);
 }
 
 void MainWindow::on_actionOpen_triggered()

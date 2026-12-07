@@ -315,6 +315,41 @@ static void checkFormat()
               QStringLiteral("правило без ключа label — без подписи"));
     }
 
+    // Своё имя вкладки (U-64): необязательный ключ «title» только при непустом
+    // имени; снимок без него читается с пустым именем; в FileMemory не пишется.
+    {
+        CHECK(!json.contains("title"), QStringLiteral("U-64: эталон без ключа title"));
+        TabState named = golden;
+        named.title = QStringLiteral("API (prod)");
+        const QJsonObject namedJson = named.toJson();
+        CHECK(namedJson.value("title").toString() == QStringLiteral("API (prod)"),
+              QStringLiteral("U-64: ключ title пишется в TabState"));
+        const auto namedBack = TabState::fromJson(bytesToObject(objectToBytes(namedJson)), &error);
+        CHECK(namedBack && namedBack->title == QStringLiteral("API (prod)")
+                  && namedBack->toJson() == namedJson,
+              QStringLiteral("U-64: круговой проход TabState с title"));
+
+        SessionState ses;
+        ses.tabs = { named };
+        ses.activeTab = 0;
+        const auto sesBack = SessionState::fromJson(
+            bytesToObject(objectToBytes(ses.toJson())), &error);
+        CHECK(sesBack && sesBack->tabs.size() == 1
+                  && sesBack->tabs[0].title == QStringLiteral("API (prod)"),
+              QStringLiteral("U-64: круговой проход title внутри SessionState"));
+
+        QJsonObject badTitle = namedJson;
+        badTitle.insert("title", 42);
+        refusedWith(badTitle, QStringLiteral("нестроковый title"));
+
+        FileMemory mem;
+        mem.source = golden.sources.first();
+        mem.view = golden.view;
+        const QJsonObject memJson = mem.toJson();
+        CHECK(!memJson.contains("title") && mem.toTabState().title.isEmpty(),
+              QStringLiteral("U-64: имя вкладки не попадает в FileMemory"));
+    }
+
     // Эталон версии 1.
     g_context = QStringLiteral("эталон версии 1");
     QFile file(QStringLiteral(DOCUMENT_STATE_TEST_DIR "/tab-state-v1.json"));

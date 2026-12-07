@@ -596,6 +596,9 @@ private:
     void updateTabLabel(LogViewWidget* view);
     // Построить и показать контекстное меню заголовка вкладки index.
     void onTabContextMenu(int index, const QPoint& globalPos);
+    // Своё имя вкладки (U-64): правка на месте и применение нового имени.
+    void beginRenameTab(int index);
+    void onTabRenamed(int index, const QString& newTitle);
     // Переход к тому же времени в другой вкладке (U-26).
     QVector<LogListView::SameTimeTabTarget> sameTimeTargetsFor(LogViewWidget* exclude) const;
     void jumpToSameTimeInTab(LogViewWidget* sourceView, LogViewWidget* targetView,

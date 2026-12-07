@@ -66,6 +66,7 @@
 #include "schemasamplemodel.h"
 #include "secretstore.h"
 #include "linetemplate.h"
+#include "sessionfile.h"
 #include "sessionreportdialog.h"
 #include "shortcutmanager.h"
 #include "singleinstance.h"
@@ -7556,6 +7557,189 @@ void scenarioClipboardTab(MainWindow& win)
     QApplication::processEvents();
 }
 
+void scenarioCustomTabName(MainWindow& win, const QDir& dir, bool indexed)
+{
+    section(QStringLiteral("U-64: custom tab name (%1)")
+                .arg(indexed ? QLatin1String("indexed") : QLatin1String("resident")));
+    const QString suffix = indexed ? QStringLiteral("idx") : QStringLiteral("res");
+    const QString logPath = testdocs::writeFile(
+        dir, QStringLiteral("rename-tab-%1.log").arg(suffix),
+        QByteArrayLiteral(
+            "2026-03-05 12:00:00.000 [main] INFO - initial line 1\n"
+            "2026-03-05 12:00:01.000 [main] INFO - initial line 2\n"));
+    const QString sesPath = dir.filePath(QStringLiteral("rename-tab-%1.dlsession").arg(suffix));
+    QFile::remove(sesPath);
+
+    QWidget* prevCurrent = tabs(win)->currentWidget();
+    const int tabsBefore = tabs(win)->count();
+    win.openCommandLine(OpenRouting::parseCommandLine({logPath}));
+    const int openIdx = tabIndexForFile(win, logPath);
+    check(openIdx >= 0 && waitAllLoaded(win), QStringLiteral("U-64: temp log opens"));
+    if (openIdx < 0)
+        return;
+
+    tabs(win)->setCurrentIndex(openIdx);
+    QApplication::processEvents();
+    LogTabBar* bar = tabs(win)->logTabBar();
+    LogViewWidget* tab = currentTab(win);
+    const QString autoName = QFileInfo(logPath).fileName();
+    check(bar && tab && tabs(win)->tabText(openIdx) == autoName && tab->customTitle().isEmpty(),
+          QStringLiteral("U-64: initial tab title is auto file name (%1)").arg(tabs(win)->tabText(openIdx)));
+
+    // 1) Rename via tab context menu -> Rename Tab...
+    bool picked = false;
+    pickMenuItem(QStringLiteral("Rename Tab"), &picked);
+    tabContextMenu(win, openIdx);
+    g_driver->dropExpectations();
+    check(picked, QStringLiteral("U-64: Rename Tab menu item triggered"));
+
+    auto findRenameEdit = [bar]() -> QLineEdit* {
+        if (!bar)
+            return nullptr;
+        for (QLineEdit* edit : bar->findChildren<QLineEdit*>(QStringLiteral("tabRenameEdit")))
+            if (edit->isVisible())
+                return edit;
+        return nullptr;
+    };
+    check(waitFor([&]() { return findRenameEdit() != nullptr; }, 3000),
+          QStringLiteral("U-64: inline editor opens from context menu"));
+    if (QLineEdit* edit = findRenameEdit()) {
+        edit->selectAll();
+        QTest::keyClicks(edit, QStringLiteral("Backend API"));
+        QTest::keyClick(edit, Qt::Key_Return);
+    }
+    check(waitFor([&]() {
+              const int idx = tabs(win)->indexOf(tab);
+              return idx >= 0 && !bar->isRenamingTab()
+                  && tabs(win)->tabText(idx) == QStringLiteral("Backend API")
+                  && tab->customTitle() == QStringLiteral("Backend API");
+          }, 3000),
+          QStringLiteral("U-64: Enter commits custom title"));
+    {
+        const int idx = tabs(win)->indexOf(tab);
+        check(idx >= 0 && tabs(win)->tabToolTip(idx).contains(QDir::toNativeSeparators(logPath)),
+              QStringLiteral("U-64: tooltip preserves full file path after rename"));
+    }
+
+    // 2) Double-click opens inline editor, Esc cancels without modifying title.
+    {
+        const int idx = tabs(win)->indexOf(tab);
+        tabs(win)->setCurrentIndex(idx);
+        QApplication::processEvents();
+        const QRect textR = bar->tabTextRect(idx);
+        const QPoint clickPos = textR.isValid() && bar->rect().contains(textR.center())
+            ? textR.center() : bar->tabRect(idx).center();
+        QTest::mouseDClick(bar, Qt::LeftButton, Qt::NoModifier, clickPos);
+        check(waitFor([&]() { return findRenameEdit() != nullptr; }, 3000),
+              QStringLiteral("U-64: double-click opens inline editor"));
+        if (QLineEdit* edit = findRenameEdit()) {
+            edit->selectAll();
+            QTest::keyClicks(edit, QStringLiteral("Discard Me"));
+            QTest::keyClick(edit, Qt::Key_Escape);
+        }
+        check(waitFor([&]() { return !bar->isRenamingTab(); }, 3000)
+                  && tabs(win)->tabText(tabs(win)->indexOf(tab)) == QStringLiteral("Backend API")
+                  && tab->customTitle() == QStringLiteral("Backend API"),
+              QStringLiteral("U-64: Esc cancels inline rename"));
+    }
+
+    // 3) Reopen closed tab (Ctrl+Shift+T) restores custom title.
+    tabs(win)->setCurrentWidget(tab);
+    command(win, QStringLiteral("closeTab"))->trigger();
+    check(waitFor([&]() { return tabs(win)->count() == tabsBefore; }, 5000),
+          QStringLiteral("U-64: closed renamed tab"));
+    pressCommand(win, QStringLiteral("reopenTab"));
+    check(waitFor([&]() {
+              return tabs(win)->count() == tabsBefore + 1 && tabIndexForFile(win, logPath) >= 0;
+          }, 5000) && waitAllLoaded(win),
+          QStringLiteral("U-64: Ctrl+Shift+T reopens renamed tab"));
+    tab = qobject_cast<LogViewWidget*>(tabs(win)->widget(tabIndexForFile(win, logPath)));
+    check(tab && tab->customTitle() == QStringLiteral("Backend API")
+              && tabs(win)->tabText(tabs(win)->indexOf(tab)) == QStringLiteral("Backend API"),
+          QStringLiteral("U-64: Ctrl+Shift+T preserves custom title"));
+
+    // 4) Session save/restore preserves custom title.
+    if (tab) {
+        SessionState ses;
+        ses.tabs = { tab->captureState() };
+        ses.activeTab = 0;
+        check(SessionFile::save(sesPath, ses), QStringLiteral("U-64: session file saved"));
+        tabs(win)->setCurrentWidget(tab);
+        command(win, QStringLiteral("closeTab"))->trigger();
+        check(waitFor([&]() { return tabs(win)->count() == tabsBefore; }, 5000),
+              QStringLiteral("U-64: tab closed before opening session"));
+        win.openSessionFile(sesPath);
+        check(waitFor([&]() {
+                  return tabs(win)->count() == tabsBefore + 1 && tabIndexForFile(win, logPath) >= 0;
+              }, 5000) && waitAllLoaded(win),
+              QStringLiteral("U-64: session opens renamed tab"));
+        tab = qobject_cast<LogViewWidget*>(tabs(win)->widget(tabIndexForFile(win, logPath)));
+        check(tab && tab->customTitle() == QStringLiteral("Backend API")
+                  && tabs(win)->tabText(tabs(win)->indexOf(tab)) == QStringLiteral("Backend API"),
+              QStringLiteral("U-64: session restores custom title"));
+    }
+
+    // 5) U-50 activity dot on background renamed tab stays outside textRect.
+    if (tab && tabs(win)->count() > 1) {
+        const int idx = tabs(win)->indexOf(tab);
+        const int otherIdx = (idx == 0) ? 1 : 0;
+        tab->setAutoReload(true);
+        tabs(win)->setCurrentIndex(otherIdx);
+        QApplication::processEvents();
+        testdocs::appendToFile(
+            logPath,
+            QByteArrayLiteral("2026-03-05 12:00:05.000 [main] ERROR - tail line on renamed tab\n"));
+        check(waitFor([&]() {
+                  return tab->model()->totalLineCount() == 3
+                      && !tab->isLoading()
+                      && bar->tabActivity(tabs(win)->indexOf(tab)) == LogTabBar::Activity::Errors;
+              }, 15000),
+              QStringLiteral("U-64: background renamed tab gets U-50 error activity dot"));
+        const int curIdx = tabs(win)->indexOf(tab);
+        const QRect markR = bar->activityMarkRect(curIdx);
+        const QRect textR = bar->tabTextRect(curIdx);
+        check(!markR.isEmpty() && bar->tabRect(curIdx).contains(markR) && !markR.intersects(textR),
+              QStringLiteral("U-64: U-50 dot stays in tab left margin without overlapping renamed text"));
+        tab->setAutoReload(false);
+        tabs(win)->setCurrentIndex(curIdx);
+        QApplication::processEvents();
+        check(bar->tabActivity(tabs(win)->indexOf(tab)) == LogTabBar::Activity::None,
+              QStringLiteral("U-64: switching to renamed tab clears activity dot"));
+    }
+
+    // 6) Empty string restores automatic file name.
+    if (tab) {
+        const int idx = tabs(win)->indexOf(tab);
+        tabs(win)->setCurrentIndex(idx);
+        QApplication::processEvents();
+        const QRect textR = bar->tabTextRect(idx);
+        const QPoint clickPos = textR.isValid() && bar->rect().contains(textR.center())
+            ? textR.center() : bar->tabRect(idx).center();
+        QTest::mouseDClick(bar, Qt::LeftButton, Qt::NoModifier, clickPos);
+        check(waitFor([&]() { return findRenameEdit() != nullptr; }, 3000),
+              QStringLiteral("U-64: double-click opens editor for reset"));
+        if (QLineEdit* edit = findRenameEdit()) {
+            edit->clear();
+            QTest::keyClick(edit, Qt::Key_Return);
+        }
+        check(waitFor([&]() {
+                  const int live = tabs(win)->indexOf(tab);
+                  return live >= 0 && !bar->isRenamingTab()
+                      && tab->customTitle().isEmpty()
+                      && tabs(win)->tabText(live) == autoName;
+              }, 3000),
+              QStringLiteral("U-64: empty title restores auto name (%1)")
+                  .arg(tabs(win)->tabText(tabs(win)->indexOf(tab))));
+        tabs(win)->setCurrentWidget(tab);
+        command(win, QStringLiteral("closeTab"))->trigger();
+    }
+    check(waitFor([&]() { return tabs(win)->count() == tabsBefore; }, 5000),
+          QStringLiteral("U-64: temp tab closes"));
+    if (prevCurrent && tabs(win)->indexOf(prevCurrent) >= 0)
+        tabs(win)->setCurrentWidget(prevCurrent);
+    QApplication::processEvents();
+}
+
 int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
 {
     const QString backend = indexed ? QStringLiteral("indexed") : QStringLiteral("resident");
@@ -7651,6 +7835,7 @@ int runBackend(const QDir& root, bool indexed, const QString& instanceKey)
         scenarioSameTimeInTab(win, dir, indexed);
         scenarioTimeGapJump(win, dir, indexed);
         scenarioClipboardTab(win);
+        scenarioCustomTabName(win, dir, indexed);
         section(QStringLiteral("shortcuts: every one fires"));
         checkEveryShortcutFires(win, QStringLiteral("toolbars shown"));
         checkEveryShortcutFires(win, QStringLiteral("toolbars hidden"), /*hideToolBars=*/true);
