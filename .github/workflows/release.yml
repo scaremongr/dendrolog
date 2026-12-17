@@ -121,14 +121,105 @@ jobs:
         with:
           ref: ${{ needs.verify-version.outputs.sha }}
 
-      # Текст релиза — раздел этой версии из CHANGELOG.md (без заголовка).
+      # Текст релиза — компактная выжимка раздела этой версии из CHANGELOG.md:
+      # вводный абзац, однострочные заголовки пунктов по ### и ссылка на CHANGELOG.md.
       - name: Release notes from CHANGELOG
         run: |
-          awk -v head="## [$VERSION]" '
-            index($0, head) == 1 { on = 1; next }
-            on && index($0, "## [") == 1 { exit }
-            on { print }
-          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          version = os.environ["VERSION"]
+          repo = os.environ.get("GITHUB_REPOSITORY", "scaremongr/dendrolog")
+          out_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "release-notes.md"
+
+          lines = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          head = f"## [{version}]"
+          section = []
+          in_section = False
+          for line in lines:
+              if line.startswith(head):
+                  in_section = True
+                  continue
+              if in_section and line.startswith("## ["):
+                  break
+              if in_section:
+                  section.append(line)
+
+          intro = []
+          subsections = []
+          current_title = None
+          current_lines = None
+          for line in section:
+              if line.startswith("### "):
+                  current_title = line.strip()
+                  current_lines = []
+                  subsections.append((current_title, current_lines))
+              elif current_lines is not None:
+                  current_lines.append(line)
+              else:
+                  intro.append(line)
+
+          while intro and not intro[0].strip():
+              intro.pop(0)
+          while intro and not intro[-1].strip():
+              intro.pop()
+
+          def summarize_bullet(text: str) -> str:
+              m = re.match(r"^\*\*([^*]+)\*\*", text)
+              if m:
+                  title = m.group(1).strip().rstrip(".:")
+                  return f"- **{title}**"
+              sentence = re.split(r"(?<=[.!?])\s+(?=[A-ZА-ЯЁ`*(])", text, maxsplit=1)[0].strip()
+              if not sentence:
+                  sentence = text.strip()
+              if len(sentence) > 140:
+                  cut = sentence[:139].rsplit(" ", 1)[0].rstrip(",;:")
+                  sentence = (cut or sentence[:139]) + "…"
+              return f"- {sentence}"
+
+          out = list(intro)
+          for title, sub_lines in subsections:
+              bullets = []
+              cur = None
+              skip_sub = False
+              for line in sub_lines:
+                  if line.startswith("- "):
+                      if cur is not None:
+                          bullets.append(cur)
+                      cur = line[2:].strip()
+                      skip_sub = False
+                  elif cur is not None:
+                      if not line.strip():
+                          bullets.append(cur)
+                          cur = None
+                          skip_sub = False
+                      elif line.startswith(("  - ", "  * ", "\t- ", "\t* ")):
+                          skip_sub = True
+                      elif not skip_sub and line.startswith((" ", "\t")):
+                          cur += " " + line.strip()
+                      else:
+                          bullets.append(cur)
+                          cur = None
+                          skip_sub = False
+              if cur is not None:
+                  bullets.append(cur)
+              if bullets:
+                  if out:
+                      out.append("")
+                  out.append(title)
+                  out.extend(summarize_bullet(b) for b in bullets)
+
+          if out:
+              out.append("")
+          out.append(f"Full details: [CHANGELOG.md](https://github.com/{repo}/blob/v{version}/CHANGELOG.md)")
+
+          result = "\n".join(out).strip() + "\n"
+          if not result.strip() or (not intro and not subsections):
+              raise SystemExit(f"No release notes extracted for [{version}]")
+          out_path.write_text(result, encoding="utf-8")
+          PY
           test -s "$RUNNER_TEMP/release-notes.md"
 
       # Тег ставится здесь — когда сборка и тесты на обеих платформах прошли.
