@@ -6,14 +6,17 @@ All notable changes to DendroLog are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
+## [0.7.2] — 2026-12-17
 
-- **Proper English singular/plural labels and cleaner status bar** (U-69).
-  Replaced all `"word(s)"` placeholders across panels, status bar, tooltips,
-  menus, dialogs, and shortcuts with proper singular/plural forms (`ShortCount::plural`
-  and `ShortCount::noun`). Also suppressed the duplicate transient
-  `"Schema: … (auto)"` status message when the permanent schema indicator
-  label on the right is already visible.
+**Sharper HiDPI visuals, deeper pattern & field analysis, and faster workflow across tabs.**
+This release upgrades toolbar and panel icons to crisp vector HiDPI rendering,
+adds field value distributions, interval pattern comparisons, background schema
+suggestions for unfamiliar logs, and clearer indicators for unapplied filters
+and background tab activity. It also introduces whole-entry filtering, time-gap
+dividers and navigation, cross-tab jumps at the same timestamp, quick time
+intervals, inline tab renaming, clipboard tabs, bookmark investigation reports,
+TSV table copy, level record counts and click modifiers, keyboard multi-line
+selection summaries, highlighted word occurrences, and cleaner English labels.
 
 ### Added
 
@@ -214,6 +217,13 @@ All notable changes to DendroLog are documented here. The format follows
   format and adding a file to the tab do not. The auto-reload icon stays.
 
 ### Changed
+
+- **Proper English singular/plural labels and cleaner status bar** (U-69).
+  Replaced all `"word(s)"` placeholders across panels, status bar, tooltips,
+  menus, dialogs, and shortcuts with proper singular/plural forms (`ShortCount::plural`
+  and `ShortCount::noun`). Also suppressed the duplicate transient
+  `"Schema: … (auto)"` status message when the permanent schema indicator
+  label on the right is already visible.
 
 - **Vector HiDPI icons and unified icon set** (U-11). Toolbar and button SVG
   icons (and level dots) now render directly into physical device pixels
